@@ -1476,6 +1476,41 @@ func _build_fire(root: Node3D) -> void:
 	stats["flame_voxels"] = flames.size()
 
 
+## The slid soil: clods of earth and torn turf heaped at the foot, a few stones, a bush on its side.
+func _build_slide(root: Node3D) -> void:
+	var vox := {}
+	var c := 0.0
+	var foot := Vector3(0, 0, 1.6 * 4.0 * 0.5 + 1.0)
+	var earth := [Color(0.42, 0.28, 0.18), Color(0.50, 0.34, 0.22), Color(0.34, 0.23, 0.15)]
+	for _k in 160:
+		var p := foot + Vector3(rng.randf_range(-4.0, 4.0), 0, rng.randf_range(-3.0, 3.0))
+		p.z -= absf(p.x) * 0.3
+		var y := _height_at(p)
+		var r := rng.randf_range(0.6, 2.2)
+		var col: Color = earth[rng.randi() % 3]
+		var cc := Vector3(p.x / VOX, y / VOX + r * 0.4, p.z / VOX)
+		_sphere(vox, cc, r, col)
+		# Some clods land turf side up.
+		if rng.randf() < 0.35:
+			var ri := int(r)
+			for dx in range(-ri, ri + 1):
+				for dz in range(-ri, ri + 1):
+					var k := Vector3i(roundi(cc.x) + dx, roundi(cc.y + r), roundi(cc.z) + dz)
+					if dx * dx + dz * dz <= r * r:
+						vox[k] = LEAVES[1] * (0.85 + 0.3 * rng.randf())
+	_place_voxels(root, vox, Vector3.ZERO, 0.0)
+	for _k in 4:
+		var p := foot + Vector3(rng.randf_range(-3.0, 3.0), 0, rng.randf_range(-2.0, 2.0))
+		_place_voxels(root, _boulder(rng.randf_range(2.0, 3.5)), Vector3(p.x, _height_at(p), p.z), 0.0)
+	# A bush carried down, lying on its side.
+	var b := _bush(0.8)
+	var turned := {}
+	for k in b:
+		turned[Vector3i(k.y, -k.x, k.z)] = b[k]
+	var bp := foot + Vector3(1.5, 0, -0.5)
+	_place_voxels(root, turned, Vector3(bp.x, _height_at(bp) + 0.5, bp.z), 0.0)
+
+
 ## Flood water: a muddy sheet at the stream's level plus the day's rise (drawn with the
 ## corner's own height exaggeration), over everything lower; higher ground stands out of it.
 func _build_flood(root: Node3D) -> void:
@@ -1678,6 +1713,23 @@ func _build_specimen() -> void:
 				hs[z * m + x] = clampf(1.0 - Vector2(x - c, z - c).length() / (m * 0.5), 0.0, 1.0) * mound_m
 				cs[z * m + x] = 0.8
 				gs[z * m + x] = 0.75
+	elif kind == "weather" and key == "landslide":
+		# A steep grassy slope. The sim moves a slid cell's whole soil to its lowest neighbour:
+		# the upper cell is left bare, the soil heaps at the foot.
+		for z in m:
+			for x in m:
+				var i := z * m + x
+				hs[i] = float(m - 1 - z) / (m - 1) * mound_m
+				cs[i] = 0.9
+				gs[i] = 0.7
+				var across := absf(x - c)
+				if z <= c + 0.5 and across < 1.2:
+					cs[i] = 0.0
+					hs[i] -= 0.9
+				var heap := clampf(1.0 - Vector2((x - c) * 0.8, (z - (c + 1.6)) * 1.2).length(), 0.0, 1.0)
+				hs[i] += heap * 1.6
+				if heap > 0.2:
+					cs[i] = 0.15
 	elif kind == "weather" and key == "flood":
 		# A stream between banks that rise to both sides. The sim floods every cell standing less
 		# than the day's rise above its stream; here the rise is drawn as a level over the bed.
@@ -1704,6 +1756,10 @@ func _build_specimen() -> void:
 	rock_img = Image.create(m, m, false, Image.FORMAT_RGB8)
 	rock_img.fill(plinth)
 	soil_img = rock_img
+	if key == "landslide":
+		# Torn ground shows raw wet earth, not the plinth's stone.
+		soil_img = Image.create(m, m, false, Image.FORMAT_RGB8)
+		soil_img.fill(Color(0.40, 0.27, 0.18))
 	snow_img = Image.create(m, m, false, Image.FORMAT_RGB8)
 	var sv := snow_mm / 255.0 if key == "snow" else 0.0
 	snow_img.fill(Color(sv, 1.0 if key == "evaporite" else 0.0, burn_code / 255.0 if key == "fire_started" else 0.0))
@@ -1716,7 +1772,7 @@ func _build_specimen() -> void:
 		var none := PackedByteArray()
 		none.resize(CELLS * CELLS)
 		_build_boulders(root, CELLS, none)
-	elif key == "grass" or key == "marsh" or key == "fire_started" or key == "lightning_strike" or key == "flood":
+	elif key == "grass" or key == "marsh" or key == "fire_started" or key == "lightning_strike" or key == "flood" or key == "landslide":
 		_build_scatter(root)
 	if key == "fire_started":
 		_build_fire(root)
@@ -1724,6 +1780,8 @@ func _build_specimen() -> void:
 		_build_strike(root)
 	elif key == "flood":
 		_build_flood(root)
+	elif key == "landslide":
+		_build_slide(root)
 	if kind == "water" or key == "flood":
 		_build_water(root)
 	elif kind == "plant":
