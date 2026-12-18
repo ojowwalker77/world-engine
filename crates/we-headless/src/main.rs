@@ -1,7 +1,7 @@
 //! Zero-player run: world-engine alone, headless, no game loaded.
 //!
 //!   we-headless [--seed N] [--ticks N] [--drifters N] [--land N] [--valley | --rift] [--map DIR]
-//!               [--plants YEARS] [--record FILE] [--replay FILE]
+//!               [--plants YEARS] [--latitude DEG] [--record FILE] [--replay FILE]
 //!
 //! `--land N` makes an N x N cell land (0 for none): a patch about 500 m across (4 m cells), or
 //! with `--valley` a valley 2.5 km across (20 m cells), or with `--rift` a region with sea,
@@ -31,6 +31,7 @@ struct Args {
     rift: bool,
     valley: bool,
     plants: u32,
+    latitude: Option<i32>,
     map: Option<String>,
     record: Option<String>,
     replay: Option<String>,
@@ -45,6 +46,7 @@ fn parse() -> Result<Args, String> {
         rift: false,
         valley: false,
         plants: PlantsConfig::default().spin_up_years,
+        latitude: None,
         map: None,
         record: None,
         replay: None,
@@ -60,12 +62,15 @@ fn parse() -> Result<Args, String> {
             "--rift" => a.rift = true,
             "--valley" => a.valley = true,
             "--plants" => a.plants = val()?.parse().map_err(|e| format!("--plants: {e}"))?,
+            "--latitude" => {
+                a.latitude = Some(val()?.parse().map_err(|e| format!("--latitude: {e}"))?)
+            }
             "--map" => a.map = Some(val()?),
             "--record" => a.record = Some(val()?),
             "--replay" => a.replay = Some(val()?),
             "-h" | "--help" => {
                 return Err("usage: we-headless [--seed N] [--ticks N] [--drifters N] \
-                            [--land N] [--valley] [--rift] [--plants YEARS] [--map DIR] [--record FILE] [--replay FILE]"
+                            [--land N] [--valley] [--rift] [--plants YEARS] [--latitude DEG] [--map DIR] [--record FILE] [--replay FILE]"
                     .into());
             }
             other => return Err(format!("unknown argument {other}")),
@@ -77,19 +82,21 @@ fn parse() -> Result<Args, String> {
 fn build(seed: u64, a: &Args) -> Sim<NoGame> {
     let mut b = SimBuilder::new(seed);
     if a.land > 0 {
+        let mut config = LandConfig {
+            size: a.land,
+            ..if a.rift {
+                LandConfig::rift_coast()
+            } else if a.valley {
+                LandConfig::valley()
+            } else {
+                LandConfig::default()
+            }
+        };
+        if let Some(lat) = a.latitude {
+            config.latitude = lat;
+        }
         b = b
-            .add_plugin(LandPlugin {
-                config: LandConfig {
-                    size: a.land,
-                    ..if a.rift {
-                        LandConfig::rift_coast()
-                    } else if a.valley {
-                        LandConfig::valley()
-                    } else {
-                        LandConfig::default()
-                    }
-                },
-            })
+            .add_plugin(LandPlugin { config })
             .add_plugin(WeatherPlugin::default())
             .add_plugin(PlantsPlugin {
                 config: PlantsConfig {
@@ -163,6 +170,9 @@ fn main() -> ExitCode {
         if let Some(p) = sim.world().get_resource::<Plants>() {
             let burn = sim.world().get_resource::<Weather>().map(|w| &w.burn[..]);
             all.push(("plants.png", map::plants(land, p, burn)));
+        }
+        if let Some(w) = sim.world().get_resource::<Weather>() {
+            all.push(("snow.png", map::snow(land, &w.snow)));
         }
         if let Err(e) = all.into_iter().try_for_each(|(name, png)| write(name, png)) {
             eprintln!("{dir}: {e}");

@@ -6,7 +6,8 @@
 //! breaks. From those follow the slower things: dry spells that turn into drought, fire danger,
 //! lightning that starts fires, fires that spread with the wind and uphill, floods when a heavy
 //! day fills the streams, landslides where soaked soil sits on steep ground, and earthquakes on
-//! the fault.
+//! the fault. Where a cell is at freezing, the day's rain falls as snow and lies until warm days
+//! melt it (a degree-day melt, the usual first model of a snowpack).
 //!
 //! The valley is small enough to share one sky: the day's weather is one value for the whole
 //! map, scaled per cell by the climate (wetter ridges get more of the same storm). Fire burns
@@ -166,6 +167,8 @@ pub struct Weather {
     /// on the day it burned (back to 0 after 240 days). A scar can burn again once something
     /// has grown back on it.
     pub burn: Vec<u8>,
+    /// Per cell: snow lying on the ground, as the water it holds, mm.
+    pub snow: Vec<u16>,
     /// What happened today.
     pub events: Vec<WeatherEvent>,
 }
@@ -193,6 +196,9 @@ impl Weather {
             h.u32(*r);
         }
         h.write(&self.burn);
+        for d in &self.snow {
+            h.u32(*d as u32);
+        }
         h.u64(self.events.len() as u64);
         for e in &self.events {
             h.str(&format!("{e:?}"));
@@ -238,6 +244,9 @@ struct ValleyClimate {
     temp: [f64; 12],
     /// Each cell's rain against the valley mean.
     share: Vec<f64>,
+    /// Each cell's temperature against the valley mean, each month, tenths of °C (height and
+    /// slope: high ground is colder).
+    warmth: Vec<[i16; 12]>,
     /// Cells on the fault, where quakes start.
     faults: Vec<usize>,
 }
@@ -271,6 +280,13 @@ fn valley_climate(land: &Land) -> ValleyClimate {
         temp,
         share: (0..n)
             .map(|i| land.climate.rain[i] as f64 / mean_rain.max(1.0))
+            .collect(),
+        warmth: (0..n)
+            .map(|i| {
+                std::array::from_fn(|m| {
+                    (land.climate.month_temp(i, m) as f64 - temp[m]).round() as i16
+                })
+            })
             .collect(),
         faults: (0..n)
             .filter(|&i| land.has(i, crate::land::flag::FAULT))
@@ -308,6 +324,7 @@ impl Plugin for WeatherPlugin {
         );
         let weather = Weather {
             burn: vec![0; n],
+            snow: vec![0; n],
             rain_90: 1000,
             ..Default::default()
         };
@@ -485,9 +502,33 @@ fn next_day(
         }
     }
 
+    snow(w, land, &vc, m);
     burn(w, land, &fuel.0, rng);
     flood(w, land, &vc);
     slides_and_quakes(w, land, &vc, rng);
+}
+
+/// Snow at or below this, tenths of °C: around 0 °C rain turns to snow.
+const SNOW_BELOW: i32 = 5;
+/// Snow melted per degree above freezing per day, mm of water (degree-day factor).
+const MELT_PER_DEGREE: f64 = 3.0;
+
+/// One day of snow: the day's rain falls as snow on cells at freezing and adds to what lies;
+/// on warmer cells what lies melts, faster the warmer it is.
+fn snow(w: &mut Weather, land: &Land, vc: &ValleyClimate, m: usize) {
+    for i in 0..w.snow.len() {
+        if land.is_sea(i) {
+            continue;
+        }
+        let t = w.temperature + vc.warmth[i][m] as i32;
+        let lying = w.snow[i] as f64;
+        let after = if t <= SNOW_BELOW {
+            lying + w.rain as f64 * vc.share[i] / 10.0
+        } else {
+            lying - MELT_PER_DEGREE * t as f64 / 10.0
+        };
+        w.snow[i] = after.round().clamp(0.0, u16::MAX as f64) as u16;
+    }
 }
 
 /// One day of fire: burning cells light their neighbours (more downwind and uphill, on more
@@ -715,5 +756,41 @@ mod tests {
         };
         assert_eq!(hash(8), hash(8));
         assert_ne!(hash(8), hash(9));
+    }
+
+    #[test]
+    fn snow_lies_in_a_cold_winter_and_melts_by_summer() {
+        let mut s: Sim<NoGame> = SimBuilder::new(3)
+            .add_plugin(LandPlugin {
+                config: LandConfig {
+                    size: 48,
+                    erosion_steps: 30,
+                    latitude: 68,
+                    ..LandConfig::default()
+                },
+            })
+            .add_plugin(WeatherPlugin {
+                calendar: Calendar { ticks_per_day: 1 },
+            })
+            .build();
+        let mut deepest = [0u32; 12];
+        for _ in 0..DAYS_PER_YEAR * 2 {
+            s.step();
+            let w = s.world().resource::<Weather>();
+            let most = w.snow.iter().copied().max().unwrap_or(0) as u32;
+            let m = w.month as usize;
+            deepest[m] = deepest[m].max(most);
+        }
+        assert!(deepest[1] > 10, "no winter snow: {deepest:?}");
+        assert_eq!(deepest[7], 0, "snow through August: {deepest:?}");
+    }
+
+    #[test]
+    fn no_snow_in_a_warm_climate() {
+        let mut s = sim(4);
+        for _ in 0..DAYS_PER_YEAR {
+            s.step();
+        }
+        assert!(s.world().resource::<Weather>().snow.iter().all(|&d| d == 0));
     }
 }
