@@ -22,7 +22,7 @@ use std::sync::Arc;
 use we_world::land::water::kind;
 use we_world::land::{Land, Rock};
 use we_world::life::plants::{FULL, Kind, Plants};
-use we_world::weather::{DAYS_PER_MONTH, Weather, WeatherEvent, WindShape};
+use we_world::weather::{DAYS_PER_MONTH, DAYS_PER_YEAR, Weather, WeatherEvent, WindShape};
 
 /// Ranges of the G channel of a frame.
 pub mod water_class {
@@ -322,6 +322,9 @@ pub struct PlantFrame {
     pub shrub: Rle,
     pub oak: Rle,
     pub willow: Rle,
+    /// Mean age of each kind's plants per cell, whole years (255 and more read as 255), by
+    /// kind order.
+    pub age: [Rle; we_world::life::plants::KINDS],
 }
 
 impl PlantFrame {
@@ -350,6 +353,13 @@ impl PlantFrame {
             shrub: kind(Kind::Shrub),
             oak: kind(Kind::Oak),
             willow: kind(Kind::Willow),
+            age: std::array::from_fn(|k| {
+                Rle::encode(
+                    &(0..n)
+                        .map(|i| (p.age[k][i] / DAYS_PER_YEAR).min(255) as u8)
+                        .collect::<Vec<_>>(),
+                )
+            }),
         }
     }
 }
