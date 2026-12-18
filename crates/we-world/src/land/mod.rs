@@ -50,21 +50,44 @@ pub struct LandConfig {
     /// Distance to the sea when the map has none, km. Far inland, summers are hotter and
     /// winters colder.
     pub coast_km: u32,
+    /// Land upstream of the map that drains into it, hectares (0: none). A small patch is only
+    /// a stretch of a longer valley: its brook comes in at the north edge carrying the water of
+    /// everything above.
+    pub upstream_ha: u32,
 }
 
 impl Default for LandConfig {
-    /// A valley about 2.5 km across (128 x 128 cells of 20 m), 160 m from stream to ridge.
+    /// A small patch of ground about 500 m across (128 x 128 cells of 4 m): a brook, a low rise
+    /// either side, a few outcrops. Enough for a handful of people to know every rock of it.
     fn default() -> Self {
+        Self::patch()
+    }
+}
+
+impl LandConfig {
+    /// See [`LandConfig::default`].
+    pub fn patch() -> Self {
         Self {
             template: Template::Valley,
             size: 128,
-            cell_m: 20,
+            cell_m: 4,
             latitude: 32,
-            relief_m: 160,
+            relief_m: 14,
             erosion_steps: 120,
             erodibility: 1.0,
             rain_mm: 650,
             coast_km: 40,
+            upstream_ha: 300,
+        }
+    }
+
+    /// A valley about 2.5 km across (128 x 128 cells of 20 m), 160 m from stream to ridge.
+    pub fn valley() -> Self {
+        Self {
+            cell_m: 20,
+            relief_m: 160,
+            upstream_ha: 0,
+            ..Self::patch()
         }
     }
 }
@@ -80,6 +103,7 @@ impl LandConfig {
             erosion_steps: 160,
             rain_mm: 420,
             coast_km: 0,
+            upstream_ha: 0,
             ..Self::default()
         }
     }
@@ -95,6 +119,7 @@ impl LandConfig {
             self.erosion_steps,
             self.rain_mm,
             self.coast_km,
+            self.upstream_ha,
         ] {
             h.u32(v);
         }
@@ -113,6 +138,8 @@ pub mod flag {
     pub const VOLCANIC: u8 = 1 << 2;
     /// Water leaves the map here: the sea, or where the stream flows off the edge.
     pub const OUTLET: u8 = 1 << 3;
+    /// A brook from beyond the map comes in here.
+    pub const INLET: u8 = 1 << 4;
 }
 
 /// The generated land. Read-only for now; slow change (erosion in play, floods moving rivers)
@@ -148,6 +175,9 @@ impl Land {
         let mut flags = vec![0u8; n * n];
         for &o in &s.outlets {
             flags[o] |= flag::OUTLET;
+        }
+        if let Some(i) = s.inlet {
+            flags[i] |= flag::INLET;
         }
         for (i, f) in flags.iter_mut().enumerate() {
             if s.sea[i] {
@@ -204,6 +234,21 @@ impl Land {
     pub fn outlets(&self) -> Vec<usize> {
         (0..self.flags.len())
             .filter(|&i| self.has(i, flag::OUTLET))
+            .collect()
+    }
+
+    /// Cells of drainage area each cell stands for: 1, plus the land upstream of the map at
+    /// the inlet.
+    pub fn catchment(&self) -> Vec<f64> {
+        let cell_ha = (self.config.cell_m * self.config.cell_m) as f64 / 10_000.0;
+        (0..self.flags.len())
+            .map(|i| {
+                if self.has(i, flag::INLET) {
+                    1.0 + self.config.upstream_ha as f64 / cell_ha
+                } else {
+                    1.0
+                }
+            })
             .collect()
     }
 
@@ -309,8 +354,35 @@ mod tests {
     }
 
     #[test]
-    fn the_default_is_a_small_valley_with_a_stream_out_the_south() {
+    fn the_default_is_a_small_patch_with_a_brook_running_through() {
         let l = Land::generate(LandConfig::default(), &mut Rng::from_seed(6));
+        let n = l.size();
+        let across = n * l.config.cell_m as usize;
+        assert!((400..=600).contains(&across), "{across} m across");
+        // The brook comes in at the north edge and leaves at the south, flowing all year.
+        let inlet = (0..n * n)
+            .find(|&i| l.has(i, flag::INLET))
+            .expect("an inlet");
+        assert_eq!(inlet / n, 0);
+        let out = l.outlets();
+        let brook = |i: usize| l.water.is(i, water::kind::STREAM);
+        assert!(brook(inlet));
+        assert!(
+            out.iter()
+                .any(|&i| brook(i) && !l.water.is(i, water::kind::SEASONAL))
+        );
+        let top = *l.elevation.iter().max().unwrap();
+        let low = *l.elevation.iter().min().unwrap();
+        assert!(
+            (1_000..6_000).contains(&(top - low)),
+            "relief {} cm",
+            top - low
+        );
+    }
+
+    #[test]
+    fn the_valley_preset_has_a_stream_out_the_south() {
+        let l = Land::generate(LandConfig::valley(), &mut Rng::from_seed(6));
         let n = l.size();
         assert!(n * l.config.cell_m as usize <= 3_000, "a few km at most");
         assert!((0..n * n).all(|i| !l.is_sea(i)));

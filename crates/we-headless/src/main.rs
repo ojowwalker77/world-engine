@@ -1,10 +1,11 @@
 //! Zero-player run: world-engine alone, headless, no game loaded.
 //!
-//!   we-headless [--seed N] [--ticks N] [--drifters N] [--land N] [--rift] [--map DIR]
+//!   we-headless [--seed N] [--ticks N] [--drifters N] [--land N] [--valley | --rift] [--map DIR]
 //!               [--record FILE] [--replay FILE]
 //!
-//! `--land N` makes an N x N cell land (0 for none): a small valley, or with `--rift` a region
-//! with sea, upland, fault and rift, with day-by-day weather on it (24 ticks a day). `--map DIR`
+//! `--land N` makes an N x N cell land (0 for none): a patch about 500 m across (4 m cells), or
+//! with `--valley` a valley 2.5 km across (20 m cells), or with `--rift` a region with sea,
+//! upland, fault and rift, with day-by-day weather on it (24 ticks a day). `--map DIR`
 //! writes pictures of it.
 //!
 //! Prints the final tick, the world hash and one hash per plugin. Two runs with the same seed
@@ -26,6 +27,7 @@ struct Args {
     drifters: u32,
     land: u32,
     rift: bool,
+    valley: bool,
     map: Option<String>,
     record: Option<String>,
     replay: Option<String>,
@@ -38,6 +40,7 @@ fn parse() -> Result<Args, String> {
         drifters: 64,
         land: 128,
         rift: false,
+        valley: false,
         map: None,
         record: None,
         replay: None,
@@ -51,12 +54,13 @@ fn parse() -> Result<Args, String> {
             "--drifters" => a.drifters = val()?.parse().map_err(|e| format!("--drifters: {e}"))?,
             "--land" => a.land = val()?.parse().map_err(|e| format!("--land: {e}"))?,
             "--rift" => a.rift = true,
+            "--valley" => a.valley = true,
             "--map" => a.map = Some(val()?),
             "--record" => a.record = Some(val()?),
             "--replay" => a.replay = Some(val()?),
             "-h" | "--help" => {
                 return Err("usage: we-headless [--seed N] [--ticks N] [--drifters N] \
-                            [--land N] [--rift] [--map DIR] [--record FILE] [--replay FILE]"
+                            [--land N] [--valley] [--rift] [--map DIR] [--record FILE] [--replay FILE]"
                     .into());
             }
             other => return Err(format!("unknown argument {other}")),
@@ -74,6 +78,8 @@ fn build(seed: u64, a: &Args) -> Sim<NoGame> {
                     size: a.land,
                     ..if a.rift {
                         LandConfig::rift_coast()
+                    } else if a.valley {
+                        LandConfig::valley()
                     } else {
                         LandConfig::default()
                     }

@@ -277,7 +277,7 @@ mod tests {
         let cfg = LandConfig {
             size: 64,
             erosion_steps: 60,
-            ..LandConfig::default()
+            ..LandConfig::valley()
         };
         let land = Land::generate(cfg, &mut Rng::from_seed(9));
         let s = &land.soil;
