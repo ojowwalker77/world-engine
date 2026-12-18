@@ -4,7 +4,7 @@
 //!               [--plants YEARS] [--latitude DEG] [--upstream HA] [--record FILE] [--replay FILE] [--sound DIR]
 //!
 //! `--land N` makes an N x N cell land (0 for none): a patch of 4 m cells (128 is about 500 m
-//! across; larger is a bigger stretch of the same country, as steep; the game plays on 157), or
+//! across; larger is a bigger stretch of the same country, as steep; the game plays on 136), or
 //! with `--valley` a valley 2.5 km across (20 m cells), or with `--rift` a region with sea,
 //! upland, fault and rift, with day-by-day weather on it (24 ticks a day). `--map DIR`
 //! writes pictures of it, with the water month by month (`water-01-jan.png` ...). `--upstream HA`
