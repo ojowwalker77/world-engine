@@ -2,6 +2,7 @@
 // COLOR.r measures distance from the bank, COLOR.g churn, COLOR.b pond depth up to 1 m.
 // brine_tex holds the sim's salt per cell: R = sqrt(g/L / 300), G = 1 where the salt is soda.
 shader_type spatial;
+uniform bool painted = false;
 render_mode cull_back, specular_disabled, unshaded, blend_mix, depth_draw_opaque;
 #include "res://corner/pixel.gdshaderinc"
 
@@ -74,6 +75,20 @@ void fragment() {
 	// Algae-thick and salt-thick water hides its bed.
 	float murk = max(jade * 0.6, red * 0.8);
 	float alpha = mix(mix(mix(0.40, 0.87, depth), 0.95, murk), 0.98, max(max(froth, glint), max(edge, lip * 0.55)));
+	// Still fresh water. Overlapping wavelets pick out broken streaks of sky
+	// above the bed. Let more of the bed show through at the bank.
+	if (painted) {
+		float still = (1.0 - running) * (1.0 - murk) * (1.0 - churn);
+		float swell = crest(p * 0.44 + TIME * vec2(0.024, -0.037));
+		float ripple = crest(vec2(p.x * 0.65, p.y * 1.85 + swell * 0.2) + vec2(0.0,TIME*0.08));
+		float waterline = clamp(0.86 * COLOR.r + 0.13*COLOR.b + 0.13*swell, 0.0, 1.0);
+		vec3 pool = mix(vec3(0.12,0.78,0.59), vec3(0.01,0.30,0.28), waterline);
+		pool += vec3(0.015,0.058,0.045)*floor(3.0*swell)/3.0;
+		float sparkle = smoothstep(0.89,1.0,ripple) * smoothstep(-0.15,0.52,swell);
+		pool = mix(pool,vec3(0.93,1.0,0.87), sparkle);
+		col = mix(col, pool, still);
+		alpha = mix(alpha, mix(0.50,0.965,smoothstep(0.0,0.91,waterline)) + 0.035*sparkle, still);
+	}
 	// Ice (COLOR.a = 1 - cm/100): thin new ice is dark and clear with white bubbles; thicker
 	// ice goes milky blue-white, crazed with cracks, and stops the water moving.
 	float ice_cm = (1.0 - COLOR.a) * 100.0;
