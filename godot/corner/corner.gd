@@ -855,7 +855,7 @@ func _build_ground(root: Node3D) -> void:
 					var top := h + WATER_DEPTH
 					var bot := hn + WATER_DEPTH
 					falls_q.add(a + out + Vector3(0, WATER_DEPTH, 0), b + out + Vector3(0, WATER_DEPTH, 0),
-						Vector3(b.x, bot, b.z) + out, Vector3(a.x, bot, a.z) + out, nrm, Color.WHITE)
+						Vector3(b.x, bot, b.z) + out, Vector3(a.x, bot, a.z) + out, nrm, Color.WHITE, Vector2(top, bot))
 					falls.append([Vector3(cx, bot, cz), nrm])
 	var mi := MeshInstance3D.new()
 	mi.mesh = q.mesh()
@@ -899,33 +899,58 @@ func _build_water(root: Node3D) -> void:
 	mi.material_override = _mat("res://corner/water.gdshader")
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	root.add_child(mi)
-	# Spray at the foot of each fall.
+	# One cloud and a handful of sunlit drops per metre of falling water.
 	var spray_mesh := BoxMesh.new()
-	spray_mesh.size = Vector3(0.07, 0.07, 0.07)
+	spray_mesh.size = Vector3(0.06, 0.08, 0.06)
 	var sm := StandardMaterial3D.new()
-	sm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	sm.albedo_color = Color(0.95, 1.0, 0.98)
+	sm.emission_enabled = true
+	sm.emission = Color(0.32, 0.48, 0.56)
 	spray_mesh.material = sm
 	var seen := {}
 	for f in falls:
 		var key := Vector3i((f[0] as Vector3).round())
 		if seen.has(key):
 			continue
-		seen[key] = true
+		var normal: Vector3 = f[1]
+		var impact: Vector3 = f[0] + normal * 0.18
+		seen[key] = impact
 		var sp := CPUParticles3D.new()
 		sp.mesh = spray_mesh
-		sp.amount = 24
-		sp.lifetime = 0.8
-		sp.position = f[0] + (f[1] as Vector3) * 0.25
+		sp.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		sp.amount = 9
+		sp.lifetime = 0.55
+		sp.preprocess = sp.lifetime
+		sp.position = impact
 		sp.emission_shape = CPUParticles3D.EMISSION_SHAPE_BOX
-		sp.emission_box_extents = Vector3(0.5, 0.05, 0.5)
-		sp.direction = Vector3(f[1].x, 1.0, f[1].z)
-		sp.spread = 35.0
-		sp.initial_velocity_min = 0.8
-		sp.initial_velocity_max = 1.8
-		sp.gravity = Vector3(0, -6, 0)
+		sp.emission_box_extents = Vector3(0.08, 0.04, 0.08) + normal.cross(Vector3.UP).abs() * 0.35
+		sp.direction = Vector3.UP + normal * 0.46
+		sp.spread = 25.0
+		sp.initial_velocity_min = 1.6
+		sp.initial_velocity_max = 2.9
+		sp.gravity = Vector3(0, -9.81, 0)
 		sp.local_coords = false
 		root.add_child(sp)
+	if not seen.is_empty():
+		# Batch the mist into one draw, just above the lower water surface.
+		var cloud := QuadMesh.new()
+		cloud.size = Vector2(1.6, 1.0)
+		var veil := _mat("res://corner/fall.gdshader")
+		veil.set_shader_parameter("mist", true)
+		veil.render_priority = 1
+		cloud.material = veil
+		var clouds := MultiMesh.new()
+		clouds.transform_format = MultiMesh.TRANSFORM_3D
+		clouds.mesh = cloud
+		clouds.instance_count = seen.size()
+		var i := 0
+		for impact in seen.values():
+			clouds.set_instance_transform(i, Transform3D(Basis.IDENTITY, impact + Vector3.UP * 0.16))
+			i += 1
+		var mist := MultiMeshInstance3D.new()
+		mist.multimesh = clouds
+		mist.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		root.add_child(mist)
 	stats["water_tris"] = q.idx.size() / 3
 	stats["spray_emitters"] = seen.size()
 
