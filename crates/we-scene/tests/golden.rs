@@ -102,6 +102,9 @@ fn golden_look() {
 // pond's bare floor is a dry bed) and a trickle that does not cover its bed is drawn as a dry
 // bed, and when a thin skin of soil (under 25 cm) on ground steeper than one in two began to
 // read as bare rock (cell::bare_rock), and when rock faces and red earth took warmer,
-// brighter colours, and when plants began to grow in fixed bands of cells, each band rolling its
-// own dice, so a bigger map grows on every core (the same on any machine and any number of cores).
-const GOLDEN_LOOK: &str = "95e35c1e3ac0bb08";
+// brighter colours, and when two tropical trees joined the plant kinds (the growth step draws
+// for them too, so the same seed grows a slightly different patch, though none of them grows
+// in this temperate land).
+// Then plants began to grow in fixed bands of cells, each band rolling its own dice, so a bigger
+// map grows on every core (the same on any machine and any number of cores).
+const GOLDEN_LOOK: &str = "ed69ee06c74db258";

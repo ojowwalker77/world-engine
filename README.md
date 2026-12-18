@@ -197,6 +197,25 @@ sim. Gentle corners are drawn up to 2x their height so ledges read; steep ones a
 height with taller ledges. With `--capture`, `emerged.json` records the inputs and what came out
 (climate, rock shares, water, cover).
 
+### On an iPhone or iPad
+
+On a phone or tablet the project opens the corner. One finger drags the ground, two fingers
+pinch to zoom and twist to turn the view a quarter, a three-finger tap shows the frame rate, and
+buttons step the days and open the land settings (`godot/corner/touch.gd`). Quakes, lightning
+strikes and floods playing in the corner are felt as vibration. `-- --touch` adds the same
+controls on a computer. The phone uses the same Compatibility renderer (OpenGL ES 3) as the
+desktop, so it looks the same.
+
+```
+./scripts/ios.sh             # on a Mac with Xcode and Godot 4.8 + its iOS export template
+```
+
+This builds the bridge for `aarch64-apple-ios`, draws the app icon in code and writes the Xcode
+project to `build/ios/`. CI does the same on every PR and keeps the zipped project as the
+`world-engine-ios-xcode` artifact. To put it on a phone: open `build/ios/world-engine.xcodeproj`
+in Xcode, choose your team (a free Apple ID works) under Signing & Capabilities, plug in the phone
+with Developer Mode on, pick it as the destination and press Run.
+
 The older `WorldView` node (placeholder walkers) is still there: read `get_tick()`,
 `get_state_hash()` and `get_cells()` from GDScript.
 

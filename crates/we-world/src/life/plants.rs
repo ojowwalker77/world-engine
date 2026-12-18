@@ -74,16 +74,49 @@ pub enum Kind {
     Oak,
     /// A fast, short-lived tree of wet ground; seed carried far on the wind.
     Willow,
+    /// The umbrella thorn (Acacia tortilis) of dry tropical grassland: a flat crown on a short
+    /// trunk, roots down to deep water, a thin-barked sapling that fire kills and a tree that
+    /// lives through it once grown.
+    Acacia,
+    /// The fever tree (Acacia xanthophloea): tall, yellow-barked, only where the water table
+    /// is shallow, by lakes, springs and flood flats; it takes some salt.
+    FeverTree,
 }
 
-pub const KINDS: usize = 5;
+pub const KINDS: usize = 7;
 pub const ALL: [Kind; KINDS] = [
     Kind::Grass,
     Kind::Reed,
     Kind::Shrub,
     Kind::Oak,
     Kind::Willow,
+    Kind::Acacia,
+    Kind::FeverTree,
 ];
+
+/// Where on Earth a kind lives wild, by latitude. Seed from beyond the map only brings the
+/// kinds of the belt the land lies in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Belt {
+    /// Everywhere warm enough for it.
+    Any,
+    /// Between the tropics (within 23.5° of the equator).
+    Tropics,
+    /// Outside them.
+    Temperate,
+}
+
+impl Belt {
+    /// Whether a kind of this belt grows wild at a latitude, degrees.
+    pub fn holds(self, latitude: i32) -> bool {
+        let tropical = latitude.unsigned_abs() as f64 <= 23.5;
+        match self {
+            Belt::Any => true,
+            Belt::Tropics => tropical,
+            Belt::Temperate => !tropical,
+        }
+    }
+}
 
 /// Which storey a kind fills.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -146,6 +179,13 @@ pub struct Traits {
     pub wide_m: f64,
     /// Years a plant takes to reach half its full size.
     pub half_grown_years: f64,
+    /// Where it lives wild.
+    pub belt: Belt,
+    /// Share of the harm salt does to others that it shrugs off, 0..1.
+    pub salt_ok: f64,
+    /// Years a tree takes to grow out of a grass fire's reach: younger, fire kills it back
+    /// (0: its age makes no difference).
+    pub fire_escape_years: f64,
 }
 
 /// The kinds, in [`Kind`] order.
@@ -171,6 +211,9 @@ pub const TRAITS: [Traits; KINDS] = [
         tall_m: 0.6,
         wide_m: 0.3,
         half_grown_years: 0.5,
+        belt: Belt::Any,
+        salt_ok: 0.0,
+        fire_escape_years: 0.0,
     },
     Traits {
         name: "reed",
@@ -193,6 +236,9 @@ pub const TRAITS: [Traits; KINDS] = [
         tall_m: 1.8,
         wide_m: 0.6,
         half_grown_years: 1.0,
+        belt: Belt::Any,
+        salt_ok: 0.0,
+        fire_escape_years: 0.0,
     },
     Traits {
         name: "shrub",
@@ -215,6 +261,9 @@ pub const TRAITS: [Traits; KINDS] = [
         tall_m: 2.0,
         wide_m: 3.0,
         half_grown_years: 5.0,
+        belt: Belt::Any,
+        salt_ok: 0.0,
+        fire_escape_years: 0.0,
     },
     Traits {
         name: "oak",
@@ -237,6 +286,9 @@ pub const TRAITS: [Traits; KINDS] = [
         tall_m: 18.0,
         wide_m: 16.0,
         half_grown_years: 30.0,
+        belt: Belt::Temperate,
+        salt_ok: 0.0,
+        fire_escape_years: 0.0,
     },
     Traits {
         name: "willow",
@@ -259,6 +311,59 @@ pub const TRAITS: [Traits; KINDS] = [
         tall_m: 12.0,
         wide_m: 9.0,
         half_grown_years: 8.0,
+        belt: Belt::Temperate,
+        salt_ok: 0.0,
+        fire_escape_years: 0.0,
+    },
+    Traits {
+        name: "acacia",
+        layer: Layer::Canopy,
+        growth: 0.35,
+        reach: 5,
+        sprout: 1.0,
+        roots_cm: 600.0,
+        wilts_at: 0.03,
+        thrives_at: 0.22,
+        wet_feet: false,
+        needs_table_cm: 0,
+        light: 0.5,
+        soil_cm: 20.0,
+        lifespan: 150.0,
+        die_back: 0.4,
+        survives_fire: 0.8,
+        burns: 0.25,
+        deciduous: false,
+        tall_m: 8.0,
+        wide_m: 10.0,
+        half_grown_years: 15.0,
+        belt: Belt::Tropics,
+        salt_ok: 0.4,
+        fire_escape_years: 8.0,
+    },
+    Traits {
+        name: "fever_tree",
+        layer: Layer::Canopy,
+        growth: 0.6,
+        reach: 4,
+        sprout: 0.8,
+        roots_cm: 400.0,
+        wilts_at: 0.3,
+        thrives_at: 0.65,
+        wet_feet: true,
+        needs_table_cm: 250,
+        light: 0.55,
+        soil_cm: 30.0,
+        lifespan: 80.0,
+        die_back: 1.0,
+        survives_fire: 0.5,
+        burns: 0.25,
+        deciduous: false,
+        tall_m: 18.0,
+        wide_m: 10.0,
+        half_grown_years: 10.0,
+        belt: Belt::Tropics,
+        salt_ok: 0.5,
+        fire_escape_years: 4.0,
     },
 ];
 
@@ -394,6 +499,8 @@ struct Site {
     drainage: Vec<Drainage>,
     /// The soil splits open as it dries (black clay), so the first rain pours in.
     cracks: Vec<bool>,
+    /// Kinds that grow wild in the land's belt: only their seed blows in from beyond the map.
+    wild: [bool; KINDS],
 }
 
 /// Water that gets into the soil out of `arrives`, given how full the root zone is (0..1).
@@ -467,7 +574,7 @@ fn site(land: &Land) -> Site {
                     };
                     let soil = (s.depth[i] as f64 / t.soil_cm).min(1.0);
                     let rich = (0.3 + 0.7 * s.fertility[i] as f64 / 255.0)
-                        * (1.0 - s.salt[i] as f64 / 255.0);
+                        * (1.0 - s.salt[i] as f64 / 255.0 * (1.0 - t.salt_ok));
                     (drowned * soil * rich) as f32
                 })
                 .collect()
@@ -476,6 +583,7 @@ fn site(land: &Land) -> Site {
         shape: land.reshaped,
         drainage: (0..n).map(|i| s.kind[i].drainage()).collect(),
         cracks: (0..n).map(|i| s.kind[i] == SoilKind::BlackClay).collect(),
+        wild: std::array::from_fn(|k| TRAITS[k].belt.holds(land.config.latitude)),
         reach: std::array::from_fn(|k| {
             let t = &TRAITS[k];
             (0..n)
@@ -699,8 +807,15 @@ impl Plants {
             }
             any = true;
             for k in ALL {
+                let t = k.traits();
+                // Saplings still in the grass's reach die back; grown trees live through it.
+                let grown = if t.fire_escape_years > 0.0 {
+                    smooth(0.0, t.fire_escape_years, self.age_years(k, i))
+                } else {
+                    1.0
+                };
                 let c = &mut self.cover[k as usize][i];
-                *c = (*c as f64 * k.traits().survives_fire) as u16;
+                *c = (*c as f64 * t.survives_fire * grown) as u16;
                 // Trees live through it in their bark; the rest come back from the roots.
                 if k.traits().layer != Layer::Canopy {
                     self.age[k as usize][i] = 0;
@@ -721,7 +836,8 @@ impl Plants {
                 continue;
             }
             if rng.below(40_000) < odds {
-                for k in [Kind::Oak, Kind::Willow] {
+                for k in ALL.iter().filter(|k| k.traits().layer == Layer::Canopy) {
+                    let k = *k;
                     let c = &mut self.cover[k as usize][i];
                     *c = (*c as u32 * 3 / 10) as u16;
                     // The tall old ones go down; the younger stand.
@@ -757,9 +873,9 @@ impl Plants {
                 let i = b.start + j;
                 let wetness = b.water_sum[j] as f64 / (1000.0 * span);
                 b.water_sum[j] = 0;
-                let canopy = cov(&b, Kind::Oak, j) + cov(&b, Kind::Willow, j);
-                let shrub = cov(&b, Kind::Shrub, j);
-                let ground = cov(&b, Kind::Grass, j) + cov(&b, Kind::Reed, j);
+                let canopy = b.layer(Layer::Canopy, j) as f64 / full;
+                let shrub = b.layer(Layer::Shrub, j) as f64 / full;
+                let ground = b.layer(Layer::Ground, j) as f64 / full;
                 let (ash_mm, ash_rich) =
                     ash.map_or((0.0, 0.0), |a| (a.lying_mm(i), a.rich_points(i)));
                 for k in ALL {
@@ -796,7 +912,8 @@ impl Plants {
                     let die = c * (1.0 / t.lifespan + failing + 3.0 * buried);
                     let mut dc = (grow - die) * dt;
                     // New plants from seed.
-                    let seeded = (seed[k as usize][i] / full + SEED_RAIN).min(1.0);
+                    let rain = if s.wild[k as usize] { SEED_RAIN } else { 0.0 };
+                    let seeded = (seed[k as usize][i] / full + rain).min(1.0);
                     let sprout = t.sprout * seeded * vigor * room.max(0.0) * full * dt;
                     let mut c = b.cover[k as usize][j];
                     let young = if t.layer == Layer::Canopy {
@@ -841,11 +958,17 @@ impl Plants {
                 let target = thirst.max(if warm == 0.0 { 0.3 } else { 0.0 }) * 255.0;
                 let d = b.dry[j] as f64;
                 b.dry[j] = (d + (target - d) * 0.35) as u8;
-                let green = cov(&b, Kind::Grass, j) * (1.0 - b.dry[j] as f64 / 255.0)
-                    + cov(&b, Kind::Reed, j)
-                    + cov(&b, Kind::Shrub, j)
-                    + cov(&b, Kind::Oak, j) * leafing[Kind::Oak as usize] as f64 / 255.0
-                    + cov(&b, Kind::Willow, j) * leafing[Kind::Willow as usize] as f64 / 255.0;
+                let green: f64 = ALL
+                    .iter()
+                    .map(|&k| {
+                        let on = if k == Kind::Grass {
+                            1.0 - b.dry[j] as f64 / 255.0
+                        } else {
+                            leafing[k as usize] as f64 / 255.0
+                        };
+                        cov(&b, k, j) * on
+                    })
+                    .sum();
                 b.leaf[j] = (green.min(1.0) * 1000.0) as u16;
             }
         });
@@ -1198,6 +1321,75 @@ mod tests {
         };
         assert_eq!(hash(2), hash(2));
         assert_ne!(hash(2), hash(3));
+    }
+
+    fn rift(seed: u64, years: u32) -> Sim<NoGame> {
+        SimBuilder::new(seed)
+            .add_plugin(LandPlugin {
+                config: LandConfig {
+                    size: 64,
+                    erosion_steps: 40,
+                    ..LandConfig::rift_floor()
+                },
+            })
+            .add_plugin(WeatherPlugin {
+                calendar: Calendar { ticks_per_day: 1 },
+            })
+            .add_plugin(PlantsPlugin {
+                config: PlantsConfig {
+                    spin_up_years: years,
+                },
+            })
+            .build()
+    }
+
+    #[test]
+    fn each_belt_grows_its_own_trees() {
+        // On the rift floor near the equator: thorn trees and fever trees, never an oak.
+        let s = rift(3, 60);
+        let p = s.world().resource::<Plants>();
+        assert!(p.count(Kind::Acacia, FULL / 10) > 0, "no thorn trees");
+        assert_eq!(p.count(Kind::Oak, 1) + p.count(Kind::Willow, 1), 0);
+        // Fever trees keep to a shallow water table.
+        let land = s.world().resource::<Land>();
+        for (i, &table) in land.water.table.iter().enumerate() {
+            if p.get(Kind::FeverTree, i) > FULL / 5 {
+                assert!(table <= 250, "fever tree on dry ground at {i}");
+            }
+        }
+        // In the temperate patch: oaks, and no thorn trees.
+        let s = sim(3, 40);
+        let p = s.world().resource::<Plants>();
+        assert!(p.count(Kind::Oak, FULL / 10) > 0);
+        assert_eq!(p.count(Kind::Acacia, 1) + p.count(Kind::FeverTree, 1), 0);
+    }
+
+    #[test]
+    fn grass_fire_kills_thorn_saplings_but_not_grown_trees() {
+        let mut s = rift(3, 60);
+        let n = s.world().resource::<Plants>().water.len();
+        // One young stand and one old, side by side, then everything burns.
+        let (young, old) = (n / 2, n / 2 + 1);
+        {
+            let mut p = s.world_mut().resource_mut::<Plants>();
+            for (i, years) in [(young, 1), (old, 40)] {
+                p.cover[Kind::Acacia as usize][i] = FULL / 2;
+                p.age[Kind::Acacia as usize][i] = years * DAYS_PER_YEAR;
+            }
+        }
+        s.world_mut().resource_mut::<Weather>().burn.fill(255);
+        s.step();
+        let p = s.world().resource::<Plants>();
+        assert!(
+            p.get(Kind::Acacia, young) < FULL / 20,
+            "{}",
+            p.get(Kind::Acacia, young)
+        );
+        assert!(
+            p.get(Kind::Acacia, old) > FULL / 3,
+            "{}",
+            p.get(Kind::Acacia, old)
+        );
     }
 
     #[test]

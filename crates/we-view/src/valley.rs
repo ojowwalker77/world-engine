@@ -379,7 +379,7 @@ impl ValleyView {
         d
     }
 
-    /// Mean age of a plant kind ("grass", "reed", "shrub", "oak", "willow") on each cell on a
+    /// Mean age of a plant kind (by its name: "grass", "oak", "acacia"...) on each cell on a
     /// recorded day, whole years (empty before plants exist).
     #[func]
     fn get_age(&self, day: i64, kind: GString) -> PackedByteArray {
@@ -743,16 +743,14 @@ impl ValleyView {
         .unwrap_or(0)
     }
 
-    /// Where to draw `kind` ("shrub", "oak", "willow") on a recorded day, as a MultiMesh buffer
+    /// Where to draw `kind` ("shrub", "oak", "willow", "acacia", "fever_tree") on a recorded day, as a MultiMesh buffer
     /// (3D transforms with colours: 16 floats each). One per cell it stands on, scaled by how
     /// much of the cell it covers, nudged and turned a little by the cell so rows do not line
     /// up. Needs `set_ground` first.
     #[func]
     fn get_stands(&self, day: i64, kind: GString) -> PackedFloat32Array {
-        let want = match kind.to_string().as_str() {
-            "shrub" => Kind::Shrub,
-            "oak" => Kind::Oak,
-            "willow" => Kind::Willow,
+        let want = match plant_kind(&kind.to_string()) {
+            Some(k) if k == Kind::Shrub || we_scene::TREES.contains(&k) => k,
             _ => return PackedFloat32Array::new(),
         };
         let ground = &self.ground;

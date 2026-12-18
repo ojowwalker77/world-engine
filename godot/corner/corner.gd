@@ -16,7 +16,8 @@ extends Control
 ## Keys: Q/E turn, mouse wheel, pinch or +/- zoom (a quick glide between stops), drag or WASD to pan, G toggle the grade and blur,
 ## F toggle the frame-rate readout, [ and ] step a day (with shift, a month), N jump to the next
 ## weather event, T step an hour (with shift, back), V look at the fault scarp (and back), H show
-## the land inputs to grow a new land from.
+## the land inputs to grow a new land from. On a touch screen (touch.gd): drag, pinch to zoom,
+## twist to turn, buttons for the days; quakes, strikes and floods are felt as vibration.
 ##
 ## Command line (after `--`): `--seed N`, `--day N`, `--capture DIR` saves stills and quits,
 ## `--bench SECONDS` pans the camera for that long with vsync off and prints frame times.
@@ -26,6 +27,7 @@ extends Control
 ## the odds of ash falls and quakes as a card would (permille); `--after-event KEY` opens a few
 ## days (`--plus N`, default 3) after the first event of that key, e.g. `ash_fall`.
 ## `--zoom N` starts at zoom stop N (0 the widest, over the whole land).
+## `--touch` adds the phone's touch controls on a computer (to try them, or in a test).
 
 var CELLS := 12            ## corner side, in sim cells (4 m); a specimen uses a smaller block
 const SUB := 16            ## fine columns per sim cell: 0.25 m columns
@@ -181,6 +183,10 @@ var ruler := false                 ## --ruler: stand a 1.7 m figure and a banded
 var measured := {}                 ## kind -> [[where, height m, width m], ..] of what was drawn
 var ruler_at := {}                 ## kind -> where its ruler stands
 var rng := RandomNumberGenerator.new()
+var touch: Node                    ## touch controls (touch.gd), only where there is a touch screen
+var force_touch := false           ## --touch: add the touch controls on a computer too, to try them
+var strike_was := 0.0              ## where the live strike's flicker cycle stood last frame
+var quake_buzz_t := 0.0            ## seconds until the next shake is felt in the hand
 var scarp := false                 ## the window sits on the fault scarp and the camera faces its wall
 var ash_push := 0
 var quake_push := 0
@@ -233,6 +239,7 @@ func _ready() -> void:
 			"--flood": flood_cm = int(args[i + 1])
 			"--mag": quake_mag = int(args[i + 1])
 			"--ruler": ruler = true
+			"--touch": force_touch = true
 			"--scarp": scarp = true
 			"--ash-push": ash_push = int(args[i + 1])
 			"--quake-push": quake_push = int(args[i + 1])
@@ -269,6 +276,10 @@ func _ready() -> void:
 	get_viewport().size_changed.connect(_fit)
 	if capture_dir == "" and bench_s <= 0.0:
 		_build_controls()
+		if DisplayServer.is_touchscreen_available() or force_touch:
+			touch = load("res://corner/touch.gd").new()
+			touch.set("corner", self)
+			add_child(touch)
 
 
 func _process(delta: float) -> void:
@@ -531,6 +542,9 @@ func _step_hour(d: float) -> void:
 
 
 func _unhandled_input(e: InputEvent) -> void:
+	# Mouse events made up from touches: touch.gd reads the touches themselves.
+	if touch != null and e is InputEventMouse and e.device == InputEvent.DEVICE_ID_EMULATION:
+		return
 	if e is InputEventMouseButton:
 		var mb := e as InputEventMouseButton
 		if mb.pressed and mb.button_index == MOUSE_BUTTON_WHEEL_UP:
@@ -656,17 +670,19 @@ func _build_corner() -> void:
 	var heights: PackedFloat32Array = view.get_heights()
 	var frame: PackedByteArray = view.get_frame(day)
 	view.set_ground(heights)
-	var oak := _stand_cover(n, "oak")
-	var willow := _stand_cover(n, "willow")
-	var shrub := _stand_cover(n, "shrub")
+	var stands := {}
+	for kind in STAND_KINDS:
+		stands[kind] = _stand_cover(n, kind)
 	var outcrop: PackedByteArray = view.get_outcrops()
 	var springs: PackedByteArray = view.get_springs()
 	print("corner: springs on the map ", springs.count(1), ", bare rock cells ", outcrop.count(1))
 
 	var trees := PackedFloat32Array()
 	trees.resize(n * n)
-	for i in n * n:
-		trees[i] = oak[i] + willow[i]
+	for kind in TREE_KINDS:
+		var f: PackedFloat32Array = stands[kind]
+		for i in n * n:
+			trees[i] += f[i]
 	beds = view.get_beds()
 	var colours: Dictionary = view.get_rock_colours()
 	bed_cols = []
@@ -769,7 +785,7 @@ func _build_corner() -> void:
 	var t3 := Time.get_ticks_msec()
 	rng.seed = seed * 7919 + window.x * 131 + window.y
 	if not soil_only:
-		_build_trees(root, n, oak, willow, shrub)
+		_build_trees(root, n, stands)
 	_build_boulders(root, n, outcrop)
 	_build_springs(root, n, springs)
 	if not bare:
@@ -777,7 +793,7 @@ func _build_corner() -> void:
 	_build_live_events(root, n, frame)
 	_build_dust(root, n, wind_cells)
 	var t_far := Time.get_ticks_msec()
-	_build_far(root, n, heights, frame, levels, snow_cells, {"oak": oak, "willow": willow, "shrub": shrub})
+	_build_far(root, n, heights, frame, levels, snow_cells, stands)
 	t_far = Time.get_ticks_msec() - t_far
 	_relight()
 	_report_sizes()
@@ -1440,19 +1456,15 @@ func _build_far_plants(far: Node3D, n: int, corner_h: PackedFloat32Array, frame:
 	var prng := RandomNumberGenerator.new()
 	prng.seed = seed * 104729 + 17
 	var count := 0
-	for kind in ["oak", "willow", "shrub"]:
+	for kind in STAND_KINDS:
 		var field: PackedFloat32Array = stands[kind]
 		var ages: PackedByteArray = view.get_age(day, kind)
-		var unit: float = {"oak": 4.3, "willow": 4.5, "shrub": 0.81}[kind]
+		var unit: float = DRAWN_M[kind]
 		# A few shapes per kind, made at scale 1 with the corner's own builders, each at two
 		# grains: coarse voxels, and coarser still for the widest views.
 		var shapes: Array = []
 		for _k in FAR_SHAPES:
-			var vox: Dictionary
-			match kind:
-				"oak": vox = _season(_tree(1.0, LEAVES), "oak")
-				"willow": vox = _season(_tree(1.0, WILLOW_LEAVES), "willow")
-				_: vox = _bush(1.0)
+			var vox := _plant_vox(kind, 1.0)
 			var grains: Array[Mesh] = []
 			for k in FAR_VOX:
 				grains.append(_voxel_mesh(_coarse(vox, k), VOX * k))
@@ -1947,9 +1959,9 @@ func _bark(vox: Dictionary, c: Vector3, r: float, col: Color) -> void:
 
 ## A round, puffy clump of leaves: a soft ball a little flattened, lit tones banded from top to
 ## underside, its rim only lightly broken so the crown reads as one chunky shape.
-func _clump(vox: Dictionary, c: Vector3, r: float, palette: Array) -> void:
+## `sq` squashes it flatter (a thorn tree's crown is a thin pad).
+func _clump(vox: Dictionary, c: Vector3, r: float, palette: Array, sq := 0.86) -> void:
 	var ri := int(ceil(r))
-	var sq := 0.86
 	for dz in range(-ri, ri + 1):
 		for dy in range(-ri, ri + 1):
 			for dx in range(-ri, ri + 1):
@@ -1985,6 +1997,75 @@ func _spray_lift(k: Vector3i) -> float:
 const LEAVES := [Color(0.92, 0.92, 0.32), Color(0.58, 0.82, 0.20), Color(0.24, 0.60, 0.18), Color(0.10, 0.36, 0.18)]
 const WILLOW_LEAVES := [Color(0.84, 0.94, 0.42), Color(0.46, 0.80, 0.32), Color(0.20, 0.58, 0.30), Color(0.08, 0.36, 0.24)]
 const BARK := Color(0.58, 0.34, 0.22)
+const THORN_LEAVES := [Color(0.80, 0.84, 0.36), Color(0.48, 0.66, 0.22), Color(0.22, 0.46, 0.16), Color(0.10, 0.28, 0.12)]
+const THORN_BARK := Color(0.40, 0.28, 0.22)
+const FEVER_LEAVES := [Color(0.90, 0.96, 0.46), Color(0.62, 0.84, 0.30), Color(0.30, 0.58, 0.22), Color(0.12, 0.36, 0.16)]
+const FEVER_BARK := Color(0.82, 0.84, 0.36)
+## Scrub and the trees the sim grows, by its kind names; the trees are the canopy kinds.
+const TREE_KINDS := ["oak", "willow", "acacia", "fever_tree"]
+const STAND_KINDS := ["oak", "willow", "acacia", "fever_tree", "shrub"]
+## Drawn height of each kind's model at scale 1, metres (measured with --ruler).
+const DRAWN_M := {"oak": 4.3, "willow": 4.5, "acacia": 3.7, "fever_tree": 5.0, "shrub": 0.81}
+
+
+## One plant of a kind (a sim kind name), at a scale.
+func _plant_vox(kind: String, scale: float) -> Dictionary:
+	match kind:
+		"oak": return _season(_tree(scale, LEAVES), "oak")
+		"willow": return _season(_tree(scale, WILLOW_LEAVES), "willow")
+		"acacia": return _thorn_tree(scale)
+		"fever_tree": return _fever_tree(scale)
+	return _bush(scale)
+
+
+## An umbrella thorn: a short trunk that forks low into a few limbs leaning out, under one wide,
+## flat, thin crown.
+func _thorn_tree(scale: float) -> Dictionary:
+	var vox := {}
+	var lean := Vector3(rng.randf_range(-0.35, 0.35), 1.0, rng.randf_range(-0.35, 0.35)).normalized()
+	var fork := lean * rng.randf_range(4.0, 6.0) * scale
+	_limb(vox, Vector3.ZERO, fork, 1.1 * scale, 0.9 * scale, THORN_BARK)
+	var top := rng.randf_range(15.0, 18.0) * scale
+	var reach := rng.randf_range(7.0, 9.0) * scale
+	var limbs := rng.randi_range(3, 4)
+	var a0 := rng.randf() * TAU
+	var tips: Array[Vector3] = []
+	for b in limbs:
+		var a := a0 + TAU * (float(b) + rng.randf_range(-0.2, 0.2)) / limbs
+		var out := Vector3(cos(a), 0, sin(a))
+		var end := Vector3(fork.x, top + rng.randf_range(-1.0, 0.5) * scale, fork.z) + out * reach * rng.randf_range(0.5, 0.8)
+		var mid := fork.lerp(end, 0.5) + out * reach * 0.12
+		_limb(vox, fork, mid, 0.8 * scale, 0.6 * scale, THORN_BARK)
+		_limb(vox, mid, end, 0.6 * scale, 0.5, THORN_BARK)
+		tips.append(end)
+	# The crown: flat pads over the limb tips and between them, all at about one height.
+	var centre := Vector3(fork.x, top + 1.5 * scale, fork.z)
+	_clump(vox, centre, reach * 0.55, THORN_LEAVES, 0.28)
+	for t in tips:
+		_clump(vox, Vector3(t.x, centre.y + rng.randf_range(-0.6, 0.4) * scale, t.z), rng.randf_range(3.5, 4.5) * scale, THORN_LEAVES, 0.3)
+	return vox
+
+
+## A fever tree: a tall, straight, yellow-green trunk, steep limbs and a light, open crown of
+## small sprays.
+func _fever_tree(scale: float) -> Dictionary:
+	var vox := {}
+	var lean := Vector3(rng.randf_range(-0.15, 0.15), 1.0, rng.randf_range(-0.15, 0.15)).normalized()
+	var p := lean * rng.randf_range(14.0, 17.0) * scale
+	_limb(vox, Vector3.ZERO, p, 1.3 * scale, 0.9 * scale, FEVER_BARK)
+	var a0 := rng.randf() * TAU
+	var limbs := rng.randi_range(4, 5)
+	for b in limbs:
+		var a := a0 + TAU * (float(b) + rng.randf_range(-0.2, 0.2)) / limbs
+		var out := Vector3(cos(a), rng.randf_range(1.0, 1.6), sin(a)).normalized()
+		var from := p - lean * rng.randf_range(0.0, 4.0) * scale
+		var end := from + out * rng.randf_range(7.0, 10.0) * scale
+		_limb(vox, from, end, 0.7 * scale, 0.5, FEVER_BARK)
+		# Thin, flat sprays in tiers, with sky between them.
+		_clump(vox, end + Vector3(0, 0.5, 0), rng.randf_range(2.4, 3.2) * scale, FEVER_LEAVES, 0.35)
+		if rng.randf() < 0.5:
+			_clump(vox, from.lerp(end, 0.55), rng.randf_range(1.8, 2.4) * scale, FEVER_LEAVES, 0.35)
+	return vox
 
 
 ## An old tree: flared roots, a leaning, twisting trunk, limbs that fork, and leafy clumps at
@@ -2124,13 +2205,13 @@ func _place_voxels(root: Node3D, vox: Dictionary, at: Vector3, yaw: float) -> Me
 ## sim's mean age there, each plant a little older or younger than the mean), and its height and
 ## crown from the sim's growth curve for that age. As many stand as the cell's cover holds crowns
 ## of that size, kept apart so canopies do not merge into one mass.
-func _build_trees(root: Node3D, n: int, oak: PackedFloat32Array, willow: PackedFloat32Array, shrub: PackedFloat32Array) -> void:
+func _build_trees(root: Node3D, n: int, stands: Dictionary) -> void:
 	var placed: Array = []  # [where, crown radius]
-	for kind in ["oak", "willow", "shrub"]:
-		var field: PackedFloat32Array = {"oak": oak, "willow": willow, "shrub": shrub}[kind]
+	for kind in STAND_KINDS:
+		var field: PackedFloat32Array = stands[kind]
 		var ages: PackedByteArray = view.get_age(day, kind)
 		# Drawn height of the model at scale 1, metres (measured with --ruler).
-		var unit: float = {"oak": 4.3, "willow": 4.5, "shrub": 0.81}[kind]
+		var unit: float = DRAWN_M[kind]
 		var cells: Array = []
 		var total := 0.0
 		for z in CELLS:
@@ -2169,11 +2250,7 @@ func _build_trees(root: Node3D, n: int, oak: PackedFloat32Array, willow: PackedF
 			placed.append([p, r])
 			total -= PI * r * r
 			var scale := size.x / unit
-			var vox: Dictionary
-			match kind:
-				"oak": vox = _season(_tree(scale, LEAVES), "oak")
-				"willow": vox = _season(_tree(scale, WILLOW_LEAVES), "willow")
-				_: vox = _bush(scale)
+			var vox := _plant_vox(kind, scale)
 			# Trees sway slower on their springs than bushes when the ground shakes.
 			live_plants.append([_place_voxels(root, vox, p, rng.randf() * TAU), 14.0 if kind == "shrub" else 6.0])
 			_measure_voxels(kind, vox, p)
@@ -2834,6 +2911,11 @@ func _physics_process(delta: float) -> void:
 		0.3 * sin(shake_t * TAU * 4.1),
 		0.7 * cos(shake_t * TAU * 1.9) + 0.4 * sin(shake_t * TAU * 3.1)) * a
 	var pos := quake_home + off
+	# The hand feels the ground's shaking in short pulses as strong as it is.
+	quake_buzz_t -= delta
+	if env > 0.05 and quake_buzz_t <= 0.0:
+		_buzz(110, strength * env)
+		quake_buzz_t = 0.1
 	var vel := (pos - quake_prev) / delta
 	var acc := (vel - quake_vel) / delta
 	quake_prev = pos
@@ -3059,7 +3141,7 @@ func _build_specimen() -> void:
 	var cs := zero.duplicate()
 	var gs := zero.duplicate()
 	var plinth := Color(0.62, 0.62, 0.62)
-	var plants := {"oak": [0.85, 1.0, 1.15], "willow": [0.7, 0.8, 0.9], "shrub": [0.8, 1.0, 1.2]}
+	var plants := {"oak": [0.85, 1.0, 1.15], "willow": [0.7, 0.8, 0.9], "shrub": [0.8, 1.0, 1.2], "acacia": [0.8, 1.0, 1.2], "fever_tree": [0.75, 0.9, 1.0]}
 	var ws := zero.duplicate()
 	var bs := zero.duplicate()
 	var ms := zero.duplicate()
@@ -3250,11 +3332,7 @@ func _build_specimen() -> void:
 	elif kind == "plant":
 		var scales: Array = plants[key]
 		for k in scales.size():
-			var vox: Dictionary
-			match key:
-				"oak": vox = _season(_tree(scales[k], LEAVES), "oak")
-				"willow": vox = _season(_tree(scales[k], WILLOW_LEAVES), "willow")
-				_: vox = _bush(scales[k])
+			var vox := _plant_vox(key, scales[k])
 			_place_voxels(root, vox, Vector3((k - 1) * 5.0, 0.0, (k - 1) * -1.0), rng.randf() * TAU)
 	emerged = {"specimen": specimen, "quake_mag": quake_mag if key == "quake" else 0, "flood_cm": flood_cm if key == "flood" else 0, "burn": burn_code if key == "fire_started" else 0, "seed": seed, "mound_m": mound_m, "moss": moss, "snow_mm": snow_mm if key == "snow" else 0.0, "drawn": stats.duplicate()}
 	print("specimen: ", JSON.stringify(emerged))
@@ -3357,7 +3435,9 @@ func _update_hud() -> void:
 		lines.append("%02d:%02d   %s" % [int(hh), int(fposmod(hh, 1.0) * 60.0), sky])
 	if ash_sky > 0.02:
 		lines.append("Ash in the air: %d%% of the sunlight" % int(ash_sky * 100.0))
-	lines.append("[ ]  day    shift+[ ]  month    T  hour    N  next weather event    V  scarp    H  settings and land")
+## weather event, T step an hour (with shift, back), V look at the fault scarp (and back), H show
+## the land inputs to grow a new land from. On a touch screen (touch.gd): drag, pinch to zoom,
+## twist to turn, buttons for the days; quakes, strikes and floods are felt as vibration.
 	hud.text = "\n".join(lines)
 
 
@@ -3628,6 +3708,18 @@ func _start_events() -> void:
 	events_on = true
 	event_t = 0.0
 	shake_t = 0.0
+	strike_was = STRIKE_EVERY
+	quake_buzz_t = 0.0
+	if live_flood != null:
+		# Water rising over the ground: a long low rumble while it comes up.
+		_buzz(int(FLOOD_RISE_S * 1000.0), 0.2)
+
+
+## Feel it in the hand: vibrate a phone or tablet for this long, this hard (0..1). Nothing
+## happens on a computer.
+func _buzz(ms: int, strength: float) -> void:
+	if OS.has_feature("mobile"):
+		Input.vibrate_handheld(ms, clampf(strength, 0.05, 1.0))
 
 
 ## Each frame of a live event. A strike flickers (a leader, a dark gap, the main stroke) and
@@ -3637,6 +3729,12 @@ func _play_live_events(delta: float) -> void:
 	event_t += delta
 	if live_bolt != null:
 		var t := fmod(event_t, STRIKE_EVERY)
+		# A sharp crack with the leader, a heavier one with the main stroke.
+		if t < strike_was:
+			_buzz(40, 0.7)
+		if t >= 0.14 and strike_was < 0.14:
+			_buzz(220, 1.0)
+		strike_was = t
 		var on := t < 0.07 or (t > 0.14 and t < 0.42)
 		live_bolt.visible = on
 		live_flash.light_energy = (6.0 if t < 0.07 else 9.0 * (1.0 - smoothstep(0.14, 0.42, t)) + 1.0) if on else 0.0
@@ -3848,7 +3946,7 @@ func _build_rulers(root: Node3D) -> void:
 	var box := BoxMesh.new()
 	box.size = Vector3.ONE
 	var parts: Array = []  # [centre, size, colour]
-	for kind in ["reed", "grass", "shrub", "oak", "willow", "boulder"]:
+	for kind in ["reed", "grass"] + STAND_KINDS + ["boulder"]:
 		if not measured.has(kind):
 			continue
 		var list: Array = measured[kind].duplicate()
