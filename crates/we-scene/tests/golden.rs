@@ -105,4 +105,6 @@ fn golden_look() {
 // brighter colours, and when two tropical trees joined the plant kinds (the growth step draws
 // for them too, so the same seed grows a slightly different patch, though none of them grows
 // in this temperate land).
-const GOLDEN_LOOK: &str = "5709e2303207b429";
+// Then plants began to grow in fixed bands of cells, each band rolling its own dice, so a bigger
+// map grows on every core (the same on any machine and any number of cores).
+const GOLDEN_LOOK: &str = "ed69ee06c74db258";

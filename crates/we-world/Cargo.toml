@@ -10,3 +10,4 @@ publish.workspace = true
 [dependencies]
 we-core.workspace = true
 bevy_ecs.workspace = true
+rayon.workspace = true

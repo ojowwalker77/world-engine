@@ -226,4 +226,6 @@ fn golden_world_hash() {
 // began to keep the rock beds under each cell (hashed; nothing else moved), and when two
 // tropical trees joined the plant kinds (thorn tree and fever tree: their cover and age are
 // hashed and the growth step draws for them, though in this temperate land none grows).
-const GOLDEN: &str = "df12483233c9ec4d";
+// Then plants began to grow in fixed bands of cells, each band rolling its own dice, so a bigger
+// map grows on every core (the same on any machine and any number of cores).
+const GOLDEN: &str = "001008ad7a6194f7";
