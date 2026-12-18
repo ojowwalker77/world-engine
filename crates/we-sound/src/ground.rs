@@ -2,10 +2,10 @@
 //! what those terms mean to a foot. This is the only bridge between the world and footsteps:
 //! a new rock, a wet year or a snowfall changes the sound with no sound work.
 
+use we_world::cell::Cell;
 use we_world::land::Land;
 use we_world::land::rock::Rock;
-use we_world::land::water::kind;
-use we_world::life::plants::{self, Layer, Plants};
+use we_world::life::plants::Plants;
 use we_world::weather::Weather;
 
 /// A cell as the sim describes it, at one moment.
@@ -25,44 +25,33 @@ pub struct Ground {
     pub snow_mm: f64,
     /// Air temperature, °C.
     pub temp_c: f64,
-    /// Water standing or running over the ground, cm.
+    /// Water standing or running over the ground, flood included, cm.
     pub water_cm: f64,
     /// Ground-layer plant cover (grass, reed), 0..1.
     pub stems: f64,
 }
 
 impl Ground {
-    /// Reads cell `i`. Weather and plants are optional so a bare land can still be heard.
+    /// Reads cell `i` through the shared cell reader, so a foot meets the same wet ground and
+    /// water the view shows. Weather and plants are optional so a bare land can still be heard.
     pub fn at(land: &Land, weather: Option<&Weather>, plants: Option<&Plants>, i: usize) -> Self {
-        let soil = &land.soil;
-        let water = &land.water;
-        let month = weather.map_or(6, |w| w.month as usize % 12);
-        // Wet at the surface where the water table is near, in marsh, or where the root zone
-        // is full after rain.
-        let table = (1.0 - water.table[i] as f64 / 120.0).clamp(0.0, 1.0);
-        let marsh = if water.is(i, kind::MARSH) { 0.9 } else { 0.0 };
-        let roots = plants.map_or(0.0, |p| p.wetness(i).clamp(0.0, 1.0) * 0.8);
-        // Running water: depth grows with flow as rivers do, about flow^0.4 (Leopold and
-        // Maddock's hydraulic geometry), about 10 cm for 50 l/s.
-        let flow_m3 = water.flow[i][month] as f64 / 1000.0;
-        let stream_cm = if flow_m3 > 0.002 {
-            30.0 * flow_m3.powf(0.4)
-        } else {
-            0.0
-        };
+        Self::from(Cell::at(land, weather, plants, i))
+    }
+}
+
+impl From<Cell> for Ground {
+    fn from(c: Cell) -> Self {
         Ground {
-            rock: land.rock[i],
-            soil_cm: soil.depth[i] as f64,
-            sand: soil.sand[i] as f64,
-            clay: soil.clay[i] as f64,
-            humus: soil.humus[i] as f64 / 10.0,
-            wet: table.max(marsh).max(roots),
-            snow_mm: weather.map_or(0.0, |w| w.snow[i] as f64),
-            temp_c: weather.map_or(15.0, |w| w.temperature as f64 / 10.0),
-            water_cm: (water.depth[i] as f64).max(stream_cm),
-            stems: plants.map_or(0.0, |p| {
-                p.layer(Layer::Ground, i) as f64 / plants::FULL as f64
-            }),
+            rock: c.rock,
+            soil_cm: c.soil_cm,
+            sand: c.sand,
+            clay: c.clay,
+            humus: c.humus,
+            wet: c.surface_wet(),
+            snow_mm: c.snow_mm,
+            temp_c: c.temp_c,
+            water_cm: c.water_over_cm(),
+            stems: c.stems,
         }
     }
 }
