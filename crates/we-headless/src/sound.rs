@@ -1,4 +1,5 @@
-//! `--sound DIR`: footsteps on grounds found in this world, written as WAV files.
+//! `--sound DIR`: how footsteps would be mixed on grounds found in this world, written as
+//! `footsteps.json`. No audio: it lists each layer's volume and pitch.
 //!
 //! Nothing is set by hand. The run lives one more year, and every few days each kind of
 //! ground below keeps the cell that shows it best. Whatever this world never grows (no snow
@@ -10,9 +11,8 @@ use std::path::Path;
 
 use we_core::prelude::*;
 use we_sound::ground::{Ground, Surface};
-use we_sound::step::render;
+use we_sound::mix::{ground_inputs, rules};
 use we_sound::walker::{HORSE, PERSON, Walker};
-use we_sound::{RATE, wav};
 use we_world::land::Land;
 use we_world::life::plants::Plants;
 use we_world::weather::Weather;
@@ -105,59 +105,49 @@ pub fn write(sim: &mut Sim<NoGame>, dir: &str) -> Result<Vec<String>, String> {
         (&PERSON, "walk", 2.0),
         (&HORSE, "gallop", 40.0),
     ];
-    let mut written = Vec::new();
+    let r = rules();
+    let step = r.sound("footstep").ok_or("no footstep rule")?;
     let mut json = String::from("[\n");
-    for (n, (k, f)) in KINDS.iter().zip(&best).enumerate() {
+    for (k, f) in KINDS.iter().zip(&best) {
         let Some(f) = f else { continue };
         let s = Surface::of(&f.ground);
-        for (seed, (w, gait, m)) in takes.iter().enumerate() {
-            let samples = render(
-                &s,
-                w,
-                w.gait(gait).expect("gait"),
-                *m,
-                4.0,
-                11 + seed as u64,
+        for (w, gait, m) in takes {
+            let mut inputs = ground_inputs(&s);
+            inputs.insert("kg".into(), w.kg);
+            inputs.insert("impact".into(), w.gait(gait).expect("gait").impact);
+            inputs.insert("distance_m".into(), m);
+            let mix = step.mix(&r.air, &inputs);
+            let mut layers = String::new();
+            for l in mix.layers.iter().filter(|l| l.gain > 0.005) {
+                let _ = write!(
+                    layers,
+                    "{}\"{}\": [{:.3}, {:.2}]",
+                    if layers.is_empty() { "" } else { ", " },
+                    l.key,
+                    l.gain,
+                    l.pitch
+                );
+            }
+            let _ = writeln!(
+                json,
+                "  {{\"ground\": \"{}\", \"cell\": [{}, {}], \"day\": {}, \"walker\": \"{} {}\", \"distance_m\": {m}, \"ear_db\": {:.1}, \"cutoff_hz\": {:.0}, \"layers\": {{{layers}}}}},",
+                k.key,
+                f.cell % size,
+                f.cell / size,
+                f.day,
+                w.name,
+                gait,
+                mix.ear_db,
+                mix.cutoff_hz,
             );
-            let name = format!("{}-{}-{}-{}-{}m.wav", n + 1, k.key, w.name, gait, m);
-            std::fs::write(Path::new(dir).join(&name), wav::encode(&samples, RATE))
-                .map_err(|e| format!("{name}: {e}"))?;
-            written.push(name);
         }
-        let g = &f.ground;
-        let _ = writeln!(
-            json,
-            "  {{\"ground\": \"{}\", \"cell\": [{}, {}], \"day\": {}, \"rock\": \"{}\", \"soil_cm\": {:.0}, \"sand\": {:.0}, \"clay\": {:.0}, \"humus\": {:.1}, \"wet\": {:.2}, \"snow_mm\": {:.0}, \"temp_c\": {:.1}, \"water_cm\": {:.1}, \"stems\": {:.2}, \
-             \"hard\": {:.2}, \"loose\": {:.2}, \"grain_mm\": {:.2}, \"mud\": {:.2}, \"snow\": {:.2}, \"cold\": {:.2}}},",
-            k.key,
-            f.cell % size,
-            f.cell / size,
-            f.day,
-            g.rock.key(),
-            g.soil_cm,
-            g.sand,
-            g.clay,
-            g.humus,
-            g.wet,
-            g.snow_mm,
-            g.temp_c,
-            g.water_cm,
-            g.stems,
-            s.hard,
-            s.loose,
-            s.grain_mm,
-            s.mud,
-            s.snow,
-            s.cold
-        );
     }
     if json.ends_with(",\n") {
         json.truncate(json.len() - 2);
         json.push('\n');
     }
     json.push_str("]\n");
-    std::fs::write(Path::new(dir).join("grounds.json"), json)
-        .map_err(|e| format!("grounds.json: {e}"))?;
-    written.push("grounds.json".into());
-    Ok(written)
+    std::fs::write(Path::new(dir).join("footsteps.json"), json)
+        .map_err(|e| format!("footsteps.json: {e}"))?;
+    Ok(vec!["footsteps.json".into()])
 }
