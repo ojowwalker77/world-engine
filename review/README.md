@@ -8,6 +8,8 @@ Seed 3, day 540, July. The 48 m patch starts at cell (53, 48). The pool is stand
 | Bank | ![Bank before](bank-before.png) | ![Bank after](bank-after.png) |
 | Close | ![Detail before](detail-before.png) | ![Detail after](detail-after.png) |
 
+[View the first painted pass for comparison](https://github.com/ojowwalker77/world-engine/tree/6411acaec39f4e66d6ba866e4078b309e1901300/review)
+
 Run the study with
 
 ```sh

@@ -3,7 +3,7 @@
 // brine_tex holds the sim's salt per cell: R = sqrt(g/L / 300), G = 1 where the salt is soda.
 shader_type spatial;
 uniform bool painted = false;
-render_mode cull_back, specular_disabled, unshaded, blend_mix, depth_draw_opaque;
+render_mode cull_back, specular_disabled, ambient_light_disabled, blend_mix, depth_draw_opaque;
 #include "res://corner/pixel.gdshaderinc"
 
 uniform vec3 shallow : source_color = vec3(0.32, 0.78, 0.65);
@@ -80,14 +80,22 @@ void fragment() {
 	if (painted) {
 		float still = (1.0 - running) * (1.0 - murk) * (1.0 - churn);
 		float swell = crest(p * 0.44 + TIME * vec2(0.024, -0.037));
-		float ripple = crest(vec2(p.x * 0.65, p.y * 1.85 + swell * 0.2) + vec2(0.0,TIME*0.08));
-		float waterline = clamp(0.86 * COLOR.r + 0.13*COLOR.b + 0.13*swell, 0.0, 1.0);
-		vec3 pool = mix(vec3(0.12,0.78,0.59), vec3(0.01,0.30,0.28), waterline);
-		pool += vec3(0.015,0.058,0.045)*floor(3.0*swell)/3.0;
-		float sparkle = smoothstep(0.89,1.0,ripple) * smoothstep(-0.15,0.52,swell);
-		pool = mix(pool,vec3(0.93,1.0,0.87), sparkle);
+		// Short glints collect on the high parts of broad, slowly moving swells.
+		float ripple = crest(vec2(p.x * 0.57, p.y * 2.5 + swell) + vec2(0.0,TIME*0.14));
+		float waterline = clamp(0.86 * COLOR.r + 0.13*COLOR.b + 0.1*swell, 0.0, 1.0);
+		float bands = floor(5.0 * swell + ripple) * 0.2;
+		vec3 pool = mix(vec3(0.20,0.72,0.47), vec3(0.012,0.31,0.32), waterline);
+		pool += vec3(0.018,0.066,0.043)*bands;
+		float arc = smoothstep(0.69, 0.98, ripple);
+		float broken = smoothstep(-0.4,0.5,crest(p*1.59 - TIME*0.06));
+		float sparkle = arc * smoothstep(0.18,0.67,swell) * broken;
+		pool = mix(pool,vec3(0.96,1.0,0.88), sparkle);
+		pool += vec3(0.04,0.07,0.06) * arc;
+		// Broken highlights where short waves touch the bank.
+		float rim = 1.0 - smoothstep(0.012,0.065,COLOR.r);
+		pool = mix(pool,vec3(0.77,0.94,0.85),rim*broken*smoothstep(0.0,0.62,ripple)*0.72);
 		col = mix(col, pool, still);
-		alpha = mix(alpha, mix(0.50,0.965,smoothstep(0.0,0.91,waterline)) + 0.035*sparkle, still);
+		alpha = mix(alpha, mix(0.49,0.95,smoothstep(0.1,0.98,waterline)) + 0.035*sparkle, still);
 	}
 	// Ice (COLOR.a = 1 - cm/100): thin new ice is dark and clear with white bubbles; thicker
 	// ice goes milky blue-white, crazed with cracks, and stops the water moving.
@@ -118,6 +126,16 @@ void fragment() {
 		col = mix(col, ic, k);
 		alpha = mix(alpha, 0.97, k);
 	}
-	ALBEDO = col * light_k;
+	// Keep the original unlit colour outside the study. In the study,
+	// skylight fills the shade and the sun casts the real bank silhouette.
+	vec3 direct = painted ? vec3(0.74,0.55,0.39) : vec3(0.0);
+	EMISSION = col * light_k * (1.0 - direct);
+	ALBEDO = col * light_k * direct;
 	ALPHA = alpha;
+}
+
+void light() {
+	if (LIGHT_IS_DIRECTIONAL) {
+		DIFFUSE_LIGHT += vec3(1.26,1.18,1.02) * ATTENUATION;
+	}
 }

@@ -285,14 +285,33 @@ void fragment() {
 		float n = hash(t);
 		col = bed * (0.8 + 0.4 * n);
 		if (painted) {
-			// Rounded gravel with a lit shoulder and dark gaps between stones.
-			vec2 q = px_snap(wp.xz, 0.035) * 4.7;
-			q += vec2(vnoise(q*0.37), vnoise(q*0.43+8.9)) * 1.42;
-			vec2 d = fract(q) - 0.5;
-			float grain = hash(floor(q));
-			float r = length(d) * (0.95 + 0.6 * grain);
-			vec3 gravel = mix(bed, vec3(0.94,0.80,0.45),grain);
-			col = mix(bed*0.58, gravel*(0.94-0.53*d.y), 1.0-smoothstep(0.30,0.49,r));
+			// Gravel settles in irregular pockets. The two nearest centres give
+			// each pebble a different outline and a dark seam with its neighbours.
+			vec2 q = px_snap(wp.xz, 0.035) * 3.4;
+			q += 0.62 * vec2(vnoise(q*0.54), vnoise(q*0.47+8.9));
+			float nearest = 9.0;
+			float second = 9.0;
+			float grain = 0.0;
+			vec2 delta = vec2(0.0);
+			for (int j = -1; j <= 1; j++) {
+				for (int i = -1; i <= 1; i++) {
+					vec2 cell = floor(q) + vec2(float(i),float(j));
+					vec2 d = q - cell - (0.08 + 0.84 * hash2(cell));
+					float dist = dot(d,d);
+					if (dist < nearest) {
+						second = nearest;
+						nearest = dist;
+						delta = d;
+						grain = hash(cell + 31.0);
+					} else {
+						second = min(second, dist);
+					}
+				}
+			}
+			float rim = smoothstep(0.018,0.17,second-nearest);
+			vec3 gravel = mix(bed,vec3(0.86,0.76,0.46),grain);
+			float shoulder = 0.86 - 0.38*delta.y - 0.28*nearest;
+			col = mix(bed*0.56,gravel*shoulder,rim*resolves(0.24));
 		}
 	} else if (kind < 0.6) {
 		// A dry stream bed: pale gravel and cobbles of the ground around.
