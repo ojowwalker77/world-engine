@@ -55,6 +55,8 @@ var soil_img: Image
 var reed_img: Image  ## reed cover per sim cell, R = share of the cell (sim's reed cover)
 var snow_img: Image  ## snow lying per sim cell, R = mm of water / 255
 var snow_mm := 40.0  ## a snow specimen's depth, mm of water
+var shake_t := 0.0
+var quake_mag := 55  ## a quake specimen's magnitude times ten (the sim's Quake.magnitude)
 var flood_cm := 150  ## a flood specimen's rise over the stream, cm (the sim's flood_cm)
 var burn_code := 255  ## a fire specimen's cell, in the sim's code: 255 burning, else days since it burned
 
@@ -109,6 +111,7 @@ func _ready() -> void:
 			"--snow": snow_mm = float(args[i + 1])
 			"--burn": burn_code = int(args[i + 1])
 			"--flood": flood_cm = int(args[i + 1])
+			"--mag": quake_mag = int(args[i + 1])
 	if not ClassDB.class_exists("ValleyView"):
 		var l := Label.new()
 		l.text = "The world-engine library is not built yet.\n\nFrom the repo root run:\n  ./scripts/valley.sh\n\nthen open this project again."
@@ -219,7 +222,7 @@ func _build_render() -> void:
 	fps_label.position = Vector2(16, 12)
 	fps_label.add_theme_font_size_override("font_size", 14)
 	fps_label.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.8))
-	fps_label.visible = capture_dir == ""
+	fps_label.visible = capture_dir == "" and specimen == ""
 	add_child(fps_label)
 	_fit()
 
@@ -1513,6 +1516,145 @@ func _build_fire(root: Node3D) -> void:
 	stats["flame_voxels"] = flames.size()
 
 
+## A quake with real physics: the ground itself (the specimen's root, an animatable body)
+## heaves back and forth, harder the bigger the sim's magnitude; loose stones on every ledge lip
+## are rigid bodies that get thrown off and tumble; trees and bushes sway on springs; dust
+## puffs up where a stone lands.
+var quake_body: AnimatableBody3D
+var quake_home := Vector3.ZERO
+var quake_prev := Vector3.ZERO
+var quake_vel := Vector3.ZERO
+var quake_stones: Array = []
+var quake_sway: Array = []   ## [node, angle velocity Vector2, angle Vector2, stiffness]
+var quake_dust: ShaderMaterial
+
+
+func _quake_strength() -> float:
+	return clampf((quake_mag / 10.0 - 3.5) / 2.5, 0.1, 1.0)
+
+
+func _build_quake(root: Node3D) -> void:
+	quake_body = root as AnimatableBody3D
+	quake_body.sync_to_physics = false
+	# The ground collides as it is drawn.
+	for ch in root.get_children():
+		if ch is MeshInstance3D and (ch as MeshInstance3D).mesh != null:
+			var cs := CollisionShape3D.new()
+			cs.shape = (ch as MeshInstance3D).mesh.create_trimesh_shape()
+			root.add_child(cs)
+			break
+	var strength := _quake_strength()
+	# Loose stones on ledge lips.
+	for z in range(1, F - 1, 3):
+		for x in range(1, F - 1, 3):
+			var i := z * F + x
+			var drop := 0.0
+			for d in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
+				var nx: int = x + d.x * 3
+				var nz: int = z + d.y * 3
+				if nx >= 0 and nz >= 0 and nx < F and nz < F:
+					drop = maxf(drop, H[i] - H[nz * F + nx])
+			if drop < 1.0 or rng.randf() > 0.5:
+				continue
+			var r := rng.randf_range(1.2, 2.6)
+			var body := RigidBody3D.new()
+			var mi := MeshInstance3D.new()
+			mi.mesh = _voxel_mesh(_boulder(r), VOX)
+			mi.material_override = _mat("res://corner/voxel.gdshader")
+			mi.position = Vector3(0, -r * VOX * 0.35, 0)
+			body.add_child(mi)
+			var col := CollisionShape3D.new()
+			var sph := SphereShape3D.new()
+			sph.radius = r * VOX * 0.75
+			col.shape = sph
+			body.add_child(col)
+			body.mass = pow(r * VOX, 3.0) * 2600.0
+			var pm := PhysicsMaterial.new()
+			pm.bounce = 0.25
+			pm.friction = 0.8
+			body.physics_material_override = pm
+			body.position = _pos(x, z) + Vector3(0, H[i] + r * VOX * 0.8, 0)
+			body.rotation.y = rng.randf() * TAU
+			sub.add_child(body)
+			quake_stones.append([body, Vector3.ZERO, false])
+	# Trees and bushes on the knoll, swaying on springs as the ground moves under them.
+	var plants := [[_tree(0.8, LEAVES), Vector3(-2.0, 0, 2.5), 6.0], [_bush(1.0), Vector3(3.0, 0, -2.0), 14.0], [_bush(0.8), Vector3(-4.0, 0, -3.5), 14.0]]
+	for pl in plants:
+		var at: Vector3 = pl[1]
+		var pivot := Node3D.new()
+		pivot.position = Vector3(at.x, _height_at(at), at.z)
+		root.add_child(pivot)
+		_place_voxels(pivot, pl[0], Vector3.ZERO, rng.randf() * TAU)
+		quake_sway.append([pivot, Vector2.ZERO, Vector2.ZERO, pl[2]])
+	quake_dust = _mat("res://corner/dust.gdshader")
+	quake_home = root.position
+	quake_prev = root.position
+	stats["loose_stones"] = quake_stones.size()
+
+
+func _physics_process(delta: float) -> void:
+	if quake_body == null or not built:
+		return
+	shake_t += delta
+	var strength := _quake_strength()
+	# Shaking builds over a second, holds, then dies away: two frequencies so it never settles
+	# into a plain swing, a little vertical.
+	var env := smoothstep(0.3, 1.3, shake_t) * (1.0 - smoothstep(5.0, 8.0, shake_t))
+	var a := 0.09 * strength * env
+	var off := Vector3(sin(shake_t * TAU * 2.3) + 0.5 * sin(shake_t * TAU * 3.7 + 1.0),
+		0.3 * sin(shake_t * TAU * 4.1),
+		0.7 * cos(shake_t * TAU * 1.9) + 0.4 * sin(shake_t * TAU * 3.1)) * a
+	var pos := quake_home + off
+	var vel := (pos - quake_prev) / delta
+	var acc := (vel - quake_vel) / delta
+	quake_prev = pos
+	quake_vel = vel
+	quake_body.position = pos
+	# Plants: a damped spring whose root is dragged by the ground; the crown lags behind.
+	for s in quake_sway:
+		var k: float = s[3]
+		var av: Vector2 = s[1]
+		var ang: Vector2 = s[2]
+		av += (-Vector2(acc.z, -acc.x) * 0.004 - ang * k * k * 0.04 - av * 1.5) * delta * 10.0
+		ang += av * delta
+		ang = ang.clampf(-0.3, 0.3)
+		s[1] = av
+		s[2] = ang
+		(s[0] as Node3D).rotation = Vector3(ang.x, (s[0] as Node3D).rotation.y, ang.y)
+	# Dust where a falling stone lands.
+	for st in quake_stones:
+		if not is_instance_valid(st[0]):
+			continue
+		var b: RigidBody3D = st[0]
+		# Off the edge of the specimen's plinth: gone.
+		if b.global_position.y < -6.0:
+			b.queue_free()
+			continue
+		var was: Vector3 = st[1]
+		if was.y < -2.0 and b.linear_velocity.y > -0.6:
+			_puff(b.global_position)
+		st[1] = b.linear_velocity
+
+
+func _puff(at: Vector3) -> void:
+	var vox := {}
+	for _k in 5:
+		var c := Color(0.86, 0.80, 0.70) * (0.9 + 0.15 * rng.randf())
+		c.a = 1.0
+		_sphere(vox, (at + Vector3(rng.randf_range(-0.3, 0.3), rng.randf_range(0.0, 0.3), rng.randf_range(-0.3, 0.3))) / VOX, rng.randf_range(1.5, 2.8), c)
+	var mi := MeshInstance3D.new()
+	mi.mesh = _voxel_mesh(vox, VOX)
+	var m := quake_dust.duplicate() as ShaderMaterial
+	mi.material_override = m
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	sub.add_child(mi)
+	var tw := create_tween()
+	tw.set_parallel(true)
+	tw.tween_property(mi, "position", Vector3(0, 0.6, 0), 1.6)
+	tw.tween_method(func(v: float): m.set_shader_parameter("opacity", v), 0.6, 0.0, 1.6)
+	tw.chain().tween_callback(mi.queue_free)
+
+
 ## The slid soil: clods of earth and torn turf heaped at the foot, a few stones, a bush on its side.
 func _build_slide(root: Node3D) -> void:
 	var vox := {}
@@ -1761,6 +1903,13 @@ func _build_specimen() -> void:
 				hs[z * m + x] = clampf(1.0 - Vector2(x - c, z - c).length() / (m * 0.5), 0.0, 1.0) * mound_m
 				cs[z * m + x] = 0.8
 				gs[z * m + x] = 0.75
+	elif kind == "weather" and key == "quake":
+		# A stepped grassy knoll; the sim's quake shakes the ground and looses what stands steep.
+		for z in m:
+			for x in m:
+				hs[z * m + x] = clampf(1.0 - Vector2(x - c, z - c).length() / (m * 0.5), 0.0, 1.0) * mound_m
+				cs[z * m + x] = 0.8
+				gs[z * m + x] = 0.6
 	elif kind == "weather" and key == "drought_began":
 		# A drought: the stream bed dry, the grass the sim's driest gold and thinned.
 		for z in m:
@@ -1824,14 +1973,14 @@ func _build_specimen() -> void:
 	snow_img.fill(Color(sv, 1.0 if key == "evaporite" else 0.0, burn_code / 255.0 if key == "fire_started" else 0.0))
 	window = Vector2i.ZERO
 	_make_fine_grid(hs, ws, cs, gs, bs, ms)
-	var root := Node3D.new()
+	var root: Node3D = AnimatableBody3D.new() if key == "quake" else Node3D.new()
 	sub.add_child(root)
 	_build_ground(root)
 	if kind == "rock" or key == "snow":
 		var none := PackedByteArray()
 		none.resize(CELLS * CELLS)
 		_build_boulders(root, CELLS, none)
-	elif key == "grass" or key == "marsh" or key == "reed" or key == "fire_started" or key == "lightning_strike" or key == "flood" or key == "landslide" or key == "drought_began":
+	elif key == "grass" or key == "marsh" or key == "reed" or key == "fire_started" or key == "lightning_strike" or key == "flood" or key == "landslide" or key == "drought_began" or key == "quake":
 		_build_scatter(root)
 	if key == "fire_started":
 		_build_fire(root)
@@ -1841,6 +1990,8 @@ func _build_specimen() -> void:
 		_build_flood(root)
 	elif key == "landslide":
 		_build_slide(root)
+	elif key == "quake":
+		_build_quake(root)
 	if kind == "water" or key == "flood" or key == "reed":
 		_build_water(root)
 	elif kind == "plant":
@@ -1852,7 +2003,7 @@ func _build_specimen() -> void:
 				"willow": vox = _tree(scales[k], WILLOW_LEAVES)
 				_: vox = _bush(scales[k])
 			_place_voxels(root, vox, Vector3((k - 1) * 5.0, 0.0, (k - 1) * -1.0), rng.randf() * TAU)
-	emerged = {"specimen": specimen, "flood_cm": flood_cm if key == "flood" else 0, "burn": burn_code if key == "fire_started" else 0, "seed": seed, "mound_m": mound_m, "moss": moss, "snow_mm": snow_mm if key == "snow" else 0.0, "drawn": stats.duplicate()}
+	emerged = {"specimen": specimen, "quake_mag": quake_mag if key == "quake" else 0, "flood_cm": flood_cm if key == "flood" else 0, "burn": burn_code if key == "fire_started" else 0, "seed": seed, "mound_m": mound_m, "moss": moss, "snow_mm": snow_mm if key == "snow" else 0.0, "drawn": stats.duplicate()}
 	print("specimen: ", JSON.stringify(emerged))
 	yaw_deg = 45.0
 	zoom_i = 2 if mound_m > 5.0 else 3
