@@ -218,5 +218,7 @@ fn golden_world_hash() {
 // age per cell, which sets how big its plants are drawn), when every cell's soil got a kind
 // from its parent rock and history (river silt, red earth, calcrete...) that sets how rain
 // soaks in and drains away, and when the wind began raising dust off dry bare ground (the
-// weather keeps the dust and the haze it leaves).
-const GOLDEN: &str = "012ce3cdcf212470";
+// weather keeps the dust and the haze it leaves), and when the weather began to keep volcanic
+// ash and the land to count its reshapings and open cracks (this land has no volcanoes and no
+// quake in the run: only the newly hashed fields moved it).
+const GOLDEN: &str = "3973f370f91c5a56";
