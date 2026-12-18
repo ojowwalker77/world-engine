@@ -181,7 +181,8 @@ mod tests {
         let d = drain(g, &h, &outlets);
         assert!(d.filled[12] >= 10.0);
         // Every cell reaches an outlet.
-        for mut i in 0..25 {
+        for start in 0..25 {
+            let mut i = start;
             for _ in 0..30 {
                 i = d.to[i];
             }
