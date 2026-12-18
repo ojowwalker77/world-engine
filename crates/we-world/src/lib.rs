@@ -4,3 +4,4 @@
 
 pub mod drift;
 pub mod land;
+pub mod weather;

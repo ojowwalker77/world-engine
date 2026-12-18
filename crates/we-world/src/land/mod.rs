@@ -12,6 +12,8 @@ pub mod climate;
 pub mod grid;
 pub mod rock;
 pub mod shape;
+pub mod soil;
+pub mod water;
 
 use we_core::prelude::*;
 
@@ -129,6 +131,12 @@ pub struct Land {
     pub flags: Vec<u8>,
     /// Heat, rain and seasons, worked out from the relief.
     pub climate: climate::Climate,
+    /// Streams, springs, ponds, marsh and the water table.
+    pub water: water::Water,
+    /// Depth, texture, humus, acidity, salt and fertility of the soil.
+    pub soil: soil::Soil,
+    /// [`rock::deposit`] flags: flint, clay, salt, copper, obsidian, tin.
+    pub deposits: Vec<u8>,
 }
 
 impl Land {
@@ -168,8 +176,14 @@ impl Land {
                 sea_dist: Vec::new(),
                 daylight: [0; 12],
             },
+            water: water::Water::default(),
+            soil: soil::Soil::default(),
+            deposits: Vec::new(),
         };
         land.climate = climate::climate(&land);
+        land.water = water::water(&land);
+        land.soil = soil::soil(&land);
+        land.deposits = soil::deposits(&land, rng);
         land
     }
 
@@ -219,6 +233,9 @@ impl Land {
             h.write(&[self.rock[i] as u8, self.flags[i]]);
         }
         self.climate.hash_into(h);
+        self.water.hash_into(h);
+        self.soil.hash_into(h);
+        h.write(&self.deposits);
     }
 }
 

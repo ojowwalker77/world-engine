@@ -1,0 +1,701 @@
+//! Weather, fire and hazards: the land's climate played out one day at a time.
+//!
+//! The climate says what a month is like on average; the weather is the day you actually get.
+//! Each day the plugin draws whether it rains (a two-state chain, so wet days come in spells),
+//! how much, how warm (the month's mean plus a drifting anomaly), the wind, and whether a storm
+//! breaks. From those follow the slower things: dry spells that turn into drought, fire danger,
+//! lightning that starts fires, fires that spread with the wind and uphill, floods when a heavy
+//! day fills the streams, landslides where soaked soil sits on steep ground, and earthquakes on
+//! the fault.
+//!
+//! The valley is small enough to share one sky: the day's weather is one value for the whole
+//! map, scaled per cell by the climate (wetter ridges get more of the same storm). Fire burns
+//! the land's standing cover, which until plants exist is what the soil and climate could carry.
+//!
+//! A year is 12 months of 30 days. Same determinism rule as the land: `+ - * / sqrt`, one seeded
+//! stream, fixed order, integers stored.
+
+use crate::land::Land;
+use crate::land::grid::Grid;
+use crate::land::water::kind;
+use we_core::prelude::*;
+
+pub const DAYS_PER_MONTH: u32 = 30;
+pub const DAYS_PER_YEAR: u32 = 12 * DAYS_PER_MONTH;
+
+/// Exponential quantiles at u = k/32 (k = 0..=32): `-ln(1 - u)`, with the last stop placed so
+/// the tail keeps the right mean. Exact constants so every machine agrees.
+const EXP_Q: [f64; 33] = [
+    0.0,
+    0.031749,
+    0.064539,
+    0.098440,
+    0.133531,
+    0.169899,
+    0.207639,
+    0.246860,
+    0.287682,
+    0.330242,
+    0.374693,
+    0.421213,
+    0.470004,
+    0.521297,
+    0.575364,
+    0.632523,
+    std::f64::consts::LN_2,
+    0.757686,
+    0.826679,
+    0.900787,
+    0.980829,
+    1.067841,
+    1.163151,
+    1.268511,
+    1.386294,
+    1.519826,
+    1.673976,
+    1.856298,
+    2.079442,
+    2.367124,
+    2.772589,
+    3.465736,
+    5.465736,
+];
+
+/// A draw from an exponential distribution with mean 1.
+fn exponential(rng: &mut Rng) -> f64 {
+    let t = rng.unit_f32() as f64 * 32.0;
+    let k = (t as usize).min(31);
+    let f = t - k as f64;
+    EXP_Q[k] + (EXP_Q[k + 1] - EXP_Q[k]) * f
+}
+
+/// A draw near a normal distribution with mean 0 and spread 1 (sum of four uniforms).
+fn normalish(rng: &mut Rng) -> f64 {
+    let s: f64 = (0..4).map(|_| rng.unit_f32() as f64).sum();
+    (s - 2.0) * 1.732_050_807_568_877_2
+}
+
+/// How long a tick is. Weather changes once a day.
+#[derive(Resource, Clone, Copy, Debug)]
+pub struct Calendar {
+    pub ticks_per_day: u32,
+}
+
+impl Default for Calendar {
+    fn default() -> Self {
+        Self { ticks_per_day: 24 }
+    }
+}
+
+/// Something the weather did today.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WeatherEvent {
+    /// Lightning hit this cell.
+    LightningStrike {
+        cell: u32,
+    },
+    /// A fire started here (from lightning on dry ground).
+    FireStarted {
+        cell: u32,
+    },
+    /// Streams burst their banks: this many cells under water, rising this high (cm).
+    Flood {
+        cells: u32,
+        rise_cm: u32,
+    },
+    /// Soaked or shaken soil slid from one cell to the next.
+    Landslide {
+        from: u32,
+        to: u32,
+    },
+    /// The ground shook. Magnitude times ten.
+    Quake {
+        cell: u32,
+        magnitude: u32,
+    },
+    DroughtBegan,
+    DroughtEnded,
+}
+
+/// What games can push on: shifts added to the day's odds. Zero is the land's own weather.
+#[derive(Resource, Clone, Copy, Debug, Default)]
+pub struct WeatherBias {
+    /// Rain amount, permille (+500 is half as much again).
+    pub rain: i32,
+    /// Chance a wet day turns stormy, permille points.
+    pub storm_chance: i32,
+    /// Wind speed, tenths of m/s.
+    pub wind: i32,
+    /// Temperature, tenths of °C.
+    pub temperature: i32,
+    /// How readily fire spreads, permille (+1000 is twice as fast).
+    pub fire_spread: i32,
+}
+
+/// Today's weather and the state it carries from day to day.
+#[derive(Resource, Clone, Debug, Default)]
+pub struct Weather {
+    /// Days since the world began.
+    pub day: u32,
+    /// 0 = January.
+    pub month: u32,
+    /// Mean temperature over the valley today, tenths of °C.
+    pub temperature: i32,
+    /// Rain over the valley today, tenths of mm (each cell gets this scaled by its climate).
+    pub rain: u32,
+    /// Where the wind blows from: 0 = north, 2 = east, 4 = south, 6 = west.
+    pub wind_from: u8,
+    /// Wind speed, tenths of m/s.
+    pub wind: u32,
+    /// Chance today's rain came with a storm, permille.
+    pub storm_chance: u32,
+    pub storm: bool,
+    /// How readily fire would spread today, 0..=255.
+    pub fire_spread: u32,
+    /// Days in a row without rain.
+    pub dry_days: u32,
+    /// Rain over the last 90 days against normal, permille.
+    pub rain_90: u32,
+    pub drought: bool,
+    /// Drifting temperature anomaly, tenths of °C.
+    anomaly: i32,
+    wet: bool,
+    recent: Vec<u32>,
+    /// Per cell: 0 unburnt, 255 burning now, otherwise days since it burned (back to 0 when it
+    /// has grown back, after 240 days).
+    pub burn: Vec<u8>,
+    /// What happened today.
+    pub events: Vec<WeatherEvent>,
+}
+
+impl Weather {
+    pub fn is_burning(&self, i: usize) -> bool {
+        self.burn[i] == 255
+    }
+
+    pub fn hash_into(&self, h: &mut StateHasher) {
+        h.u32(self.day);
+        h.i32(self.temperature);
+        h.u32(self.rain);
+        h.u8(self.wind_from);
+        h.u32(self.wind);
+        h.u32(self.storm_chance);
+        h.u8(self.storm as u8);
+        h.u32(self.fire_spread);
+        h.u32(self.dry_days);
+        h.u32(self.rain_90);
+        h.u8(self.drought as u8);
+        h.i32(self.anomaly);
+        h.u8(self.wet as u8);
+        for r in &self.recent {
+            h.u32(*r);
+        }
+        h.write(&self.burn);
+        h.u64(self.events.len() as u64);
+        for e in &self.events {
+            h.str(&format!("{e:?}"));
+        }
+    }
+}
+
+/// What fire has to burn on each cell, 0..=255: the cover the soil and climate could carry
+/// (grass and scrub burn best where it is neither wet nor desert).
+pub fn standing_cover(land: &Land, i: usize) -> u32 {
+    if land.is_sea(i) || land.water.is(i, kind::STREAM | kind::POND | kind::MARSH) {
+        return 0;
+    }
+    let s = &land.soil;
+    if s.depth[i] < 5 {
+        return 0;
+    }
+    let aridity = land.climate.aridity(i) as f64 / 1000.0;
+    // Too dry: sparse. Too wet: green and hard to light.
+    let dryness = if aridity < 0.6 {
+        aridity / 0.6
+    } else {
+        (1.6 - aridity).clamp(0.3, 1.0)
+    };
+    let grow = (s.fertility[i] as f64 / 120.0).min(1.0);
+    (255.0 * dryness * (0.3 + 0.7 * grow)) as u32
+}
+
+/// Marker for the weather's random stream.
+pub struct WeatherStream;
+
+/// Valley means of the climate, worked out once.
+#[derive(Resource, Clone, Debug)]
+struct ValleyClimate {
+    /// Mean rain each month, tenths of mm.
+    rain: [f64; 12],
+    /// Mean temperature each month, tenths of °C.
+    temp: [f64; 12],
+    /// Each cell's rain against the valley mean.
+    share: Vec<f64>,
+    cover: Vec<u32>,
+    /// Cells on the fault, where quakes start.
+    faults: Vec<usize>,
+}
+
+fn valley_climate(land: &Land) -> ValleyClimate {
+    let n = land.size() * land.size();
+    let cells: Vec<usize> = (0..n).filter(|&i| !land.is_sea(i)).collect();
+    let k = cells.len().max(1) as f64;
+    let mut rain = [0.0; 12];
+    let mut temp = [0.0; 12];
+    for m in 0..12 {
+        rain[m] = cells
+            .iter()
+            .map(|&i| land.climate.month_rain(i, m) as f64)
+            .sum::<f64>()
+            * 10.0
+            / k;
+        temp[m] = cells
+            .iter()
+            .map(|&i| land.climate.month_temp(i, m) as f64)
+            .sum::<f64>()
+            / k;
+    }
+    let mean_rain = cells
+        .iter()
+        .map(|&i| land.climate.rain[i] as f64)
+        .sum::<f64>()
+        / k;
+    ValleyClimate {
+        rain,
+        temp,
+        share: (0..n)
+            .map(|i| land.climate.rain[i] as f64 / mean_rain.max(1.0))
+            .collect(),
+        cover: (0..n).map(|i| standing_cover(land, i)).collect(),
+        faults: (0..n)
+            .filter(|&i| land.has(i, crate::land::flag::FAULT))
+            .collect(),
+    }
+}
+
+/// The weather settings.
+#[derive(Clone, Debug, Default)]
+pub struct WeatherPlugin {
+    pub calendar: Calendar,
+}
+
+impl WeatherPlugin {
+    pub const NAME: &'static str = "we.weather";
+}
+
+impl Plugin for WeatherPlugin {
+    fn name(&self) -> &'static str {
+        Self::NAME
+    }
+
+    fn build(&self, app: &mut SimApp) {
+        let rng = app.stream(Self::NAME);
+        let land = app
+            .world_mut()
+            .get_resource::<Land>()
+            .expect("WeatherPlugin needs LandPlugin added first");
+        let vc = valley_climate(land);
+        let n = land.size() * land.size();
+        let weather = Weather {
+            burn: vec![0; n],
+            rain_90: 1000,
+            ..Default::default()
+        };
+        app.insert_resource(Stream::<WeatherStream>::new(rng))
+            .insert_resource(vc)
+            .insert_resource(self.calendar)
+            .insert_resource(WeatherBias::default())
+            .insert_resource(weather)
+            .add_systems(Phase::World, next_day);
+    }
+
+    fn hash_state(&self, world: &mut World, h: &mut StateHasher) {
+        for s in world.resource::<Stream<WeatherStream>>().rng.state() {
+            h.u64(s);
+        }
+        world.resource::<Weather>().hash_into(h);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn next_day(
+    tick: Res<Tick>,
+    calendar: Res<Calendar>,
+    bias: Res<WeatherBias>,
+    vc: Res<ValleyClimate>,
+    mut stream: ResMut<Stream<WeatherStream>>,
+    mut weather: ResMut<Weather>,
+    mut land: ResMut<Land>,
+) {
+    if !tick.0.is_multiple_of(calendar.ticks_per_day.max(1) as u64) {
+        return;
+    }
+    let rng = &mut stream.rng;
+    let w = &mut *weather;
+    let land = &mut *land;
+    if tick.0 > 0 {
+        w.day += 1;
+    }
+    w.events.clear();
+    let month = (w.day / DAYS_PER_MONTH) % 12;
+    w.month = month;
+    let m = month as usize;
+
+    // Rain: wet days come in spells. A month with mean rain R has about R / 9 mm wet days.
+    let mean = vc.rain[m] / 10.0;
+    let wet_days = (mean / 9.0).clamp(0.0, 26.0);
+    let p = wet_days / DAYS_PER_MONTH as f64;
+    let stick = 0.35;
+    let p_wet = if w.wet {
+        p + stick * (1.0 - p)
+    } else {
+        p * (1.0 - stick)
+    };
+    w.wet = (rng.unit_f32() as f64) < p_wet;
+    let scale = (1000 + bias.rain).max(0) as f64 / 1000.0;
+    let amount = if w.wet && wet_days > 0.0 {
+        mean / wet_days * exponential(rng) * scale
+    } else {
+        0.0
+    };
+    w.rain = (amount * 10.0).round() as u32;
+
+    // Temperature: the month's mean, slid toward the next, plus a drifting anomaly.
+    let f = (w.day % DAYS_PER_MONTH) as f64 / DAYS_PER_MONTH as f64;
+    let base = vc.temp[m]
+        + (vc.temp[(m + 1) % 12] - vc.temp[m]) * (f - 0.5).max(0.0)
+        + (vc.temp[m] - vc.temp[(m + 11) % 12]) * (f - 0.5).min(0.0);
+    w.anomaly = (w.anomaly as f64 * 0.7 + 20.0 * normalish(rng)).round() as i32;
+    let wet_cool = if w.wet { 15.0 } else { 0.0 };
+    w.temperature = (base - wet_cool).round() as i32 + w.anomaly + bias.temperature;
+
+    // Storms: summer heat with moisture builds thunderstorms; winter fronts bring gales.
+    let heat = ((w.temperature as f64 / 10.0 - 18.0) * 25.0).max(0.0);
+    let front = if vc.temp[m] < vc.temp.iter().sum::<f64>() / 12.0 {
+        60.0
+    } else {
+        0.0
+    };
+    w.storm_chance = ((heat + front + 40.0) as i32 + bias.storm_chance).clamp(0, 1000) as u32;
+    // Hot dry afternoons can still build a thunderhead that gives lightning but little rain.
+    let roll = rng.below(1000);
+    w.storm = if w.wet {
+        roll < w.storm_chance
+    } else {
+        heat > 0.0 && roll < w.storm_chance / 5
+    };
+
+    // Wind: mostly from the west, wandering, strong in storms.
+    let turn = rng.below(5) as i32 - 2;
+    let pull = if (w.wind_from as i32 - 6).rem_euclid(8) <= 4 && w.wind_from != 6 {
+        -1
+    } else if w.wind_from != 6 {
+        1
+    } else {
+        0
+    };
+    let shift = if rng.below(3) == 0 {
+        pull
+    } else {
+        turn.signum()
+    };
+    w.wind_from = (w.wind_from as i32 + shift).rem_euclid(8) as u8;
+    let gust = if w.storm { 80.0 } else { 0.0 };
+    w.wind = ((25.0 + 20.0 * exponential(rng) + gust) as i32 + bias.wind).max(0) as u32;
+
+    // Dry spells and drought.
+    if w.rain >= 10 {
+        w.dry_days = 0;
+    } else {
+        w.dry_days += 1;
+    }
+    w.recent.push(w.rain);
+    if w.recent.len() > 90 {
+        w.recent.remove(0);
+    }
+    if w.recent.len() == 90 {
+        let sum: u32 = w.recent.iter().sum();
+        // Against what these three months normally bring.
+        let normal = (0..3)
+            .map(|k| vc.rain[(m + 12 - k) % 12])
+            .sum::<f64>()
+            .max(1.0) as u64;
+        w.rain_90 = (sum as u64 * 1000 / normal) as u32;
+        // Only a drought if the season is normally wet enough to notice (over 60 mm).
+        if !w.drought && w.rain_90 < 330 && normal > 600 {
+            w.drought = true;
+            w.events.push(WeatherEvent::DroughtBegan);
+        } else if w.drought && w.rain_90 > 800 {
+            w.drought = false;
+            w.events.push(WeatherEvent::DroughtEnded);
+        }
+    }
+
+    // Fire danger: dry days, heat and wind, damped by today's rain.
+    let danger = w.dry_days as f64 * 6.0
+        + (w.temperature as f64 / 10.0 - 12.0).max(0.0) * 4.0
+        + w.wind as f64 / 10.0 * 4.0
+        - w.rain as f64 / 2.0;
+    let spread = danger * (1000 + bias.fire_spread).max(0) as f64 / 1000.0;
+    w.fire_spread = spread.clamp(0.0, 255.0) as u32;
+
+    let g = Grid { n: land.size() };
+    let n = g.len();
+
+    // Lightning: a storm sends a few strikes, each to the highest of a handful of spots.
+    if w.storm {
+        let strikes = 1 + rng.below(4);
+        for _ in 0..strikes {
+            let mut best = rng.below(n as u32) as usize;
+            for _ in 0..7 {
+                let c = rng.below(n as u32) as usize;
+                if land.elevation[c] > land.elevation[best] {
+                    best = c;
+                }
+            }
+            if land.is_sea(best) {
+                continue;
+            }
+            w.events
+                .push(WeatherEvent::LightningStrike { cell: best as u32 });
+            // Dry lightning: little rain with it, and something to burn.
+            let local_rain = w.rain as f64 * vc.share[best];
+            if local_rain < 50.0 && w.burn[best] == 0 && vc.cover[best] > 60 {
+                let odds = vc.cover[best] * (40 + w.fire_spread) / 255;
+                if rng.below(400) < odds {
+                    w.burn[best] = 255;
+                    w.events
+                        .push(WeatherEvent::FireStarted { cell: best as u32 });
+                }
+            }
+        }
+    }
+
+    burn(w, land, &vc, rng);
+    flood(w, land, &vc);
+    slides_and_quakes(w, land, &vc, rng);
+}
+
+/// One day of fire: burning cells light their neighbours (more downwind and uphill, on more
+/// cover, on a dangerous day), then burn out. Rain puts fires out. Burnt ground grows back.
+fn burn(w: &mut Weather, land: &Land, vc: &ValleyClimate, rng: &mut Rng) {
+    let g = Grid { n: land.size() };
+    // Burnt ground grows back over about eight months.
+    for b in w.burn.iter_mut() {
+        if *b > 0 && *b < 255 {
+            *b = if *b >= 240 { 0 } else { *b + 1 };
+        }
+    }
+    let soaked = w.rain >= 50;
+    // Downwind is the way the wind blows to: opposite of where it comes from.
+    let to = (w.wind_from as usize + 4) % 8;
+    // Compass index of a step (y grows southward).
+    let compass = |dx: i32, dy: i32| -> usize {
+        match (dx, dy) {
+            (0, -1) => 0,
+            (1, -1) => 1,
+            (1, 0) => 2,
+            (1, 1) => 3,
+            (0, 1) => 4,
+            (-1, 1) => 5,
+            (-1, 0) => 6,
+            _ => 7,
+        }
+    };
+    for _hour in 0..6 {
+        let burning: Vec<usize> = (0..g.len()).filter(|&i| w.burn[i] == 255).collect();
+        if burning.is_empty() {
+            break;
+        }
+        let mut lit = Vec::new();
+        for &i in &burning {
+            if soaked {
+                continue;
+            }
+            let (x, y) = g.xy(i);
+            for (j, _) in g.around(i) {
+                if w.burn[j] != 0 || vc.cover[j] == 0 {
+                    continue;
+                }
+                let (jx, jy) = g.xy(j);
+                let dir = compass(jx as i32 - x as i32, jy as i32 - y as i32);
+                let off = (dir as i32 - to as i32)
+                    .rem_euclid(8)
+                    .min((to as i32 - dir as i32).rem_euclid(8));
+                let wind = match off {
+                    0 => 3.0,
+                    1 => 2.0,
+                    2 => 1.0,
+                    _ => 0.4,
+                } * (0.5 + w.wind as f64 / 60.0);
+                let up = if land.elevation[j] > land.elevation[i] {
+                    1.5
+                } else {
+                    1.0
+                };
+                let odds = vc.cover[j] as f64 / 255.0 * w.fire_spread as f64 / 255.0 * wind * up;
+                if (rng.unit_f32() as f64) < odds * 0.5 {
+                    lit.push(j);
+                }
+            }
+        }
+        // Cells burning at the start of this hour burn out.
+        for &i in &burning {
+            w.burn[i] = 1;
+        }
+        for j in lit {
+            w.burn[j] = 255;
+        }
+    }
+    if soaked {
+        for b in w.burn.iter_mut() {
+            if *b == 255 {
+                *b = 1;
+            }
+        }
+    }
+}
+
+/// A heavy day raises the streams; land standing less than the rise above them goes under.
+fn flood(w: &mut Weather, land: &Land, vc: &ValleyClimate) {
+    let rain_mm = w.rain as f64 / 10.0;
+    let two_days = w.recent.iter().rev().take(2).sum::<u32>() as f64 / 10.0;
+    let heavy = rain_mm.max(two_days * 0.75);
+    if heavy < 35.0 {
+        return;
+    }
+    let rise_cm = ((heavy - 30.0) * 6.0).min(400.0) as u32;
+    let under = (0..land.water.rise.len())
+        .filter(|&i| {
+            !land.is_sea(i)
+                && (land.water.rise[i] as u32) < rise_cm * vc.share[i].min(1.5) as u32 + 1
+                && land.water.rise[i] > 0
+        })
+        .count() as u32;
+    if under > 0 {
+        w.events.push(WeatherEvent::Flood {
+            cells: under,
+            rise_cm,
+        });
+    }
+}
+
+/// Soaked soil on steep ground can slide; the fault sometimes slips, shaking slopes loose.
+fn slides_and_quakes(w: &mut Weather, land: &mut Land, vc: &ValleyClimate, rng: &mut Rng) {
+    let g = Grid { n: land.size() };
+    // About one felt quake (magnitude 4+) on the fault every 50 years.
+    let mut shaken: Option<(usize, f64)> = None;
+    if !vc.faults.is_empty() && rng.below(DAYS_PER_YEAR * 50) == 0 {
+        let cell = vc.faults[rng.below(vc.faults.len() as u32) as usize];
+        // Gutenberg-Richter: each step up in magnitude is ten times rarer.
+        let mag = 4.0 + exponential(rng) / std::f64::consts::LN_10;
+        w.events.push(WeatherEvent::Quake {
+            cell: cell as u32,
+            magnitude: (mag * 10.0).round() as u32,
+        });
+        shaken = Some((cell, mag));
+    }
+    let rain_mm = w.rain as f64 / 10.0;
+    if rain_mm < 50.0 && shaken.is_none() {
+        return;
+    }
+    for i in 0..g.len() {
+        if land.is_sea(i) || land.soil.depth[i] < 30 {
+            continue;
+        }
+        let slope = land.slope(i);
+        if slope < 0.45 {
+            continue;
+        }
+        let clay = land.soil.clay[i] as f64 / 100.0;
+        let mut odds = (rain_mm - 40.0).max(0.0) / 2000.0 * slope * (0.5 + clay);
+        if let Some((c, mag)) = shaken {
+            let (cx, cy) = g.xy(c);
+            let (x, y) = g.xy(i);
+            let dx = cx as f64 - x as f64;
+            let dy = cy as f64 - y as f64;
+            let reach = (mag - 3.0) * 20.0;
+            if dx * dx + dy * dy < reach * reach {
+                odds += 0.02 * (mag - 3.5) * slope;
+            }
+        }
+        if (rng.unit_f32() as f64) < odds {
+            // The soil goes to the steepest neighbour below.
+            let to = g
+                .around(i)
+                .min_by_key(|&(j, _)| (land.elevation[j], j))
+                .map(|(j, _)| j)
+                .unwrap_or(i);
+            if to != i && land.elevation[to] < land.elevation[i] {
+                let moved = land.soil.depth[i];
+                land.soil.depth[i] = 0;
+                land.soil.depth[to] = land.soil.depth[to].saturating_add(moved);
+                land.soil.fertility[i] /= 4;
+                w.events.push(WeatherEvent::Landslide {
+                    from: i as u32,
+                    to: to as u32,
+                });
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::land::{LandConfig, LandPlugin};
+
+    fn sim(seed: u64) -> Sim<NoGame> {
+        SimBuilder::new(seed)
+            .add_plugin(LandPlugin {
+                config: LandConfig {
+                    size: 48,
+                    erosion_steps: 30,
+                    ..LandConfig::default()
+                },
+            })
+            .add_plugin(WeatherPlugin {
+                calendar: Calendar { ticks_per_day: 1 },
+            })
+            .build()
+    }
+
+    #[test]
+    fn exponential_draws_average_one() {
+        let mut rng = Rng::from_seed(1);
+        let n = 20_000;
+        let mean: f64 = (0..n).map(|_| exponential(&mut rng)).sum::<f64>() / n as f64;
+        assert!((mean - 1.0).abs() < 0.03, "{mean}");
+    }
+
+    #[test]
+    fn a_year_of_weather_follows_the_climate() {
+        let mut s = sim(4);
+        let mut rain = [0u64; 12];
+        let mut temp = [0i64; 12];
+        for _ in 0..DAYS_PER_YEAR {
+            s.step();
+            let w = s.world().resource::<Weather>();
+            rain[w.month as usize] += w.rain as u64;
+            temp[w.month as usize] += w.temperature as i64;
+        }
+        // Winter-rain climate: January wetter than July, July warmer than January.
+        assert!(rain[0] > rain[6], "{rain:?}");
+        assert!(temp[6] > temp[0], "{temp:?}");
+        let year_mm = rain.iter().sum::<u64>() / 10;
+        assert!((250..1300).contains(&year_mm), "{year_mm} mm");
+    }
+
+    #[test]
+    fn same_seed_same_weather() {
+        let hash = |seed| {
+            let mut s = sim(seed);
+            for _ in 0..200 {
+                s.step();
+            }
+            s.state_hash()
+        };
+        assert_eq!(hash(8), hash(8));
+        assert_ne!(hash(8), hash(9));
+    }
+}

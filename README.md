@@ -46,14 +46,43 @@ enough ground for a few people to know every part of it. A larger Rift Coast tem
 5. **Climate.** Yearly mean temperature (latitude, 6.5 C per km of height, distance from the
    sea), the summer-winter swing, rain carried by a west wind (more where it climbs, a shadow
    behind ridges), how much falls in winter, potential evaporation and day length per month.
+6. **Water.** Each month, rain less what evaporates (Turc-Pike) either runs off or soaks in,
+   depending on the rock. Groundwater follows the slope through rock that lets it pass and comes
+   up as a spring where it meets rock that does not, or a fault; where it reaches a stream it
+   feeds it from below. Streams carry it all downhill month by month, so some stop in the dry
+   months. Hollows fill until evaporation matches the inflow: full ponds spill on, the rest have
+   no outlet and turn to salt lakes and salt flats. Marsh forms on flat ground with the water
+   table at the surface.
+7. **Soil.** Depth from how fast the rock weathers (warmth, rain) against how fast slopes shed
+   it; bare rock on cliffs. Clay and sand from the rock, sorted by water. Humus from what the
+   climate would grow and how slowly it rots (peat where it never dries). pH from the rock less
+   leaching by rain. Salt where water cannot leave. Fertility from all of these, refreshed on
+   floodplains.
+8. **Deposits.** Flint in limestone, potter's clay in shale and wet clay ground, salt crusts,
+   copper on faults through granite or basalt, obsidian at the vent, tin in streams below
+   granite.
 
 Each cell keeps its height (cm), surface rock, sediment (cm), flags (sea, fault, volcano,
-outlet) and climate. The valley builds in about 0.3 s, a 256 x 256 Rift Coast in about 1.4 s.
-`--map DIR` on the headless runner writes `relief.png`, `rock.png`, `rain.png` and `heat.png`.
+outlet), climate, water, soil and deposits. The valley builds in about 0.3 s, a 256 x 256 Rift Coast in about 1.4 s.
+`--map DIR` on the headless runner writes `relief.png`, `rock.png`, `rain.png`, `heat.png`, `water.png` and `soil.png`.
 
 Land generation uses `f64` but only `+ - * /` and `sqrt`, which IEEE 754 rounds identically on
 every machine; no `sin`, `exp` or `powf`. Loops run in fixed order with nothing summed in
 parallel, and the results are stored as integers.
+
+## Weather, fire and hazards
+
+`WeatherPlugin` (needs the land) plays the climate out one day at a time; a day is 24 ticks by
+default, a year 12 months of 30 days. Each day: whether it rains (a two-state chain, so wet days
+come in spells, with about one wet day per 9 mm of the month's rain), how much (exponential
+draw), the temperature (month mean plus a drifting anomaly), the wind (mostly from the west,
+strong in storms) and whether a storm breaks (summer heat, winter fronts, the odd dry
+thunderstorm). From those: dry spells and drought (90-day rain against normal), fire danger,
+lightning that lights dry ground, fires that spread downwind and uphill and grow back, floods
+when a heavy day lifts the streams over low ground, landslides of soaked soil on steep slopes,
+and about one felt earthquake on the fault every 50 years. Today's values and events are in the
+`Weather` resource; `WeatherBias` lets a game shift rain, storm chance, wind, temperature and
+fire spread.
 
 ## Determinism rules
 
