@@ -87,5 +87,6 @@ fn golden_look() {
 }
 
 // Moved when the land's water got a level per month, springs were drawn, and snow, ice and
-// meltwater came (merged with floods per cell).
-const GOLDEN_LOOK: &str = "e51327700357dc2a";
+// meltwater came (merged with floods per cell), and when fire began to spread by the wind on
+// its own cell (the lee and crests change where it runs).
+const GOLDEN_LOOK: &str = "457d8c09d44cee97";

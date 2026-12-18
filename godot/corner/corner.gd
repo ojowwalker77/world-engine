@@ -36,6 +36,7 @@ var view: Node
 var seed := 3
 var day := 540
 var capture_dir := ""
+var clip_frames := 0  ## with --capture: also save this many frames of the close view, 1/12 s apart
 var bench_s := 0.0
 var bare := false  ## debug: ground only, no scatter
 ## "rock:sandstone", "plant:oak"...: draw one element alone on a small plinth, with the same
@@ -61,6 +62,8 @@ var rock_img: Image
 var emerged := {}
 var soil_img: Image
 var ice_img: Image  ## ice on water per sim cell, R = cm / 100
+var wind_tex: ImageTexture  ## the sim's wind near the ground per cell, R = m/s
+var wind_to := Vector2(1, 0)  ## the way today's wind blows, world xz
 var leaves := {}  ## per kind: Vector2(share of leaves on, 1 while turning), from the sim
 var ice_cm := 20.0  ## an ice specimen's thickness, cm
 var reed_img: Image  ## reed cover per sim cell, R = share of the cell (sim's reed cover)
@@ -129,6 +132,7 @@ func _ready() -> void:
 			"--erodibility": land_inputs["erodibility_pct"] = int(args[i + 1])
 			"--day": day = int(args[i + 1])
 			"--capture": capture_dir = args[i + 1]
+			"--clip": clip_frames = int(args[i + 1])
 			"--bench": bench_s = float(args[i + 1])
 			"--bare": bare = true
 			"--specimen": specimen = args[i + 1]
@@ -442,6 +446,16 @@ func _build_corner() -> void:
 		for x in m:
 			var ii := clampi(window.y - 1 + z, 0, n - 1) * n + clampi(window.x - 1 + x, 0, n - 1)
 			ice_img.set_pixel(x, z, Color(minf(ice_cells[ii] / 100.0, 1.0) if ii < ice_cells.size() else 0.0, 0, 0))
+	var wind_cells: PackedFloat32Array = view.get_wind(day)
+	var wind_img := Image.create(m, m, false, Image.FORMAT_RF)
+	for z in m:
+		for x in m:
+			var wi := clampi(window.y - 1 + z, 0, n - 1) * n + clampi(window.x - 1 + x, 0, n - 1)
+			wind_img.set_pixel(x, z, Color(wind_cells[wi] if wi < wind_cells.size() else 0.0, 0, 0))
+	wind_tex = ImageTexture.create_from_image(wind_img)
+	# Compass steps toward where the wind comes from (0 north, y south); it blows the other way.
+	var from_step := [Vector2(0, -1), Vector2(1, -1), Vector2(1, 0), Vector2(1, 1), Vector2(0, 1), Vector2(-1, 1), Vector2(-1, 0), Vector2(-1, -1)]
+	wind_to = -(from_step[int(view.get_day(day).get("wind_from", 6)) % 8] as Vector2).normalized()
 	var reed_cells: PackedByteArray = view.get_reed(day)
 	reed_img = Image.create(m, m, false, Image.FORMAT_RGB8)
 	for z in m:
@@ -1585,18 +1599,29 @@ func _trickle(root: Node3D, from: Vector2i, y0: float) -> void:
 # Scatter: grass tufts, flowers, pebbles
 
 
-func _multimesh(root: Node3D, mesh: Mesh, xf: Array, cols: Array, shadows: bool, shader := "res://corner/tuft.gdshader") -> void:
+## `sway`, if given, holds per instance (origin height above ground, stem height, stiffness, 1):
+## those bend in the sim's wind.
+func _multimesh(root: Node3D, mesh: Mesh, xf: Array, cols: Array, shadows: bool, shader := "res://corner/tuft.gdshader", sway: Array = []) -> void:
 	var mm := MultiMesh.new()
 	mm.transform_format = MultiMesh.TRANSFORM_3D
 	mm.use_colors = true
+	mm.use_custom_data = not sway.is_empty()
 	mm.mesh = mesh
 	mm.instance_count = xf.size()
 	for k in xf.size():
 		mm.set_instance_transform(k, xf[k])
 		mm.set_instance_color(k, cols[k])
+		if mm.use_custom_data:
+			mm.set_instance_custom_data(k, sway[k])
 	var mi := MultiMeshInstance3D.new()
 	mi.multimesh = mm
-	mi.material_override = _mat(shader)
+	var mat := _mat(shader)
+	if mm.use_custom_data and wind_tex != null:
+		mat.set_shader_parameter("wind_tex", wind_tex)
+		mat.set_shader_parameter("wind_origin", Vector2(-L * 0.5 - 4.0, -L * 0.5 - 4.0))
+		mat.set_shader_parameter("wind_span", 4.0 * (CELLS + 2))
+		mat.set_shader_parameter("wind_to", wind_to)
+	mi.material_override = mat
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if shadows else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	root.add_child(mi)
 
@@ -1608,6 +1633,10 @@ func _build_scatter(root: Node3D, grass: PackedFloat32Array, rock := PackedFloat
 	var box := BoxMesh.new()
 	box.size = Vector3.ONE
 	var tuft_xf: Array = []
+	var tuft_s: Array = []
+	var flower_s: Array = []
+	var reed_s: Array = []
+	var plume_s: Array = []
 	var tuft_c: Array = []
 	var flower_xf: Array = []
 	var flower_c: Array = []
@@ -1645,11 +1674,13 @@ func _build_scatter(root: Node3D, grass: PackedFloat32Array, rock := PackedFloat
 					var q := p + Vector3(rng.randf_range(-0.12, 0.12), base + tall * 0.5, rng.randf_range(-0.12, 0.12))
 					var lean := Basis(Vector3(rng.randf_range(-1, 1), 0, rng.randf_range(-1, 1)).normalized(), rng.randf_range(0.0, 0.18))
 					reed_xf.append(Transform3D(lean * Basis.from_scale(Vector3(0.035, tall, 0.035)), q))
+					reed_s.append(Color(tall * 0.5, tall, 1.0, 1.0))
 					var rc := REED.lerp(Color(0.66, 0.62, 0.36), rng.randf() * 0.5) * (0.85 + 0.3 * rng.randf())
 					rc.a = 1.0
 					reed_c.append(rc)
 					if rng.randf() < 0.3:
 						plume_xf.append(Transform3D(lean * Basis.from_scale(Vector3(0.07, 0.2, 0.07)), q + lean * Vector3(0, tall * 0.5 + 0.08, 0)))
+						plume_s.append(Color(tall + 0.08, tall, 1.0, 1.0))
 						var pc := PLUME * (0.85 + 0.3 * rng.randf())
 						pc.a = 1.0
 						plume_c.append(pc)
@@ -1697,6 +1728,7 @@ func _build_scatter(root: Node3D, grass: PackedFloat32Array, rock := PackedFloat
 					var tall := height * rng.randf_range(0.93, 1.07)
 					var q := p + Vector3(rng.randf_range(-0.12, 0.12), h + tall * 0.5, rng.randf_range(-0.12, 0.12))
 					tuft_xf.append(Transform3D(Basis.from_scale(Vector3(w, tall, w)), q))
+					tuft_s.append(Color(tall * 0.5, tall, 0.7, 1.0))
 					tuft_c.append(blade)
 			# Flowers in drifts.
 			var drift := noise.get_noise_2d(p.x * 1.7 + 100.0, p.z * 1.7)
@@ -1705,13 +1737,15 @@ func _build_scatter(root: Node3D, grass: PackedFloat32Array, rock := PackedFloat
 				var kind := 0 if drift > 0.42 else (2 if drift < 0.28 else 1)
 				if noise.get_noise_2d(p.x * 0.6, p.z * 0.6 + 50.0) > 0.25:
 					kind = 3
-				flower_xf.append(Transform3D(Basis.from_scale(Vector3(s, s, s)), p + Vector3(rng.randf_range(-0.1, 0.1), h + rng.randf_range(0.14, 0.26), rng.randf_range(-0.1, 0.1))))
+				var fy := rng.randf_range(0.14, 0.26)
+				flower_xf.append(Transform3D(Basis.from_scale(Vector3(s, s, s)), p + Vector3(rng.randf_range(-0.1, 0.1), h + fy, rng.randf_range(-0.1, 0.1))))
+				flower_s.append(Color(fy, fy, 0.8, 1.0))
 				flower_c.append(petals[kind] * (0.9 + 0.2 * rng.randf()))
-	_multimesh(root, box, tuft_xf, tuft_c, false)
-	_multimesh(root, box, flower_xf, flower_c, false)
+	_multimesh(root, box, tuft_xf, tuft_c, false, "res://corner/tuft.gdshader", tuft_s)
+	_multimesh(root, box, flower_xf, flower_c, false, "res://corner/tuft.gdshader", flower_s)
 	_multimesh(root, box, pebble_xf, pebble_c, true, "res://corner/voxel.gdshader")
-	_multimesh(root, box, reed_xf, reed_c, true, "res://corner/voxel.gdshader")
-	_multimesh(root, box, plume_xf, plume_c, true, "res://corner/voxel.gdshader")
+	_multimesh(root, box, reed_xf, reed_c, true, "res://corner/voxel.gdshader", reed_s)
+	_multimesh(root, box, plume_xf, plume_c, true, "res://corner/voxel.gdshader", plume_s)
 	stats["reeds"] = reed_xf.size()
 	stats["tufts"] = tuft_xf.size()
 	stats["flowers"] = flower_xf.size()
@@ -1757,6 +1791,16 @@ func _capture() -> void:
 			get_viewport().get_texture().get_image().save_png(capture_dir.path_join("corner-raw.png"))
 		post.set_shader_parameter("grade", true)
 		post.set_shader_parameter("blur_px", EDGE_BLUR if specimen == "" else 0.0)
+	if clip_frames > 0:
+		zoom_i = 5
+		yaw_deg = base_yaw
+		focus = base_focus
+		_place_camera()
+		DirAccess.make_dir_recursive_absolute(capture_dir.path_join("clip"))
+		for k in clip_frames:
+			await get_tree().create_timer(1.0 / 12.0).timeout
+			await RenderingServer.frame_post_draw
+			get_viewport().get_texture().get_image().save_png(capture_dir.path_join("clip/%03d.png" % k))
 	var fj := FileAccess.open(capture_dir.path_join("specimen.json" if specimen != "" else "emerged.json"), FileAccess.WRITE)
 	fj.store_string(JSON.stringify(emerged, "  "))
 	fj.close()

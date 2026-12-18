@@ -22,7 +22,7 @@ use std::sync::Arc;
 use we_world::land::water::kind;
 use we_world::land::{Land, Rock};
 use we_world::life::plants::{FULL, Kind, Plants};
-use we_world::weather::{DAYS_PER_MONTH, Weather, WeatherEvent};
+use we_world::weather::{DAYS_PER_MONTH, Weather, WeatherEvent, WindShape};
 
 /// Ranges of the G channel of a frame.
 pub mod water_class {
@@ -90,6 +90,8 @@ pub struct Scene {
     pub outcrop: Vec<bool>,
     /// Where groundwater comes up: it ran into rock that will not pass it, or a fault.
     pub spring: Vec<bool>,
+    /// How the ground shapes the wind (the same the weather uses): a day's wind per cell.
+    pub wind: WindShape,
     /// Ground that stays green through the dry months (marsh, shallow water table, stream banks).
     pub wet: Vec<bool>,
     /// Water class per cell per month, before floods.
@@ -188,6 +190,7 @@ impl Scene {
             daylight: land.climate.daylight,
             outcrop,
             spring: (0..cells).map(|i| w.is(i, kind::SPRING)).collect(),
+            wind: WindShape::new(land),
             level: w.level.clone(),
             height: land.elevation.iter().map(|&e| e as f32 / 100.0).collect(),
             top,

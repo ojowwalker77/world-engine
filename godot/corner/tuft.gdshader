@@ -4,11 +4,13 @@
 shader_type spatial;
 render_mode cull_back, specular_disabled;
 #include "res://corner/look.gdshaderinc"
+#include "res://corner/wind.gdshaderinc"
 
 varying float tip;
 
 void vertex() {
 	tip = VERTEX.y + 0.5;
+	VERTEX = wind_bend(VERTEX, MODEL_MATRIX, INSTANCE_CUSTOM);
 }
 
 void fragment() {
