@@ -20,6 +20,10 @@ uniform vec2 origin = vec2(-28.0);
 uniform float span = 56.0;
 // 0 draws stone faces bare, for looking at a rock on its own.
 uniform float moss_on = 1.0;
+// Snow lying per sim cell (R, mm of water / 255), over the same window as soil_tex.
+uniform sampler2D snow_tex : filter_linear, repeat_disable;
+uniform vec3 snow_lit : source_color = vec3(0.95, 0.96, 1.0);
+uniform vec3 snow_shade : source_color = vec3(0.70, 0.76, 0.92);
 
 varying vec3 wp;
 varying vec3 wn;
@@ -140,6 +144,24 @@ void fragment() {
 		float n = hash(floor(vec2((abs(wn.x) > 0.5 ? wp.z : wp.x), wp.y) / 0.12));
 		col = below_top < 0.12 ? lush_grass : (below_top < 1.0 ? soil : stone_dark * 0.8);
 		col *= 0.85 + 0.2 * n;
+	}
+	// Snow: on level ground it covers once a few mm lie and hides everything past ~30 mm; on a
+	// ledge face it only caps the lip and fills the gaps near the top.
+	float snow_mm = texture(snow_tex, (wp.xz - origin) / span).r * 255.0;
+	if (snow_mm > 1.0 && kind < 0.9) {
+		vec2 st = floor(wp.xz / 0.05);
+		float sn = hash(st + 7.0);
+		vec3 white = mix(snow_shade, snow_lit, 0.55 + 0.45 * sn);
+		if (wn.y > 0.5 && kind < 0.45 && kind >= 0.25) {
+			// Under water: no snow on the brook bed.
+		} else if (wn.y > 0.5) {
+			float cover_s = smoothstep(0.0, 14.0, snow_mm + (sn - 0.5) * 8.0 + (vnoise(wp.xz * 0.8) - 0.5) * 10.0);
+			col = mix(col, white, cover_s);
+		} else {
+			float below = UV.x - wp.y;
+			float cap = 0.04 + snow_mm / 400.0 + 0.1 * vnoise(vec2((abs(wn.x) > 0.5 ? wp.z : wp.x) * 4.0, 3.0));
+			if (below < cap) col = white;
+		}
 	}
 	ALBEDO = col;
 	ROUGHNESS = 1.0;

@@ -52,6 +52,8 @@ var marsh := PackedFloat32Array()
 var rock_img: Image
 var emerged := {}
 var soil_img: Image
+var snow_img: Image  ## snow lying per sim cell, R = mm of water / 255
+var snow_mm := 40.0  ## a snow specimen's depth, mm of water
 
 var F := CELLS * SUB
 var C := 4.0 / SUB
@@ -101,6 +103,7 @@ func _ready() -> void:
 			"--specimen": specimen = args[i + 1]
 			"--mound": mound_m = float(args[i + 1])
 			"--moss": moss = true
+			"--snow": snow_mm = float(args[i + 1])
 	if not ClassDB.class_exists("ValleyView"):
 		var l := Label.new()
 		l.text = "The world-engine library is not built yet.\n\nFrom the repo root run:\n  ./scripts/valley.sh\n\nthen open this project again."
@@ -329,6 +332,14 @@ func _build_corner() -> void:
 	var ms := _sample(n, func(i): return 1.0 if frame[i * 4 + 1] == 48 else 0.0)
 	rock_img = _colour_image(n, view.get_side_colors())
 	soil_img = _colour_image(n, view.get_top_colors())
+	var snow_cells: PackedByteArray = view.get_snow(day)
+	var m := CELLS + 2
+	snow_img = Image.create(m, m, false, Image.FORMAT_RGB8)
+	for z in m:
+		for x in m:
+			var si := clampi(window.y - 1 + z, 0, n - 1) * n + clampi(window.x - 1 + x, 0, n - 1)
+			var v := snow_cells[si] / 255.0 if si < snow_cells.size() else 0.0
+			snow_img.set_pixel(x, z, Color(v, v, v))
 	var cs := _sample(n, func(i): return frame[i * 4] / 255.0)
 	var gs := _sample(n, func(i): return frame[i * 4 + 3] / 255.0)
 	var t1 := Time.get_ticks_msec()
@@ -482,6 +493,11 @@ func _colour_image(n: int, rgb: PackedByteArray) -> Image:
 			var i := clampi(window.y - 1 + z, 0, n - 1) * n + clampi(window.x - 1 + x, 0, n - 1)
 			img.set_pixel(x, z, Color8(rgb[i * 3], rgb[i * 3 + 1], rgb[i * 3 + 2]))
 	return img
+
+
+## Snow lying at a world position, mm of water.
+func _snow_at(p: Vector3) -> float:
+	return _img_at(snow_img, p).r * 255.0 if snow_img != null else 0.0
 
 
 ## The sim's colour at a world position (bilinear over cells).
@@ -808,6 +824,8 @@ func _build_ground(root: Node3D) -> void:
 						var col: Color = rc * (0.85 + 0.3 * srng.randf())
 						if y > h - 0.35 and srng.randf() < 0.55 and (specimen == "" or moss):
 							col = MOSS * (0.85 + 0.3 * srng.randf())
+						if y > h - 0.3 and srng.randf() < clampf(_snow_at(p) / 20.0, 0.0, 0.9):
+							col = SNOW * (0.92 + 0.08 * srng.randf())
 						col.a = 1.0
 						stone_c.append(col)
 				if not edge and wet[i] == 1 and wet[nz * F + nx] == 1:
@@ -824,6 +842,7 @@ func _build_ground(root: Node3D) -> void:
 	gm.set_shader_parameter("soil_tex", ImageTexture.create_from_image(soil_img))
 	gm.set_shader_parameter("origin", Vector2(-L * 0.5 - 4.0, -L * 0.5 - 4.0))
 	gm.set_shader_parameter("span", 4.0 * (CELLS + 2))
+	gm.set_shader_parameter("snow_tex", ImageTexture.create_from_image(snow_img))
 	if specimen != "" and not moss:
 		gm.set_shader_parameter("moss_on", 0.0)
 	mi.material_override = gm
@@ -1030,9 +1049,10 @@ func _bush(scale: float) -> Dictionary:
 
 const STONES := [Color(0.96, 0.86, 0.74), Color(0.86, 0.76, 0.66), Color(0.74, 0.67, 0.61)]
 const MOSS := Color(0.58, 0.64, 0.18)
+const SNOW := Color(0.93, 0.95, 1.0)
 
 
-func _boulder(r: float, tint := Color(-1, 0, 0)) -> Dictionary:
+func _boulder(r: float, tint := Color(-1, 0, 0), snow := 0.0) -> Dictionary:
 	var vox := {}
 	var ri := int(ceil(r))
 	var squash := rng.randf_range(0.55, 0.8)
@@ -1052,6 +1072,9 @@ func _boulder(r: float, tint := Color(-1, 0, 0)) -> Dictionary:
 					col = tint * ([1.08, 0.95, 0.82][rng.randi() % 3] * (0.95 + 0.1 * rng.randf()))
 				if dy / (r * squash) > 0.55 and rng.randf() < 0.6 and (specimen == "" or moss):
 					col = MOSS * (0.85 + 0.3 * rng.randf())
+				# Snow settles on the top, more of the stone the deeper it lies.
+				if snow > 2.0 and dy / (r * squash) > 0.75 - clampf(snow / 60.0, 0.0, 0.45):
+					col = SNOW * (0.92 + 0.08 * rng.randf())
 				col.a = 1.0
 				vox[Vector3i(dx, dy, dz)] = col
 	return vox
@@ -1149,12 +1172,12 @@ func _build_boulders(root: Node3D, n: int, outcrop: PackedByteArray) -> void:
 		if wet[z * F + x] == 1 and bank_d[z * F + x] > 0.2 and churn[z * F + x] < 0.3:
 			var p := _pos(x, z)
 			p.y = H[z * F + x] - 0.05
-			var mi := _boulder(rng.randf_range(2.0, 3.0), _img_at(rock_img, p))
+			var mi := _boulder(rng.randf_range(2.0, 3.0), _img_at(rock_img, p), _snow_at(p))
 			_place_voxels(root, mi, p, 0.0)
 			stones += 1
 	for s in spots:
 		s.y = _height_at(s) - 0.05
-		_place_voxels(root, _boulder(rng.randf_range(3.0, 6.0), _img_at(rock_img, s)), s, 0.0)
+		_place_voxels(root, _boulder(rng.randf_range(3.0, 6.0), _img_at(rock_img, s), _snow_at(s)), s, 0.0)
 	stats["boulders"] = spots.size() + stones
 
 
@@ -1216,13 +1239,16 @@ func _build_scatter(root: Node3D) -> void:
 				pebble_c.append(c)
 			var cv := cover[i]
 			var patch := noise.get_noise_2d(p.x, p.z)
-			var per := int(round(cv * 2.4 + rng.randf() * 0.6))
+			# Grass sinks under the snow: shorter tufts in thin snow, none once it lies deep.
+			var sn := _snow_at(p)
+			var per := int(round(cv * 2.4 * clampf(1.0 - sn / 25.0, 0.0, 1.0) + rng.randf() * 0.6)) if sn < 25.0 else 0
 			for _k in per:
 				var w := rng.randf_range(0.09, 0.15)
 				var tall := rng.randf_range(0.10, 0.26) * (0.7 + cv * 0.6)
 				var q := p + Vector3(rng.randf_range(-0.12, 0.12), h + tall * 0.5, rng.randf_range(-0.12, 0.12))
 				tuft_xf.append(Transform3D(Basis.from_scale(Vector3(w, tall, w)), q))
 				var c := dry.lerp(lush, clampf(green[i], 0.0, 1.0))
+				c = c.lerp(SNOW, clampf(sn / 25.0, 0.0, 0.8))
 				if patch > 0.25:
 					c = c.lerp(gold, 0.6)
 				elif patch < -0.3:
@@ -1233,7 +1259,7 @@ func _build_scatter(root: Node3D) -> void:
 				tuft_c.append(c)
 			# Flowers in drifts.
 			var drift := noise.get_noise_2d(p.x * 1.7 + 100.0, p.z * 1.7)
-			if drift > 0.18 and rng.randf() < (drift - 0.18) * 3.0 and cv > 0.2 and specimen == "":
+			if drift > 0.18 and rng.randf() < (drift - 0.18) * 3.0 and cv > 0.2 and specimen == "" and sn < 2.0:
 				var s := rng.randf_range(0.07, 0.11)
 				var kind := 0 if drift > 0.42 else (2 if drift < 0.28 else 1)
 				if noise.get_noise_2d(p.x * 0.6, p.z * 0.6 + 50.0) > 0.25:
@@ -1391,6 +1417,11 @@ func _build_specimen() -> void:
 				var w := 1.0 if Vector2(x - c, z - c).length() < 1.3 else 0.0
 				ws[z * m + x] = w
 				bs[z * m + x] = w
+	elif kind == "water" and key == "snow":
+		# Snow lying on a plain mound, as deep as --snow says.
+		for z in m:
+			for x in m:
+				hs[z * m + x] = clampf(1.0 - Vector2(x - c, z - c).length() / (m * 0.5), 0.0, 1.0) * mound_m
 	elif kind == "water" and key == "marsh":
 		# Waterlogged ground at the sim's marsh: half cover, green.
 		for z in m:
@@ -1406,12 +1437,15 @@ func _build_specimen() -> void:
 	rock_img = Image.create(m, m, false, Image.FORMAT_RGB8)
 	rock_img.fill(plinth)
 	soil_img = rock_img
+	snow_img = Image.create(m, m, false, Image.FORMAT_RGB8)
+	var sv := snow_mm / 255.0 if key == "snow" else 0.0
+	snow_img.fill(Color(sv, sv, sv))
 	window = Vector2i.ZERO
 	_make_fine_grid(hs, ws, cs, gs, bs, ms)
 	var root := Node3D.new()
 	sub.add_child(root)
 	_build_ground(root)
-	if kind == "rock":
+	if kind == "rock" or key == "snow":
 		var none := PackedByteArray()
 		none.resize(CELLS * CELLS)
 		_build_boulders(root, CELLS, none)
@@ -1428,11 +1462,11 @@ func _build_specimen() -> void:
 				"willow": vox = _tree(scales[k], WILLOW_LEAVES)
 				_: vox = _bush(scales[k])
 			_place_voxels(root, vox, Vector3((k - 1) * 5.0, 0.0, (k - 1) * -1.0), rng.randf() * TAU)
-	emerged = {"specimen": specimen, "seed": seed, "mound_m": mound_m, "moss": moss, "drawn": stats.duplicate()}
+	emerged = {"specimen": specimen, "seed": seed, "mound_m": mound_m, "moss": moss, "snow_mm": snow_mm if key == "snow" else 0.0, "drawn": stats.duplicate()}
 	print("specimen: ", JSON.stringify(emerged))
 	yaw_deg = 45.0
 	zoom_i = 2 if mound_m > 5.0 else 3
-	focus = Vector3(0, LEDGE if kind == "rock" else 1.5, 0)
+	focus = Vector3(0, LEDGE if (kind == "rock" or key == "snow") else 1.5, 0)
 	_place_camera()
 	built = true
 	if capture_dir != "":

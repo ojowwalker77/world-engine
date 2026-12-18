@@ -316,6 +316,13 @@ impl ValleyView {
         d
     }
 
+    /// Snow lying on each cell on a recorded day, mm of water (capped at 255).
+    #[func]
+    fn get_snow(&self, day: i64) -> PackedByteArray {
+        self.with_day(day, |_, d| d.snow.iter().collect::<PackedByteArray>())
+            .unwrap_or_default()
+    }
+
     /// Cells per side.
     #[func]
     fn get_size(&self) -> i64 {
