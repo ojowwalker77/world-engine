@@ -1588,9 +1588,9 @@ func _physics_process(delta: float) -> void:
 		(s[0] as Node3D).rotation = Vector3(ang.x, (s[0] as Node3D).rotation.y, ang.y)
 	# Dust where a falling stone lands.
 	for st in quake_stones:
-		var b: RigidBody3D = st[0]
-		if not is_instance_valid(b):
+		if not is_instance_valid(st[0]):
 			continue
+		var b: RigidBody3D = st[0]
 		# Off the edge of the specimen's plinth: gone.
 		if b.global_position.y < -6.0:
 			b.queue_free()
