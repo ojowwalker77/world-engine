@@ -1,9 +1,10 @@
 //! What a view needs to draw the land, worked out once from the [`Land`], plus a day-by-day
 //! [`History`] of the weather so a view can scrub back and forth through time.
 //!
-//! Nothing here feeds back into the sim: it only reads. Colours, the greenness of the ground
-//! through the seasons and how long a flood stays visible are drawing choices, not world state,
-//! so they live here and not in `we-world`. With plants loaded, the ground cover and its
+//! Nothing here feeds back into the sim: it only reads. Colours and the greenness of the ground
+//! through the seasons are drawing choices, not world state, so they live here and not in
+//! `we-world`. What the world does (where flood water stands, what burns, where snow lies) comes
+//! from the sim as it is; this crate never works it out again. With plants loaded, the ground cover and its
 //! greenness are the grass and reeds the plants grew; without them, "cover" is what the soil and
 //! water could carry, and its colour follows the season's warmth and rain.
 //!
@@ -92,8 +93,6 @@ pub struct Scene {
     pub water: Vec<[u8; 12]>,
     /// Brook current by month, 0 for standing water or a dry bed, 255 at peak flow.
     pub current: Vec<[u8; 12]>,
-    /// How high a flood must rise to cover the cell, cm. 0: never floods (or is the stream).
-    pub flood_at: Vec<u16>,
     /// How green the valley's cover is in each month, 0..=255, lagging the rain and warmth.
     pub season_green: [u8; 12],
 }
@@ -169,20 +168,6 @@ impl Scene {
             })
             .collect();
 
-        // Same rule as the weather's floods: rise[i] under the flood's rise times the cell's
-        // share of the rain (at most 1.5).
-        let mean_rain = (0..cells).map(|i| land.climate.rain[i] as f64).sum::<f64>() / cells as f64;
-        let flood_at = (0..cells)
-            .map(|i| {
-                let rise = w.rise[i];
-                if rise == 0 {
-                    return 0;
-                }
-                let share = (land.climate.rain[i] as f64 / mean_rain.max(1.0)).min(1.5);
-                (rise as f64 / share.max(0.1)).min(u16::MAX as f64) as u16
-            })
-            .collect();
-
         let outcrop = (0..cells)
             .map(|i| {
                 s.depth[i] < 5
@@ -214,7 +199,6 @@ impl Scene {
                     w.flow[i].map(|f| (255.0 * (f as f64 / peak as f64).sqrt()).round() as u8)
                 })
                 .collect(),
-            flood_at,
             season_green: season_green(land),
         }
     }
@@ -233,6 +217,7 @@ impl Scene {
             season *= 0.6;
         }
         let mut burn = day.burn.iter();
+        let mut flood = day.flood.iter();
         let plants = day
             .plants
             .as_ref()
@@ -243,11 +228,7 @@ impl Scene {
         };
         for i in 0..cells {
             let mut water = self.water[i][m];
-            if day.flood_cm > 0
-                && water < water_class::OPEN
-                && self.flood_at[i] > 0
-                && (self.flood_at[i] as u32) <= day.flood_cm
-            {
+            if flood.next().unwrap_or(0) > 0 && water < water_class::OPEN {
                 water = water_class::FLOOD;
             }
             let green = if self.wet[i] {
@@ -441,8 +422,11 @@ pub struct Day {
     pub storm: bool,
     pub drought: bool,
     pub dry_days: u32,
-    /// How high flood water stands for drawing, cm: today's flood, fading over the next days.
+    /// How high the streams stand over their normal level, cm: today's flood, or the last one
+    /// draining away.
     pub flood_cm: u32,
+    /// Flood water standing on each cell, cm (255 and more read as 255).
+    pub flood: Rle,
     /// Cells on fire.
     pub burning: u32,
     pub burn: Rle,
@@ -469,18 +453,6 @@ impl History {
                 _ => Arc::new(f),
             }
         });
-        let today_flood = w
-            .events
-            .iter()
-            .filter_map(|e| match e {
-                WeatherEvent::Flood { rise_cm, .. } => Some(*rise_cm),
-                _ => None,
-            })
-            .max()
-            .unwrap_or(0);
-        // Water drains off over a few days.
-        let fading = self.days.last().map_or(0, |d| d.flood_cm * 55 / 100);
-        let fading = if fading < 10 { 0 } else { fading };
         self.days.push(Day {
             day: w.day,
             month: w.month,
@@ -491,7 +463,13 @@ impl History {
             storm: w.storm,
             drought: w.drought,
             dry_days: w.dry_days,
-            flood_cm: today_flood.max(fading),
+            flood_cm: w.flood_rise,
+            flood: Rle::encode(
+                &w.flood
+                    .iter()
+                    .map(|&d| d.min(255) as u8)
+                    .collect::<Vec<_>>(),
+            ),
             burning: w.burn.iter().filter(|&&b| b == 255).count() as u32,
             burn: Rle::encode(&w.burn),
             snow: Rle::encode(&w.snow.iter().map(|&d| d.min(255) as u8).collect::<Vec<_>>()),

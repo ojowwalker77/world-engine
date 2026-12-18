@@ -357,6 +357,13 @@ impl ValleyView {
             .unwrap_or_default()
     }
 
+    /// Flood water standing on each cell on a recorded day, cm (capped at 255).
+    #[func]
+    fn get_flood(&self, day: i64) -> PackedByteArray {
+        self.with_day(day, |_, d| d.flood.iter().collect::<PackedByteArray>())
+            .unwrap_or_default()
+    }
+
     /// Cells per side.
     #[func]
     fn get_size(&self) -> i64 {
