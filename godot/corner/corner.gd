@@ -23,6 +23,7 @@ const EXAG_MAX := 2.0      ## gentle relief is drawn up to this many times its t
 const DRAWN_MAX := 12.0    ## exaggeration stops once the corner's drawn relief reaches this, metres
 const LEDGES_MAX := 6      ## steeper corners get taller ledges rather than more of them
 const BLOCK := 4           ## ledge outlines step in blocks of this many fine columns (1 m)
+const FALL_SLOPE := 0.25  ## the sim's ground must be this steep (rise over run) for the brook to fall
 const BANK := 0.45         ## how far the brook bed sits below its banks
 const WATER_DEPTH := 0.3   ## water surface above the bed
 const VOX := 0.18          ## voxel size for trees, bushes and boulders, metres
@@ -622,6 +623,13 @@ func _snow_at(p: Vector3) -> float:
 
 
 ## The sim's colour at a world position (bilinear over cells).
+## The value of the sim cell that holds `p`, no blending with its neighbours.
+func _cell_at(img: Image, p: Vector3) -> Color:
+	var x := clampi(int(floor((p.x + L * 0.5) / 4.0)) + 1, 0, img.get_width() - 1)
+	var z := clampi(int(floor((p.z + L * 0.5) / 4.0)) + 1, 0, img.get_height() - 1)
+	return img.get_pixel(x, z)
+
+
 func _img_at(img: Image, p: Vector3) -> Color:
 	var u := (p.x + L * 0.5) / 4.0 + 1.0 - 0.5
 	var v := (p.z + L * 0.5) / 4.0 + 1.0 - 0.5
@@ -736,8 +744,21 @@ func _make_fine_grid(hs: PackedFloat32Array, ws: PackedFloat32Array, cs: PackedF
 
 	H.resize(F * F)
 	for i in F * F:
-		# Stream beds are cut below their banks whether or not water runs in them this month.
-		H[i] = tier[i] * LEDGE - (BANK if chan[i] == 1 else 0.0)
+		H[i] = tier[i] * LEDGE
+		if chan[i] == 0:
+			continue
+		# A stream bed follows the sim's own smooth fall, not the drawn ledges: it runs a full
+		# ledge below the smooth height, so it is never above the ground of the ledge it is on
+		# and cuts a notch through each ledge it crosses instead of spilling over it. Only where
+		# the sim's ground itself is steep does the bed keep the ledge's step, and fall.
+		var x := i % F
+		var z := i / F
+		var ddx := raw[z * F + mini(x + 2, F - 1)] - raw[z * F + maxi(x - 2, 0)]
+		var ddz := raw[mini(z + 2, F - 1) * F + x] - raw[maxi(z - 2, 0) * F + x]
+		var true_slope := Vector2(ddx, ddz).length() / (4.0 * C) / EXAG
+		var ground := tier[i] * LEDGE
+		var bed := ground if true_slope > FALL_SLOPE else minf(raw[i] - LEDGE, ground)
+		H[i] = bed - BANK
 
 	# Falls: where the brook steps down a ledge, widen it into a plunge pool below.
 	var feet: Array[Vector2i] = []
@@ -760,12 +781,12 @@ func _make_fine_grid(hs: PackedFloat32Array, ws: PackedFloat32Array, cs: PackedF
 				if x < 1 or z < 1 or x >= F - 1 or z >= F - 1:
 					continue
 				var j := z * F + x
-				if tier[j] != top or wet[j] == 1:
+				if wet[j] == 1 or absf(raw[j] - raw[f.y * F + f.x]) > LEDGE * 0.5:
 					continue
 				var r := sqrt(dx * dx + dz * dz) / pool_r
 				if r + noise.get_noise_2d(x * 3.1, z * 3.1) * 0.3 < 0.85:
 					wet[j] = 1
-					H[j] = tier[j] * LEDGE - BANK
+					H[j] = H[f.y * F + f.x]
 	# Distance from the bank and churn below falls, for the water's colour.
 	bank_d.resize(F * F)
 	churn.resize(F * F)
@@ -949,7 +970,7 @@ func _build_ground(root: Node3D) -> void:
 							col = SNOW * (0.92 + 0.08 * srng.randf())
 						col.a = 1.0
 						stone_c.append(col)
-				if not edge and wet[i] == 1 and wet[nz * F + nx] == 1:
+				if not edge and wet[i] == 1 and wet[nz * F + nx] == 1 and h - hn > 0.4:
 					# White water down the ledge, from surface to surface, just proud of the stone.
 					var out := nrm * 0.03
 					var top := h + WATER_DEPTH
@@ -1012,13 +1033,46 @@ func _build_water(root: Node3D, hs := PackedFloat32Array(), speeds := PackedFloa
 	var field := _current_field(hs, speeds)
 	var q := Quads.new()
 	var hc := C * 0.5
+	# Still water (the sim's ponds: no current) lies level: each connected pool takes one
+	# surface, at its highest bed plus the usual depth.
+	var level := PackedFloat32Array()
+	level.resize(F * F)
+	level.fill(-1e9)
+	if not speeds.is_empty():
+		var still := PackedByteArray()
+		still.resize(F * F)
+		for i in F * F:
+			if wet[i] == 1 and _bilerp(speeds, i % F, i / F) < 0.02:
+				still[i] = 1
+		var seen := PackedByteArray()
+		seen.resize(F * F)
+		for i0 in F * F:
+			if still[i0] == 0 or seen[i0] == 1:
+				continue
+			var region: Array[int] = [i0]
+			seen[i0] = 1
+			var top := -1e9
+			var k := 0
+			while k < region.size():
+				var i: int = region[k]
+				k += 1
+				top = maxf(top, H[i])
+				for d in [1, -1, F, -F]:
+					var j: int = i + d
+					if j < 0 or j >= F * F or (absi(d) == 1 and j / F != i / F):
+						continue
+					if still[j] == 1 and seen[j] == 0:
+						seen[j] = 1
+						region.append(j)
+			for i in region:
+				level[i] = top + WATER_DEPTH
 	for z in F:
 		for x in F:
 			var i := z * F + x
 			if wet[i] == 0:
 				continue
 			var p := _pos(x, z)
-			var y := H[i] + WATER_DEPTH
+			var y := maxf(H[i] + WATER_DEPTH, level[i])
 			var velocity := Vector2(_bilerp(field[0], x, z), _bilerp(field[1], x, z))
 			var depth := 0.0 if depths.is_empty() else minf(1.0, _bilerp(depths, x, z))
 			q.add(Vector3(p.x - hc, y, p.z - hc), Vector3(p.x + hc, y, p.z - hc), Vector3(p.x + hc, y, p.z + hc), Vector3(p.x - hc, y, p.z + hc),
@@ -1553,12 +1607,15 @@ func _build_scatter(root: Node3D, grass: PackedFloat32Array, rock := PackedFloat
 			if spring_cols.has(i):
 				continue
 			# Reeds: tall stems with a plume, where the sim grows them, standing in water too.
-			var rd := _img_at(reed_img, p).r if reed_img != null else 0.0
-			# In clumps with gaps, as reeds spread by runners from a few roots.
-			var clump := clampf(noise.get_noise_2d(p.x * 2.2 + 40.0, p.z * 2.2) * 1.6 + 0.5, 0.0, 1.0)
+			# The sim's reed cover is the share of its cell that reeds hold: they stand in their own
+			# cell (edges wobbled so cells don't show as squares), in patches covering that share,
+			# dense inside a patch, with grass between.
+			var wob := Vector3(noise.get_noise_2d(p.x * 0.9, p.z * 0.9 + 70.0), 0, noise.get_noise_2d(p.x * 0.9 + 70.0, p.z * 0.9)) * 1.2
+			var rd := _cell_at(reed_img, p + wob).r if reed_img != null else 0.0
+			var reed_patch := clampf(noise.get_noise_2d(p.x * 1.3 + 40.0, p.z * 1.3) * 1.4 + 0.5, 0.0, 1.0)
 			# In water they keep to the shallows near the bank.
 			var shallow := wet[i] == 0 or bank_d[i] < 0.3
-			if shallow and rd > 0.03 and _snow_at(p) < 25.0 and rng.randf() < rd * clump * 0.7:
+			if shallow and reed_patch < rd and _snow_at(p) < 25.0 and rng.randf() < 0.45:
 				for _k in rng.randi_range(1, 2):
 					var tall := rng.randf_range(0.7, 1.5) * (0.6 + 0.4 * rd)
 					var base := h + (WATER_DEPTH if wet[i] == 1 else 0.0) * 0.0

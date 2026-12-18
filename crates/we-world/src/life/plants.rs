@@ -950,3 +950,33 @@ mod tests {
         assert_ne!(hash(2), hash(3));
     }
 }
+
+#[cfg(test)]
+mod probe_reeds {
+    use super::*;
+    use crate::land::{Land, LandConfig, LandPlugin};
+    use crate::weather::{Calendar, WeatherPlugin};
+    use we_core::prelude::*;
+    #[test]
+    #[ignore]
+    fn probe() {
+        for rain in [650u32, 1400] {
+            let s: Sim<NoGame> = SimBuilder::new(2)
+                .add_plugin(LandPlugin { config: LandConfig { rain_mm: rain, ..LandConfig::patch() } })
+                .add_plugin(WeatherPlugin { calendar: Calendar { ticks_per_day: 1 } })
+                .add_plugin(PlantsPlugin { config: PlantsConfig { spin_up_years: 60 } })
+                .build();
+            let p = s.world().resource::<Plants>();
+            let land = s.world().resource::<Land>();
+            let w = &land.water;
+            let n = w.table.len();
+            let reed: Vec<usize> = (0..n).filter(|&i| p.get(Kind::Reed, i) > FULL / 5).collect();
+            let wet = (0..n).filter(|&i| w.is(i, crate::land::water::kind::MARSH | crate::land::water::kind::STREAM | crate::land::water::kind::POND)).count();
+            let mut hist = [0usize; 5];
+            for &i in &reed { hist[(w.table[i] as usize / 10).min(4)] += 1; }
+            let on_wet = reed.iter().filter(|&&i| w.is(i, crate::land::water::kind::MARSH | crate::land::water::kind::STREAM | crate::land::water::kind::POND)).count();
+            let tbl40 = (0..n).filter(|&i| w.table[i] <= 40).count();
+            println!("rain {rain}: reed cells {} of {n}, on marsh/stream/pond {on_wet}, wet cells {wet}, table<=40 cells {tbl40}, reed by table (0-9,10-19,20-29,30-39,40+ cm) {:?}", reed.len(), hist);
+        }
+    }
+}
