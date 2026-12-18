@@ -230,4 +230,6 @@ fn golden_world_hash() {
 // map grows on every core (the same on any machine and any number of cores).
 // Then grass fires began to run at a grass fire's speed, fronts to come in across the upwind
 // edge from beyond the map, and the plants' spin-up to burn with the same fronts.
-const GOLDEN: &str = "034a57aeb9d16948";
+// Then a storm's lightning began to strike in proportion to the land's area (about 0.1 strikes
+// per km² a storm day) instead of 1 to 4 strikes on any map.
+const GOLDEN: &str = "ae9d24c82bcec686";

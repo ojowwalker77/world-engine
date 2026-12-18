@@ -14,19 +14,12 @@ use crate::report::Report;
 
 /// Checks known to fail today, each with what has to change. Remove a line when its fix lands;
 /// CI fails if a listed check starts to pass, so the list never goes stale.
-pub const KNOWN: &[(&str, &str)] = &[
-    (
-        "lightning",
-        "a storm sends 1 to 4 strikes whatever the size of the map; strikes should scale with \
-         area and the region's flash density",
-    ),
-    (
-        "plant-eaters",
-        "only zebra and Grant's gazelle live here so far, a fifth of the plant-eater weight \
+pub const KNOWN: &[(&str, &str)] = &[(
+    "plant-eaters",
+    "only zebra and Grant's gazelle live here so far, a fifth of the plant-eater weight \
          the rain carries (their shares in the species table add up to 0.2); the rest of the \
          grazers and browsers are missing",
-    ),
-];
+)];
 
 /// One check.
 #[derive(Clone, Debug)]
