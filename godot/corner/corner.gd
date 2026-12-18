@@ -1474,6 +1474,65 @@ func _build_fire(root: Node3D) -> void:
 	stats["flame_voxels"] = flames.size()
 
 
+## A lightning strike on the highest spot of the cell: a jagged bolt with side forks from the
+## cloud base, a white flash, and the storm's dim light.
+func _build_strike(root: Node3D) -> void:
+	sun.light_energy *= 0.35
+	sun.light_color = Color(0.78, 0.84, 1.0)
+	env.background_color = Color(0.30, 0.31, 0.35)
+	var top := Vector3(0.0, _height_at(Vector3.ZERO), 0.0)
+	var bolt := {}
+	var core := Color(1.0, 1.0, 1.0)
+	var halo := Color(0.78, 0.82, 1.0)
+	var cur := top + Vector3(rng.randf_range(-3.0, 3.0), 26.0, rng.randf_range(-3.0, 3.0))
+	var steps := 34
+	var path: Array[Vector3] = []
+	for k in steps + 1:
+		var t := float(k) / steps
+		var aim := cur.lerp(top, 1.0 / maxf(steps - k, 1))
+		var jit := Vector3(rng.randf_range(-1.1, 1.1), 0, rng.randf_range(-1.1, 1.1)) * (1.0 - t * t)
+		cur = aim + jit if k < steps else top
+		path.append(cur)
+	for k in path.size() - 1:
+		_bolt_seg(bolt, path[k], path[k + 1], core, halo, 1)
+		# Forks that die out in the air.
+		if k > 3 and k < steps - 6 and rng.randf() < 0.16:
+			var a := path[k]
+			var dir := Vector3(rng.randf_range(-1.0, 1.0), -0.8, rng.randf_range(-1.0, 1.0)).normalized()
+			for _j in rng.randi_range(3, 7):
+				var b := a + (dir + Vector3(rng.randf_range(-0.4, 0.4), 0, rng.randf_range(-0.4, 0.4))).normalized() * 0.7
+				_bolt_seg(bolt, a, b, halo, halo * 0.8, 0)
+				a = b
+	# Where it lands: a burst of light on the grass.
+	for _j in 40:
+		var o := Vector3(rng.randf_range(-1.0, 1.0), rng.randf_range(0.0, 0.5), rng.randf_range(-1.0, 1.0)) * 0.8
+		bolt[Vector3i(roundi((top.x + o.x) / VOX), roundi((top.y + o.y) / VOX), roundi((top.z + o.z) / VOX))] = core if rng.randf() < 0.5 else halo
+	var mi := MeshInstance3D.new()
+	mi.mesh = _voxel_mesh(bolt, VOX)
+	mi.material_override = _mat("res://corner/flame.gdshader")
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	root.add_child(mi)
+	var flash := OmniLight3D.new()
+	flash.light_color = Color(0.82, 0.86, 1.0)
+	flash.light_energy = 1.2
+	flash.omni_range = 9.0
+	flash.position = top + Vector3(0, 1.5, 0)
+	root.add_child(flash)
+	stats["bolt_voxels"] = bolt.size()
+
+
+func _bolt_seg(vox: Dictionary, a: Vector3, b: Vector3, core: Color, halo: Color, r: int) -> void:
+	var n := int(ceil(a.distance_to(b) / VOX)) + 1
+	for i in n + 1:
+		var p := a.lerp(b, float(i) / n) / VOX
+		var k := Vector3i(roundi(p.x), roundi(p.y), roundi(p.z))
+		vox[k] = core
+		if r > 0:
+			for d in [Vector3i(1, 0, 0), Vector3i(-1, 0, 0), Vector3i(0, 0, 1), Vector3i(0, 0, -1)]:
+				if not vox.has(k + d):
+					vox[k + d] = halo
+
+
 func _build_specimen() -> void:
 	var parts := specimen.split(":")
 	var kind := parts[0]
@@ -1549,6 +1608,13 @@ func _build_specimen() -> void:
 			for x in m:
 				cs[z * m + x] = left
 				gs[z * m + x] = 0.15
+	elif kind == "weather" and key == "lightning_strike":
+		# A storm day on a grassy knoll: the sim sends each strike to the highest of a few spots.
+		for z in m:
+			for x in m:
+				hs[z * m + x] = clampf(1.0 - Vector2(x - c, z - c).length() / (m * 0.5), 0.0, 1.0) * mound_m
+				cs[z * m + x] = 0.8
+				gs[z * m + x] = 0.75
 	elif kind == "water" and key == "marsh":
 		# Waterlogged ground at the sim's marsh: half cover, green.
 		for z in m:
@@ -1576,10 +1642,12 @@ func _build_specimen() -> void:
 		var none := PackedByteArray()
 		none.resize(CELLS * CELLS)
 		_build_boulders(root, CELLS, none)
-	elif key == "grass" or key == "marsh" or key == "fire_started":
+	elif key == "grass" or key == "marsh" or key == "fire_started" or key == "lightning_strike":
 		_build_scatter(root)
 	if key == "fire_started":
 		_build_fire(root)
+	elif key == "lightning_strike":
+		_build_strike(root)
 	if kind == "water":
 		_build_water(root)
 	elif kind == "plant":
@@ -1596,6 +1664,9 @@ func _build_specimen() -> void:
 	yaw_deg = 45.0
 	zoom_i = 2 if mound_m > 5.0 else 3
 	focus = Vector3(0, LEDGE if (kind == "rock" or key == "snow") else 1.5, 0)
+	if key == "lightning_strike":
+		zoom_i = 1
+		focus = Vector3(0, 9.0, 0)
 	_place_camera()
 	built = true
 	if capture_dir != "":
