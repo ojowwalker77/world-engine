@@ -338,6 +338,18 @@ impl ValleyView {
         d
     }
 
+    /// Reed cover on each cell on a recorded day, 0..=255 (empty before plants exist).
+    #[func]
+    fn get_reed(&self, day: i64) -> PackedByteArray {
+        self.with_day(day, |_, d| {
+            d.plants
+                .as_ref()
+                .map(|p| p.reed.iter().collect::<PackedByteArray>())
+                .unwrap_or_default()
+        })
+        .unwrap_or_default()
+    }
+
     /// Snow lying on each cell on a recorded day, mm of water (capped at 255).
     #[func]
     fn get_snow(&self, day: i64) -> PackedByteArray {

@@ -52,6 +52,7 @@ var marsh := PackedFloat32Array()
 var rock_img: Image
 var emerged := {}
 var soil_img: Image
+var reed_img: Image  ## reed cover per sim cell, R = share of the cell (sim's reed cover)
 var snow_img: Image  ## snow lying per sim cell, R = mm of water / 255
 var snow_mm := 40.0  ## a snow specimen's depth, mm of water
 var flood_cm := 150  ## a flood specimen's rise over the stream, cm (the sim's flood_cm)
@@ -347,6 +348,12 @@ func _build_corner() -> void:
 			var salt := 1.0 if frame[si * 4 + 1] == 80 else 0.0
 			# B: fire, the frame's own code (255 burning, else days since it burned).
 			snow_img.set_pixel(x, z, Color(v, salt, frame[si * 4 + 2] / 255.0))
+	var reed_cells: PackedByteArray = view.get_reed(day)
+	reed_img = Image.create(m, m, false, Image.FORMAT_RGB8)
+	for z in m:
+		for x in m:
+			var ri := clampi(window.y - 1 + z, 0, n - 1) * n + clampi(window.x - 1 + x, 0, n - 1)
+			reed_img.set_pixel(x, z, Color(reed_cells[ri] / 255.0 if ri < reed_cells.size() else 0.0, 0, 0))
 	var cs := _sample(n, func(i): return frame[i * 4] / 255.0)
 	var gs := _sample(n, func(i): return frame[i * 4 + 3] / 255.0)
 	var t1 := Time.get_ticks_msec()
@@ -1063,6 +1070,8 @@ func _bush(scale: float) -> Dictionary:
 const STONES := [Color(0.96, 0.86, 0.74), Color(0.86, 0.76, 0.66), Color(0.74, 0.67, 0.61)]
 const MOSS := Color(0.58, 0.64, 0.18)
 const SNOW := Color(0.93, 0.95, 1.0)
+const REED := Color(0.42, 0.56, 0.22)
+const PLUME := Color(0.46, 0.34, 0.30)
 const CHAR := Color(0.09, 0.085, 0.085)
 const SCORCH := [Color(0.52, 0.32, 0.14), Color(0.40, 0.24, 0.11), Color(0.28, 0.18, 0.10), Color(0.18, 0.12, 0.08)]
 const FLAME := [Color(1.0, 0.95, 0.55), Color(1.0, 0.74, 0.22), Color(0.98, 0.45, 0.10), Color(0.78, 0.20, 0.06)]
@@ -1230,6 +1239,10 @@ func _build_scatter(root: Node3D) -> void:
 	var flower_c: Array = []
 	var pebble_xf: Array = []
 	var pebble_c: Array = []
+	var reed_xf: Array = []
+	var reed_c: Array = []
+	var plume_xf: Array = []
+	var plume_c: Array = []
 	var dry := Color(0.82, 0.68, 0.27)
 	var lush := Color(0.54, 0.60, 0.18)
 	var gold := Color(0.94, 0.78, 0.27)
@@ -1240,6 +1253,25 @@ func _build_scatter(root: Node3D) -> void:
 			var i := z * F + x
 			var p := _pos(x, z)
 			var h := H[i]
+			# Reeds: tall stems with a plume, where the sim grows them, standing in water too.
+			var rd := _img_at(reed_img, p).r if reed_img != null else 0.0
+			# In clumps with gaps, as reeds spread by runners from a few roots.
+			var clump := clampf(noise.get_noise_2d(p.x * 2.2 + 40.0, p.z * 2.2) * 1.6 + 0.5, 0.0, 1.0)
+			if rd > 0.03 and _snow_at(p) < 25.0 and rng.randf() < rd * clump * 0.7:
+				for _k in rng.randi_range(1, 2):
+					var tall := rng.randf_range(0.7, 1.5) * (0.6 + 0.4 * rd)
+					var base := h + (WATER_DEPTH if wet[i] == 1 else 0.0) * 0.0
+					var q := p + Vector3(rng.randf_range(-0.12, 0.12), base + tall * 0.5, rng.randf_range(-0.12, 0.12))
+					var lean := Basis(Vector3(rng.randf_range(-1, 1), 0, rng.randf_range(-1, 1)).normalized(), rng.randf_range(0.0, 0.18))
+					reed_xf.append(Transform3D(lean * Basis.from_scale(Vector3(0.035, tall, 0.035)), q))
+					var rc := REED.lerp(Color(0.66, 0.62, 0.36), rng.randf() * 0.5) * (0.85 + 0.3 * rng.randf())
+					rc.a = 1.0
+					reed_c.append(rc)
+					if rng.randf() < 0.3:
+						plume_xf.append(Transform3D(lean * Basis.from_scale(Vector3(0.07, 0.2, 0.07)), q + lean * Vector3(0, tall * 0.5 + 0.08, 0)))
+						var pc := PLUME * (0.85 + 0.3 * rng.randf())
+						pc.a = 1.0
+						plume_c.append(pc)
 			if wet[i] == 1:
 				continue
 			# Pebbles along banks and at the feet of ledges.
@@ -1290,6 +1322,9 @@ func _build_scatter(root: Node3D) -> void:
 	_multimesh(root, box, tuft_xf, tuft_c, false)
 	_multimesh(root, box, flower_xf, flower_c, false)
 	_multimesh(root, box, pebble_xf, pebble_c, true, "res://corner/voxel.gdshader")
+	_multimesh(root, box, reed_xf, reed_c, true, "res://corner/voxel.gdshader")
+	_multimesh(root, box, plume_xf, plume_c, true, "res://corner/voxel.gdshader")
+	stats["reeds"] = reed_xf.size()
 	stats["tufts"] = tuft_xf.size()
 	stats["flowers"] = flower_xf.size()
 	stats["pebbles"] = pebble_xf.size()
@@ -1678,6 +1713,17 @@ func _build_specimen() -> void:
 			for x in m:
 				cs[z * m + x] = 1.0
 				gs[z * m + x] = clampf(float(x - 1) / (m - 3), 0.0, 1.0)
+	elif kind == "plant" and key == "reed":
+		# Reeds at the sim's full cover on waterlogged ground with pools: they only grow wet-footed.
+		for z in m:
+			for x in m:
+				var i := z * m + x
+				ms[i] = 1.0
+				cs[i] = 0.4
+				gs[i] = 1.0
+				var pool := 1.0 if Vector2(x - c - 0.6, z - c + 0.4).length() < 0.9 else 0.0
+				ws[i] = pool
+				bs[i] = pool
 	elif kind == "plant" and plants.has(key):
 		pass
 	elif kind == "water" and (key == "stream" or key == "seasonal"):
@@ -1771,6 +1817,8 @@ func _build_specimen() -> void:
 		# Torn ground shows raw wet earth, not the plinth's stone.
 		soil_img = Image.create(m, m, false, Image.FORMAT_RGB8)
 		soil_img.fill(Color(0.40, 0.27, 0.18))
+	reed_img = Image.create(m, m, false, Image.FORMAT_RGB8)
+	reed_img.fill(Color(1.0 if key == "reed" else 0.0, 0, 0))
 	snow_img = Image.create(m, m, false, Image.FORMAT_RGB8)
 	var sv := snow_mm / 255.0 if key == "snow" else 0.0
 	snow_img.fill(Color(sv, 1.0 if key == "evaporite" else 0.0, burn_code / 255.0 if key == "fire_started" else 0.0))
@@ -1783,7 +1831,7 @@ func _build_specimen() -> void:
 		var none := PackedByteArray()
 		none.resize(CELLS * CELLS)
 		_build_boulders(root, CELLS, none)
-	elif key == "grass" or key == "marsh" or key == "fire_started" or key == "lightning_strike" or key == "flood" or key == "landslide" or key == "drought_began":
+	elif key == "grass" or key == "marsh" or key == "reed" or key == "fire_started" or key == "lightning_strike" or key == "flood" or key == "landslide" or key == "drought_began":
 		_build_scatter(root)
 	if key == "fire_started":
 		_build_fire(root)
@@ -1793,7 +1841,7 @@ func _build_specimen() -> void:
 		_build_flood(root)
 	elif key == "landslide":
 		_build_slide(root)
-	if kind == "water" or key == "flood":
+	if kind == "water" or key == "flood" or key == "reed":
 		_build_water(root)
 	elif kind == "plant":
 		var scales: Array = plants[key]

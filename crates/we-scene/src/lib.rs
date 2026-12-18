@@ -305,6 +305,8 @@ pub struct PlantFrame {
     pub ground: Rle,
     /// How green the ground layer is, 0 dry gold to 255 lush.
     pub green: Rle,
+    /// Reeds alone (also counted in `ground`), 0..=255: they stand taller than grass.
+    pub reed: Rle,
     pub shrub: Rle,
     pub oak: Rle,
     pub willow: Rle,
@@ -330,6 +332,7 @@ impl PlantFrame {
         Self {
             ground: Rle::encode(&ground),
             green: Rle::encode(&green),
+            reed: kind(Kind::Reed),
             shrub: kind(Kind::Shrub),
             oak: kind(Kind::Oak),
             willow: kind(Kind::Willow),
