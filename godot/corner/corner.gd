@@ -28,6 +28,9 @@ extends Control
 ## the odds of ash falls and quakes as a card would (permille); `--after-event KEY` opens a few
 ## days (`--plus N`, default 3) after the first event of that key, e.g. `ash_fall`.
 ## `--zoom N` starts at zoom stop N (0 the widest, about 80 m across; pan to see the rest of the land).
+## Herds walk in and out over the land's edges (see the sim's herds): `--find-herd zebra` (or
+## `gazelle`, `any`) opens on the first corner with such a herd in it at the shown hour, from
+## `--day` on; `--herd-push N` makes herds come N permille more often, as a card would.
 ## `--touch` adds the phone's touch controls on a computer (to try them, or in a test).
 
 var CELLS := 12            ## corner side, in sim cells (4 m); a specimen uses a smaller block
@@ -51,6 +54,12 @@ const PITCH_NEAR := 34.0  ## the closest leans over, so trunks and slopes stand 
 const PPU_WIDEST := 8.0   ## low-res pixels per metre at the widest stop allowed: about 80 m across the screen
 const PPU_NEAR := 44.0    ## low-res pixels per metre at the closest stop
 const EDGE_M := 1.0       ## the view stops this far inside the block's cut edges, metres
+const LENS_DEG := 15.0     ## the long lens the eye's height is worked out for (_eye_m)
+const AIR_SCALE_KM := 1.2  ## how fast the haze in the air thins with height
+const CLOUD_EYE_M := 900.0 ## the eye's height below which clouds are not drawn
+## The most of the screen clouds may take: a full rain deck seen from above would hide the land,
+## so it shows with gaps (the shadows still darken the ground under the whole deck).
+const CLOUD_SHOWN := 0.35
 const ZOOM_RATE := 14.0   ## how fast the view glides to a new zoom stop, per second
 const Framing := preload("res://shared/framing.gd")
 const SCARP_PITCH_DEG := 22.0  ## lower, so a scarp's wall faces the camera
@@ -65,6 +74,7 @@ var view: Node
 var seed := 3
 var day := 540
 var capture_dir := ""
+var clip_on := false  ## the clip is being saved: clouds drift in it, as they do live
 var clip_frames := 0  ## with --capture: also save this many frames of the close view, 1/12 s apart
 var bench_s := 0.0
 var zoom_arg := -1  ## --zoom N: start at this zoom (0 widest, over the whole land; 3 the corner whole)
@@ -87,6 +97,7 @@ var rocky_s := PackedFloat32Array()   ## bare bedrock per sim cell (margin inclu
 var level_s := PackedFloat32Array()   ## water over ground per sim cell, metres; empty for specimens
 var surf := PackedFloat32Array()      ## water surface per fine column, where the land's level puts one
 const SkyLight := preload("res://corner/sky.gd")
+const HerdShapes := preload("res://corner/herds.gd")
 const STEP := 0.25                     ## soft ground is drawn in steps this tall (the voxel look)
 var spring_cols := {}                  ## fine columns under a spring's pool or trickle: no grass
 var marsh := PackedFloat32Array()
@@ -133,6 +144,15 @@ var capture_hours := PackedFloat32Array()
 var dust_rgb := Color(0.80, 0.68, 0.50)  ## the colour of the dust in the air, from the soil it came off
 var haze_now := 0.0                   ## the sim's dust haze today, 0..1
 var light := {}                       ## the light rig's answer for the shown moment
+## The sim's clouds (corner/cloud.gdshader): a layer at the cloud base, seen once the eye stands
+## above it, and the shadows it casts (cloud_shadow.gdshader).
+var clouds: MeshInstance3D
+var cloud_shadows: MeshInstance3D
+var cloud_cover := 0.0                ## the sim's share of the sky under cloud today, 0..1
+var cloud_base := 1500.0              ## the sim's cloud base above the valley floor today, m
+var cloud_wind := Vector2.ZERO        ## where the wind carries the clouds, m/s across the ground (x, z)
+var cloud_drift := Vector2.ZERO       ## metres carried so far
+var air_tau := 0.0                    ## the air's haze per km near the ground (clear air plus the sim's dust)
 var drift_mat: ShaderMaterial         ## today's drifting dust, lit with the rest
 var yaw_deg := 45.0
 var zoom_i := 3
@@ -193,6 +213,14 @@ var scarp := false                 ## the window sits on the fault scarp and the
 var ash_push := 0
 var quake_push := 0
 var after_event := ""
+var herd_push := 0                 ## --herd-push N: herds come this many permille more often (as a card would push)
+var find_herd := ""                ## --find-herd SPECIES (or any): from the given day on, show the first corner with such a herd in it
+var herd_root: Node3D              ## the herd animals drawn for the shown hour
+var herd_meshes := {}              ## "species:pose" -> voxel mesh
+var far_h := PackedFloat32Array()  ## the whole land's ground at cell corners, as drawn around the corner
+var herd_marks: Array = []         ## per herd at the shown hour: [its middle in corner coordinates, species, count, doing]
+var marks_layer: Control           ## a marker over each herd on screen, or at the screen's edge pointing to it
+var herd_next := 0                 ## which herd B jumps to next
 var after_plus := 3
 var beds := PackedFloat32Array()   ## the sim's rock beds, 8 (base m, rock) pairs per cell
 var bed_cols: Array = []           ## rock colour by rock index
@@ -246,6 +274,8 @@ func _ready() -> void:
 			"--ash-push": ash_push = int(args[i + 1])
 			"--quake-push": quake_push = int(args[i + 1])
 			"--after-event": after_event = args[i + 1]
+			"--herd-push": herd_push = int(args[i + 1])
+			"--find-herd": find_herd = args[i + 1]
 			"--plus": after_plus = int(args[i + 1])
 	if not ClassDB.class_exists("ValleyView"):
 		var l := Label.new()
@@ -270,6 +300,7 @@ func _ready() -> void:
 	view.set("land", land_name)
 	view.set("ash_push", ash_push)
 	view.set("quake_push", quake_push)
+	view.set("herd_push", herd_push)
 	for k in land_inputs:
 		view.set(k, land_inputs[k])
 	add_child(view)
@@ -293,7 +324,7 @@ func _process(delta: float) -> void:
 	if not built:
 		# Wait for the land and the day to show, without holding up the frame: the sim works
 		# them out on its own thread.
-		if view.is_ready() and (after_event != "" or view.has_day(day)):
+		if view.is_ready() and (after_event != "" or view.has_day(day + 1)):
 			built = true
 			_build_corner()
 			if capture_dir != "":
@@ -302,6 +333,11 @@ func _process(delta: float) -> void:
 				_bench.call_deferred()
 		return
 	_glide(delta)
+	if cloud_shadows.visible and (capture_dir == "" or clip_on):
+		cloud_drift += cloud_wind * delta
+		var dm := Vector2(cloud_drift.x, cloud_drift.y)
+		(clouds.material_override as ShaderMaterial).set_shader_parameter("drift", dm)
+		(cloud_shadows.material_override as ShaderMaterial).set_shader_parameter("drift", dm)
 	var mv := Vector2.ZERO
 	if Input.is_key_pressed(KEY_A) or Input.is_key_pressed(KEY_LEFT): mv.x -= 1
 	if Input.is_key_pressed(KEY_D) or Input.is_key_pressed(KEY_RIGHT): mv.x += 1
@@ -314,6 +350,7 @@ func _process(delta: float) -> void:
 	pan_idle += delta
 	if pan_idle > RECENTRE_S and not busy and map_n > 0 and specimen == "" and capture_dir == "" and (absf(focus.x) > L * 0.4 or absf(focus.z) > L * 0.4):
 		_recentre()
+	_update_marks()
 	if fps_label.visible:
 		fps_label.text = "%d fps  ·  %.1f ms  ·  %dk triangles  ·  %d draw calls" % [
 			Engine.get_frames_per_second(), 1000.0 / maxf(Engine.get_frames_per_second(), 1.0),
@@ -374,6 +411,21 @@ func _build_render() -> void:
 	cam.far = 600.0
 	sub.add_child(cam)
 
+	var sheet := PlaneMesh.new()
+	sheet.size = Vector2.ONE
+	clouds = MeshInstance3D.new()
+	clouds.mesh = sheet
+	clouds.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	clouds.material_override = _mat("res://corner/cloud.gdshader")
+	clouds.visible = false
+	sub.add_child(clouds)
+	cloud_shadows = MeshInstance3D.new()
+	cloud_shadows.mesh = sheet
+	cloud_shadows.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_SHADOWS_ONLY
+	cloud_shadows.material_override = _mat("res://corner/cloud_shadow.gdshader")
+	cloud_shadows.visible = false
+	sub.add_child(cloud_shadows)
+
 	# Outlines: a full-screen quad drawn last, from the render's depth (corner/outline.gdshader).
 	var quad := QuadMesh.new()
 	var outline := MeshInstance3D.new()
@@ -391,6 +443,9 @@ func _build_render() -> void:
 	fps_label.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.8))
 	fps_label.visible = capture_dir == "" and specimen == ""
 	add_child(fps_label)
+	marks_layer = Control.new()
+	marks_layer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(marks_layer)
 	_fit()
 
 
@@ -500,9 +555,15 @@ func _place_camera() -> void:
 	# Close in, the camera stands 70 m back (plus the land's relief, so hills in front of the
 	# focus stay past the near plane); zoomed out over the land it stands back further still.
 	var stand := cam.size * 1.2 + 200.0 if wide else 70.0 + land_relief
+	var sky_k := _sky_at(ppu)
+	if sky_k > 0.0:
+		# The camera is orthographic, so standing further back changes nothing on screen; it
+		# only has to stand above the clouds to see them.
+		stand = maxf(stand, (cloud_base + 400.0) / maxf(sin(pitch), 0.2))
 	cam.far = stand * 2.0 + cam.size * 2.0 if wide else 600.0 + land_relief * 2.0
 	sun.directional_shadow_max_distance = stand + cam.size if wide else stand + 90.0
 	cam.transform = Transform3D(basis, snapped + back * stand)
+	_place_clouds(sky_k, snapped, back, ppu)
 	# Shaders keep their patterns at least a pixel wide (corner/pixel.gdshaderinc).
 	RenderingServer.global_shader_parameter_set("px_m", 1.0 / ppu)
 	if specimen != "":
@@ -518,6 +579,7 @@ func _relight() -> void:
 	# Ash in the air: the sim says how much sunlight it takes.
 	ash_sky = float(date.get("ash_sky", 0.0))
 	light = SkyLight.at(date, h, haze_now, dust_rgb, ash_sky)
+	_light_clouds(date)
 	light["hour"] = h
 	var dir: Vector3 = light.key_dir
 	sun.basis = Basis.looking_at(-dir, Vector3.UP if absf(dir.y) < 0.999 else Vector3.FORWARD)
@@ -542,7 +604,7 @@ func _relight() -> void:
 		drift_mat.set_shader_parameter("dust_colour", dc)
 	stats["light"] = {"hour": snappedf(h, 0.01), "sun_elevation": snappedf(light.elevation, 0.1),
 		"moon_elevation": snappedf(light.moon_elevation, 0.1), "moon_lit": snappedf(light.moon_lit, 0.01),
-		"cloud": snappedf(light.cloud, 0.01), "storm": light.storm, "haze": snappedf(haze_now, 0.001), "ash": snappedf(ash_sky, 0.01)}
+		"cloud": snappedf(light.cloud, 0.01), "sky_cloud": snappedf(cloud_cover, 0.01), "cloud_base_m": int(cloud_base), "storm": light.storm, "haze": snappedf(haze_now, 0.001), "ash": snappedf(ash_sky, 0.01)}
 	print("corner: light ", stats["light"])
 	_update_hud()
 
@@ -554,6 +616,7 @@ func _step_hour(d: float) -> void:
 	var h: float = hour if hour >= 0.0 else SkyLight.sunset_hour(date) - 2.5
 	hour = fposmod(roundf(h + d), 24.0)
 	_relight()
+	_build_herds()
 
 
 func _unhandled_input(e: InputEvent) -> void:
@@ -600,6 +663,8 @@ func _unhandled_input(e: InputEvent) -> void:
 				_go_to_day(day + (30 if e.shift_pressed else 1))
 			KEY_BRACKETLEFT, KEY_COMMA:
 				_go_to_day(day - (30 if e.shift_pressed else 1))
+			KEY_B:
+				_go_to_herd()
 			KEY_N:
 				_next_event()
 			KEY_T:
@@ -677,9 +742,12 @@ func _build_corner() -> void:
 		else:
 			print("corner: no ", after_event, " in 60 years")
 		after_event = ""
-	while view.get_days_recorded() <= day and Time.get_ticks_msec() - t0 < 120000:
-		view.request_days(mini(400, day + 1 - view.get_days_recorded()))
+	# One day past the shown one: a day's herds are known in full once the next has begun.
+	while view.get_days_recorded() <= day + 1 and Time.get_ticks_msec() - t0 < 120000:
+		view.request_days(mini(400, day + 2 - view.get_days_recorded()))
 		OS.delay_msec(10)
+	if find_herd != "" and specimen == "":
+		_find_herd(t0)
 	var t_sim := Time.get_ticks_msec() - t0
 	var n: int = view.get_size()
 	var heights: PackedFloat32Array = view.get_heights()
@@ -811,6 +879,7 @@ func _build_corner() -> void:
 	_build_far(root, n, heights, frame, levels, snow_cells, stands)
 	t_far = Time.get_ticks_msec() - t_far
 	_relight()
+	_build_herds()
 	_report_sizes()
 	if ruler:
 		_build_rulers(root)
@@ -1398,6 +1467,7 @@ func _build_far(root: Node3D, n: int, heights: PackedFloat32Array, frame: Packed
 						sum += top[cz * n + cx]
 						k += 1
 			corner_h[vz * m + vx] = sum / k
+	far_h = corner_h
 	var dirs := [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]
 	for cz0 in range(0, n, FAR_CHUNK):
 		for cx0 in range(0, n, FAR_CHUNK):
@@ -2654,6 +2724,7 @@ func _capture() -> void:
 			await RenderingServer.frame_post_draw
 		get_viewport().get_texture().get_image().save_png(capture_dir.path_join("hour-%05.2f.png" % h))
 	if clip_frames > 0:
+		clip_on = true
 		zoom_i = _zi(5)
 		yaw_deg = base_yaw
 		focus = base_focus
@@ -3375,15 +3446,15 @@ func _go_to_day(d: int) -> void:
 		return
 	d = maxi(0, d)
 	view.want_day(d)
-	if not view.has_day(d):
+	if not view.has_day(d + 1):
 		# The sim works days out ahead of what is shown, so this is rare (a long jump): keep
 		# showing the current day until it is ready, without holding up the frame.
 		busy = true
 		var t0 := Time.get_ticks_msec()
-		while not view.has_day(d) and Time.get_ticks_msec() - t0 < 20000:
+		while not view.has_day(d + 1) and Time.get_ticks_msec() - t0 < 20000:
 			await get_tree().process_frame
 		busy = false
-		if not view.has_day(d):
+		if not view.has_day(d + 1):
 			return
 	day = d
 	_rebuild_corner(true)
@@ -3452,7 +3523,12 @@ func _update_hud() -> void:
 		lines.append("%02d:%02d   %s" % [int(hh), int(fposmod(hh, 1.0) * 60.0), sky])
 	if ash_sky > 0.02:
 		lines.append("Ash in the air: %d%% of the sunlight" % int(ash_sky * 100.0))
-	lines.append("[ ]  day    shift+[ ]  month    T  hour    N  next weather event    V  scarp    H  settings and land")
+	if not herd_marks.is_empty():
+		var hs := []
+		for m in herd_marks:
+			hs.append("%d %s %s" % [m[2], _herd_name(m[1], m[2]), DOING[m[3]]])
+		lines.append("Herds on the land: " + ", ".join(hs))
+	lines.append("[ ]  day    shift+[ ]  month    T  hour    N  next weather event    B  next herd    V  scarp    H  settings and land")
 	hud.text = "\n".join(lines)
 
 
@@ -3998,3 +4074,288 @@ func _build_rulers(root: Node3D) -> void:
 		xf.append(Transform3D(Basis.from_scale(p[1]), p[0]))
 		cols.append(p[2])
 	_multimesh(root, box, xf, cols, true, "res://corner/voxel.gdshader")
+
+
+## How high the eye stands at `ppu` pixels per metre: the height a long lens (LENS_DEG across)
+## would need to frame what the screen shows. Close in that is a few hundred metres; a view
+## kilometres wide stands above where clouds form.
+func _eye_m(ppu: float) -> float:
+	return (LOW_RES.x / ppu) / (2.0 * tan(deg_to_rad(LENS_DEG) * 0.5))
+
+
+## How much of the cloud layer shows at `ppu`: none while the eye is below the cloud base,
+## all once it stands well above it.
+func _sky_at(ppu: float) -> float:
+	if not framed or scarp or cloud_cover <= 0.0:
+		return 0.0
+	# Low rain clouds would cover the land at middle zooms too; they show only once the view is
+	# wide (the eye above CLOUD_EYE_M), so the land stays what a closer view is about.
+	var lo := maxf(cloud_base * 1.05, CLOUD_EYE_M)
+	return smoothstep(lo, maxf(cloud_base * 1.45 + 200.0, lo * 1.4), _eye_m(ppu))
+
+
+## The sim's clouds for the shown day: cover, base and the wind that carries them, lit by the
+## moment's light, and the clear air's haze.
+func _light_clouds(date: Dictionary) -> void:
+	cloud_cover = clampf(float(date.get("cloud", 0.0)), 0.0, 1.0)
+	cloud_base = float(date.get("cloud_base_m", 1500))
+	# The wind higher up blows from the same side as at the ground, about twice as hard.
+	var a := float(date.get("wind_from", 0)) * PI / 4.0
+	cloud_wind = -Vector2(sin(a), -cos(a)) * float(date.get("wind", 3.0)) * 2.0
+	var kc: Color = light.key_colour
+	var ke: float = light.key_energy
+	var sc: Color = light.sky_colour
+	var se: float = light.sky_energy
+	# Above the clouds the sun is not dimmed by them: the tops take its full light (and the
+	# sky's), whatever the weather beneath. The far side takes only the sky's.
+	var e: float = light.elevation
+	var up := smoothstep(-3.0, 8.0, e)
+	var night := 0.12 + 0.18 * float(light.get("moon_lit", 0.0)) * (1.0 - up)
+	var lit := (Color(kc.r, kc.g, kc.b).lerp(Color.WHITE, 0.35) * 1.02 + sc * 0.12) * maxf(up, night)
+	var shade := (sc.lerp(Color(0.66, 0.70, 0.78), 0.75) * 0.95) * maxf(up, night)
+	if light.storm:
+		shade = shade * 0.85
+	var cm := clouds.material_override as ShaderMaterial
+	var sm := cloud_shadows.material_override as ShaderMaterial
+	# A convection cell is about as wide as the air it rises through is deep: higher clouds, bigger.
+	# (Real cells are as wide as the air is deep, a kilometre or more; drawn that size one cloud
+	# would fill the whole land, so they are drawn a quarter of it, keeping the rule's order.)
+	var cell := clampf(cloud_base * 0.25, 90.0, 600.0)
+	cm.set_shader_parameter("cover", minf(cloud_cover, CLOUD_SHOWN))
+	sm.set_shader_parameter("cover", cloud_cover)
+	for m in [cm, sm]:
+		m.set_shader_parameter("cell_m", cell)
+		m.set_shader_parameter("seed", float(day % 997))
+		m.set_shader_parameter("drift", cloud_drift)
+	cm.set_shader_parameter("lit_colour", Color(minf(lit.r, 1.0), minf(lit.g, 1.0), minf(lit.b, 1.0)))
+	cm.set_shader_parameter("shade_colour", Color(minf(shade.r, 1.0), minf(shade.g, 1.0), minf(shade.b, 1.0)))
+	var kd: Vector3 = light.key_dir
+	var ts := Vector2(kd.x, kd.z)
+	cm.set_shader_parameter("to_sun", ts.normalized() if ts.length() > 0.01 else Vector2(0, -1))
+	# The air between the eye and the ground: Rayleigh scattering and fine aerosol in clear air,
+	# per km at the ground, thinning with height (see _place_clouds). The sim's dust has its own
+	# haze in the post pass (dust_haze), so it is not counted again here.
+	air_tau = 0.10
+	var air := Color(kc.r * ke, kc.g * ke, kc.b * ke) * 0.5 + sc * se * 0.75
+	var veil := Color(0.70, 0.80, 0.98) * air
+	post.set_shader_parameter("veil_colour", Vector3(minf(veil.r, 1.0), minf(veil.g, 1.0), minf(veil.b, 1.0)))
+	if cam != null and framed:
+		_place_camera()
+
+
+## Put the cloud sheets at the cloud base over what the camera sees, and set the air's veil for
+## how high the eye stands.
+func _place_clouds(sky_k: float, at: Vector3, back: Vector3, ppu: float) -> void:
+	var shows := sky_k > 0.0
+	clouds.visible = shows
+	var eye := _eye_m(ppu) if framed and not scarp else 0.0
+	# Looking down through air that thins with height (aerosol scale height about 1.2 km).
+	var tau := air_tau * AIR_SCALE_KM * (1.0 - exp(-eye / 1000.0 / AIR_SCALE_KM))
+	post.set_shader_parameter("air_veil", 1.0 - exp(-tau))
+	var y := cloud_base
+	var span := maxf(LOW_RES.x, LOW_RES.y / maxf(back.y, 0.2)) / ppu * 1.6
+	# The shadows fall on the land at every zoom. Their sheet hangs just over the tallest trees
+	# above the ground the camera sees, and reads the clouds at the cloud base along the sun's ray.
+	var kd: Vector3 = light.get("key_dir", Vector3.UP)
+	var low := at.y + land_relief + 40.0
+	var s := at + kd * ((low - at.y) / maxf(kd.y, 0.15))
+	cloud_shadows.position = Vector3(s.x, low, s.z)
+	cloud_shadows.scale = Vector3(span * 1.5, 1.0, span * 1.5)
+	var up := (y - low) / maxf(kd.y, 0.15)
+	(cloud_shadows.material_override as ShaderMaterial).set_shader_parameter("lift", Vector2(kd.x, kd.z) * up)
+	cloud_shadows.visible = framed and not scarp and cloud_cover > 0.0 and light.get("key_energy", 0.0) > 0.05 and kd.y > 0.1
+	if not shows:
+		return
+	# The point on the cloud layer the camera looks through at the screen's middle.
+	var c := at + back * ((y - at.y) / maxf(back.y, 0.05))
+	clouds.position = Vector3(c.x, y, c.z)
+	clouds.scale = Vector3(span, 1.0, span)
+	(clouds.material_override as ShaderMaterial).set_shader_parameter("fade", sky_k)
+## The hour of the day the corner shows on `d`: --hour, or two and a half hours before sunset.
+func _shown_hour(d: int) -> float:
+	return hour if hour >= 0.0 else SkyLight.sunset_hour(view.get_day(d)) - 2.5
+
+
+## --find-herd: run on from the given day until a herd is on the land at the shown hour (up to
+## two years), and put the corner where it stands.
+func _find_herd(t0: int) -> void:
+	var want := find_herd
+	find_herd = ""
+	var names: PackedStringArray = view.herd_species()
+	var n: int = view.get_size()
+	view.set_ground(view.get_heights())
+	for d in range(day, day + 720):
+		while view.get_days_recorded() <= d + 1 and Time.get_ticks_msec() - t0 < 300000:
+			view.request_days(200)
+			OS.delay_msec(10)
+		var a: PackedFloat32Array = view.get_herds(d, int(_shown_hour(d)))
+		var k := 0
+		while k < a.size() and want != "any" and names[int(a[k + 4])] != want:
+			k += 8
+		if k >= a.size():
+			continue
+		day = d
+		var c := Vector2i(int(a[k] + n * 0.5), int(a[k + 2] + n * 0.5))
+		at_cell = (c - Vector2i(CELLS / 2, CELLS / 2)).clamp(Vector2i.ZERO, Vector2i(n - CELLS, n - CELLS))
+		print("corner: a herd on day ", d, " at ", c)
+		return
+	print("corner: no herd on the land in two years from day ", day)
+
+
+## Ground height as drawn around the corner, at a point in sim cells.
+func _far_height(gx: float, gz: float) -> float:
+	var m := map_n + 1
+	var x := clampf(gx, 0.0, map_n - 0.001)
+	var z := clampf(gz, 0.0, map_n - 0.001)
+	var cx := int(x)
+	var cz := int(z)
+	var fx := x - cx
+	var fz := z - cz
+	return lerpf(lerpf(far_h[cz * m + cx], far_h[cz * m + cx + 1], fx), lerpf(far_h[(cz + 1) * m + cx], far_h[(cz + 1) * m + cx + 1], fx), fz)
+
+
+## The herds on the land at the shown hour, each animal where the sim's herd spreads it: lying
+## at rest, heads down feeding (a few looking up), heads up walking. Rebuilt when the hour
+## steps; cheap (a few multimeshes).
+func _build_herds() -> void:
+	if is_instance_valid(herd_root):
+		herd_root.queue_free()
+	herd_root = null
+	herd_marks = []
+	if specimen != "" or map_n == 0 or not is_instance_valid(corner_root) or far_h.is_empty():
+		return
+	var n := map_n
+	var a: PackedFloat32Array = view.get_herds(day, int(float(light.get("hour", _shown_hour(day)))))
+	var names: PackedStringArray = view.herd_species()
+	herd_root = Node3D.new()
+	herd_root.name = "herds"
+	corner_root.add_child(herd_root)
+	var xfs := {}
+	var cols := {}
+	var count := 0
+	var here := 0
+	var mids := {}  # herd id -> [sum of positions, animals, species, doing]
+	for k in range(0, a.size(), 8):
+		var gx := a[k] + n * 0.5
+		var gz := a[k + 2] + n * 0.5
+		var p := Vector3((gx - window.x) * 4.0 - L * 0.5, 0.0, (gz - window.y) * 4.0 - L * 0.5)
+		var inside := absf(p.x) < L * 0.5 - 0.5 and absf(p.z) < L * 0.5 - 0.5
+		var hid := int(a[k + 7])
+		if not mids.has(hid):
+			mids[hid] = [Vector3.ZERO, 0, names[int(a[k + 4])], int(a[k + 5])]
+		mids[hid][0] += Vector3(p.x, _height_at(p) if inside else _far_height(gx, gz), p.z)
+		mids[hid][1] += 1
+		if inside and _wet_at(p):
+			continue
+		p.y = _height_at(p) if inside else _far_height(gx, gz)
+		var doing := int(a[k + 5])
+		var pose := HerdShapes.HEAD_UP
+		if doing == 0:
+			pose = HerdShapes.LYING
+		elif (doing == 1 and a[k + 6] < 0.75) or doing == 3:
+			pose = HerdShapes.HEAD_DOWN
+		var key := "%s:%d" % [names[int(a[k + 4])], pose]
+		if not xfs.has(key):
+			xfs[key] = []
+			cols[key] = []
+		# Quarter turns only, like the trees, so voxel faces stay on the grid.
+		xfs[key].append(Transform3D(Basis(Vector3.UP, snappedf(a[k + 3], PI * 0.5)), p))
+		var v := 0.9 + 0.2 * a[k + 6]
+		cols[key].append(Color(v, v, v))
+		count += 1
+		if inside:
+			here += 1
+	for key in xfs:
+		if not herd_meshes.has(key):
+			var parts: PackedStringArray = key.split(":")
+			herd_meshes[key] = _voxel_mesh(HerdShapes.animal(parts[0], int(parts[1])), HerdShapes.VOX)
+		_multimesh(herd_root, herd_meshes[key], xfs[key], cols[key], true, "res://corner/voxel.gdshader")
+	stats["herd_animals"] = "%d on the land, %d in the corner" % [count, here]
+	herd_marks = []
+	var ids := mids.keys()
+	ids.sort()
+	for hid in ids:
+		var e: Array = mids[hid]
+		herd_marks.append([e[0] / e[1], e[2], e[1], e[3]])
+	_update_hud()
+
+
+const DOING := ["resting", "feeding", "walking", "drinking"]
+
+
+func _herd_name(species: String, count: int) -> String:
+	return species + ("s" if species == "gazelle" and count != 1 else "")
+
+
+## B: glide the view to the next herd on the land (the corner follows once it gets there).
+func _go_to_herd() -> void:
+	if herd_marks.is_empty() or busy:
+		return
+	herd_next = herd_next % herd_marks.size()
+	var p: Vector3 = herd_marks[herd_next][0]
+	herd_next += 1
+	focus = Vector3(p.x, p.y, p.z)
+	pan_idle = 0.0
+	_place_camera()
+
+
+## Markers for the herds: over each one on screen, a small tag with what and how many; for one
+## off screen, the tag sits at the screen's edge with an arrow toward it and how far it is.
+func _update_marks() -> void:
+	if marks_layer == null or cam == null:
+		return
+	var tags := marks_layer.get_children()
+	while tags.size() < herd_marks.size():
+		var tag := Control.new()
+		tag.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		var arrow := Polygon2D.new()
+		arrow.polygon = PackedVector2Array([Vector2(-9, -8), Vector2(9, -8), Vector2(0, 8)])
+		arrow.color = Color(1, 0.97, 0.88)
+		tag.add_child(arrow)
+		var label := Label.new()
+		label.add_theme_color_override("font_color", Color(1, 0.97, 0.88))
+		label.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.85))
+		label.add_theme_constant_override("shadow_offset_x", 1)
+		label.add_theme_constant_override("shadow_offset_y", 1)
+		label.add_theme_font_size_override("font_size", roundi(18 * ui_scale))
+		tag.add_child(label)
+		marks_layer.add_child(tag)
+		tags.append(tag)
+	var scr := get_viewport_rect().size
+	var k := scr / Vector2(LOW_RES)
+	var margin := 34.0 * ui_scale
+	var inner := Rect2(Vector2.ZERO, scr).grow(-margin)
+	for j in tags.size():
+		var tag: Control = tags[j]
+		tag.visible = j < herd_marks.size() and is_instance_valid(herd_root)
+		if not tag.visible:
+			continue
+		var m: Array = herd_marks[j]
+		var at: Vector3 = m[0] + Vector3(0, 2.5, 0)
+		var s := cam.unproject_position(at) * k
+		var arrow: Polygon2D = tag.get_child(0)
+		var label: Label = tag.get_child(1)
+		arrow.scale = Vector2.ONE * ui_scale
+		var what := "%d %s" % [m[2], _herd_name(m[1], m[2])]
+		if inner.has_point(s) and not cam.is_position_behind(at):
+			# Over the herd: the arrow points down at it, the tag above.
+			tag.position = s
+			arrow.rotation = 0.0
+			label.text = what
+			label.position = Vector2(-label.get_combined_minimum_size().x * 0.5, -label.get_combined_minimum_size().y - 8.0 * ui_scale)
+		else:
+			# Off screen: on the edge, toward it.
+			var c := scr * 0.5
+			var d := (s - c)
+			if d.length() < 1.0:
+				d = Vector2(0, 1)
+			var t := minf(absf(inner.size.x * 0.5 / maxf(absf(d.x), 0.001)), absf(inner.size.y * 0.5 / maxf(absf(d.y), 0.001)))
+			var e := c + d * t
+			tag.position = e
+			arrow.rotation = d.angle() - PI * 0.5
+			var far_m := Vector2(at.x - focus.x, at.z - focus.z).length()
+			label.text = "%s  %d m" % [what, roundi(far_m / 10.0) * 10]
+			var ls := label.get_combined_minimum_size()
+			# Text on the screen side of the arrow.
+			var inward := -d.normalized()
+			label.position = inward * (ls.length() * 0.5 + 10.0 * ui_scale) - ls * 0.5

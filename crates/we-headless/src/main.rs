@@ -4,7 +4,7 @@
 //!               [--plants YEARS] [--latitude DEG] [--upstream HA] [--record FILE] [--replay FILE] [--sound DIR]
 //!
 //! `--land N` makes an N x N cell land (0 for none): a patch of 4 m cells (128 is about 500 m
-//! across; larger is a bigger stretch of the same country, as steep; the game plays on 157), or
+//! across; larger is a bigger stretch of the same country, as steep; the game plays on 136), or
 //! with `--valley` a valley 2.5 km across (20 m cells), or with `--rift` a region with sea,
 //! upland, fault and rift, with day-by-day weather on it (24 ticks a day). `--map DIR`
 //! writes pictures of it, with the water month by month (`water-01-jan.png` ...). `--upstream HA`
@@ -24,6 +24,7 @@ use std::time::Instant;
 use we_core::prelude::*;
 use we_world::drift::Drift;
 use we_world::land::{Land, LandConfig, LandPlugin};
+use we_world::life::herds::{self, Herds, HerdsPlugin};
 use we_world::life::plants::{self, Plants, PlantsConfig, PlantsPlugin};
 use we_world::weather::{Weather, WeatherPlugin};
 
@@ -129,7 +130,8 @@ fn build(seed: u64, a: &Args) -> Sim<NoGame> {
                 config: PlantsConfig {
                     spin_up_years: a.plants,
                 },
-            });
+            })
+            .add_plugin(HerdsPlugin);
     }
     b.add_plugin(Drift {
         initial: a.drifters,
@@ -265,6 +267,20 @@ fn main() -> ExitCode {
             })
             .collect();
         println!("plants    {}", line.join(", "));
+    }
+    if let Some(h) = sim.world().get_resource::<Herds>() {
+        let line: Vec<String> = herds::ALL_SPECIES
+            .iter()
+            .map(|&s| {
+                format!(
+                    "{} {} on the land ({:.1} in the country around)",
+                    s.name(),
+                    h.animals(s),
+                    h.regional[s as usize]
+                )
+            })
+            .collect();
+        println!("herds     {} came in all; {}", h.arrived(), line.join(", "));
     }
     for (name, h) in sim.plugin_hashes() {
         println!("  {name:<12} {h:016x}");

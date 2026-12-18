@@ -21,6 +21,11 @@ uniform sampler2D lut : filter_linear, repeat_disable;
 uniform bool has_lut = false;
 uniform vec3 glow_colour = vec3(1.0, 0.85, 0.55);
 uniform vec3 air_colour = vec3(0.88, 0.80, 0.85);  // the far air, the sky low over the horizon
+// The air between the eye and the ground (aerial perspective): how much of the ground's light it
+// replaces with light it scatters itself, which grows as the eye stands higher (zoomed out), and
+// the colour of that light. The far edge looks through a little more air.
+uniform float air_veil = 0.0;
+uniform vec3 veil_colour = vec3(0.70, 0.78, 0.92);
 
 const vec2 DISK[12] = vec2[](
 	vec2(-0.326, -0.406), vec2(-0.840, -0.074), vec2(-0.696, 0.457), vec2(-0.203, 0.621),
@@ -56,6 +61,10 @@ void fragment() {
 	if (dust_haze > 0.0) {
 		float far = floor(4.0 * (1.0 - uv.y) + 0.5) / 4.0;
 		col = mix(col, dust_colour, dust_haze * (0.18 + 0.32 * far));
+	}
+	if (air_veil > 0.0) {
+		float far = floor(3.0 * (1.0 - uv.y) + 0.5) / 3.0;
+		col = mix(col, veil_colour, min(air_veil * (0.85 + 0.3 * far), 1.0));
 	}
 	if (grade) {
 		// Glow: bright neighbours bleed a little warm light.
