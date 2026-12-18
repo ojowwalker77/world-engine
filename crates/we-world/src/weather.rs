@@ -181,6 +181,13 @@ pub struct Weather {
     /// the lee of higher ground upwind and quickened on crests. It blows from `wind_from`.
     /// Whatever the wind moves (fire, dust, smoke, swaying plants) reads it from here.
     pub wind_here: Vec<u16>,
+    /// How high the streams stand over their normal level, cm: today's flood, or the last one
+    /// draining away (about half each day).
+    pub flood_rise: u32,
+    /// Per cell: flood water standing on the ground, cm (0 dry). Reaches every cell standing
+    /// less than [`Weather::flood_rise`] above its stream, scaled by the cell's share of the
+    /// rain; the stream itself is not flood.
+    pub flood: Vec<u16>,
     /// What happened today.
     pub events: Vec<WeatherEvent>,
 }
@@ -215,6 +222,10 @@ impl Weather {
         h.u32(self.melt_mm);
         for v in &self.wind_here {
             h.u32(*v as u32);
+        }
+        h.u32(self.flood_rise);
+        for d in &self.flood {
+            h.u32(*d as u32);
         }
         for d in &self.snow {
             h.u32(*d as u32);
@@ -421,6 +432,7 @@ impl Plugin for WeatherPlugin {
             water_in: vec![0; n],
             ice: vec![0; n],
             wind_here: vec![0; n],
+            flood: vec![0; n],
             rain_90: 1000,
             ..Default::default()
         };
@@ -479,9 +491,10 @@ fn next_day(
         p * (1.0 - stick)
     };
     w.wet = (rng.unit_f32() as f64) < p_wet;
-    let scale = (1000 + bias.rain).max(0) as f64 / 1000.0;
     let amount = if w.wet && wet_days > 0.0 {
-        mean / wet_days * exponential(rng) * scale
+        Stat::new(mean / wet_days * exponential(rng))
+            .with("game", Op::Percent(bias.rain as f64 / 1000.0))
+            .value()
     } else {
         0.0
     };
@@ -494,7 +507,10 @@ fn next_day(
         + (vc.temp[m] - vc.temp[(m + 11) % 12]) * (f - 0.5).min(0.0);
     w.anomaly = (w.anomaly as f64 * 0.7 + 20.0 * normalish(rng)).round() as i32;
     let wet_cool = if w.wet { 15.0 } else { 0.0 };
-    w.temperature = (base - wet_cool).round() as i32 + w.anomaly + bias.temperature;
+    w.temperature = Stat::new((base - wet_cool).round())
+        .with("anomaly", Op::Add(w.anomaly as f64))
+        .with("game", Op::Add(bias.temperature as f64))
+        .value() as i32;
 
     // Storms: summer heat with moisture builds thunderstorms; winter fronts bring gales.
     let heat = ((w.temperature as f64 / 10.0 - 18.0) * 25.0).max(0.0);
@@ -503,7 +519,10 @@ fn next_day(
     } else {
         0.0
     };
-    w.storm_chance = ((heat + front + 40.0) as i32 + bias.storm_chance).clamp(0, 1000) as u32;
+    w.storm_chance = Stat::new((heat + front + 40.0).trunc())
+        .with("game", Op::Add(bias.storm_chance as f64))
+        .with("permille", Op::Clamp(0.0, 1000.0))
+        .value() as u32;
     // Hot dry afternoons can still build a thunderhead that gives lightning but little rain.
     let roll = rng.below(1000);
     w.storm = if w.wet {
@@ -529,7 +548,10 @@ fn next_day(
     };
     w.wind_from = (w.wind_from as i32 + shift).rem_euclid(8) as u8;
     let gust = if w.storm { 80.0 } else { 0.0 };
-    w.wind = ((25.0 + 20.0 * exponential(rng) + gust) as i32 + bias.wind).max(0) as u32;
+    w.wind = Stat::new((25.0 + 20.0 * exponential(rng) + gust).trunc())
+        .with("game", Op::Add(bias.wind as f64))
+        .with("no negative wind", Op::Clamp(0.0, f64::MAX))
+        .value() as u32;
     for (i, v) in w.wind_here.iter_mut().enumerate() {
         *v = shape.at(i, w.wind, w.wind_from);
     }
@@ -568,8 +590,10 @@ fn next_day(
         + (w.temperature as f64 / 10.0 - 12.0).max(0.0) * 4.0
         + w.wind as f64 / 10.0 * 4.0
         - w.rain as f64 / 2.0;
-    let spread = danger * (1000 + bias.fire_spread).max(0) as f64 / 1000.0;
-    w.fire_spread = spread.clamp(0.0, 255.0) as u32;
+    w.fire_spread = Stat::new(danger)
+        .with("game", Op::Percent(bias.fire_spread as f64 / 1000.0))
+        .with("fire danger scale", Op::Clamp(0.0, 255.0))
+        .value() as u32;
 
     let g = Grid { n: land.size() };
     let n = g.len();
@@ -706,19 +730,21 @@ fn burn(w: &mut Weather, land: &Land, fuel: &[u8], rng: &mut Rng) {
                 let off = (dir as i32 - to as i32)
                     .rem_euclid(8)
                     .min((to as i32 - dir as i32).rem_euclid(8));
-                let wind = match off {
+                let downwind = match off {
                     0 => 3.0,
                     1 => 2.0,
                     2 => 1.0,
                     _ => 0.4,
-                } * (0.5 + w.wind_here[i] as f64 / 60.0);
-                let up = if land.elevation[j] > land.elevation[i] {
-                    1.5
-                } else {
-                    1.0
                 };
                 let f = fuel[j] as f64 / 255.0;
-                let odds = f * f * w.fire_spread as f64 / 255.0 * wind * up / dist;
+                let mut odds = Stat::new(f * f * w.fire_spread as f64 / 255.0).with(
+                    "wind",
+                    Op::Times(downwind * (0.5 + w.wind_here[i] as f64 / 60.0)),
+                );
+                if land.elevation[j] > land.elevation[i] {
+                    odds.push("uphill", Op::Times(1.5));
+                }
+                let odds = odds.value() / dist;
                 if (rng.unit_f32() as f64) < odds * 0.2 {
                     lit.push(j);
                 }
@@ -742,28 +768,55 @@ fn burn(w: &mut Weather, land: &Land, fuel: &[u8], rng: &mut Rng) {
 }
 
 /// A heavy day raises the streams; land standing less than the rise above them goes under.
+/// An earlier flood drains away, about half its height a day.
 fn flood(w: &mut Weather, land: &Land, vc: &ValleyClimate) {
     let rain_mm = w.rain as f64 / 10.0;
     let two_days = w.recent.iter().rev().take(2).sum::<u32>() as f64 / 10.0;
     // Snowmelt runs off into the streams too: a fast thaw on a deep pack floods like a storm.
     let heavy = rain_mm.max(two_days * 0.75) + w.melt_mm as f64;
-    if heavy < 35.0 {
-        return;
+    let today = if heavy < 35.0 {
+        0
+    } else {
+        ((heavy - 30.0) * 6.0).min(400.0) as u32
+    };
+    let draining = w.flood_rise * 55 / 100;
+    let draining = if draining < 10 { 0 } else { draining };
+    w.flood_rise = today.max(draining);
+    let mut under = 0;
+    for i in 0..w.flood.len() {
+        w.flood[i] = if land.is_sea(i) {
+            0
+        } else {
+            flood_depth(land.water.rise[i], vc.share[i], w.flood_rise)
+        };
+        if w.flood[i] > 0 {
+            under += 1;
+        }
     }
-    let rise_cm = ((heavy - 30.0) * 6.0).min(400.0) as u32;
-    let under = (0..land.water.rise.len())
-        .filter(|&i| {
-            !land.is_sea(i)
-                && (land.water.rise[i] as u32) < rise_cm * vc.share[i].min(1.5) as u32 + 1
-                && land.water.rise[i] > 0
-        })
-        .count() as u32;
-    if under > 0 {
+    if today > 0 && under > 0 {
         w.events.push(WeatherEvent::Flood {
             cells: under,
-            rise_cm,
+            rise_cm: today,
         });
     }
+}
+
+/// Flood water over a cell standing `rise` cm above its stream, when the streams stand
+/// `level` cm high, cm. A wetter cell (more of the rain, `share` of the valley mean) runs
+/// more water off its own slopes, so it floods as if the rise were higher, up to half again.
+fn flood_depth(rise: u16, share: f64, level: u32) -> u16 {
+    if rise == 0 || level == 0 {
+        return 0;
+    }
+    let share = share.clamp(0.1, 1.5);
+    let reach = (rise as f64 / share).min(u16::MAX as f64) as u16;
+    // A cell barely above its stream counts as the stream's own bank, not flooded ground.
+    if reach == 0 || reach as u32 > level {
+        return 0;
+    }
+    (level as f64 * share - rise as f64)
+        .round()
+        .clamp(1.0, u16::MAX as f64) as u16
 }
 
 /// Soaked soil on steep ground can slide; the fault sometimes slips, shaking slopes loose.
@@ -958,6 +1011,35 @@ mod tests {
         }
         assert!(steps[0] > steps[29], "{steps:?}");
         assert_eq!(ice(10, 50), 5);
+    }
+
+    #[test]
+    fn flood_water_stands_on_low_ground_and_drains_away() {
+        // Low and wet floods first; the bank of the stream itself and high ground never.
+        assert_eq!(flood_depth(0, 1.0, 200), 0);
+        assert_eq!(flood_depth(300, 1.0, 200), 0);
+        assert_eq!(flood_depth(100, 1.0, 200), 100);
+        assert_eq!(flood_depth(100, 1.5, 100), 50);
+        assert_eq!(flood_depth(100, 0.5, 150), 0);
+        let mut s = sim(5);
+        let mut flooded = false;
+        for _ in 0..DAYS_PER_YEAR * 3 {
+            s.step();
+            let w = s.world().resource::<Weather>();
+            let under = w.flood.iter().filter(|&&d| d > 0).count() as u32;
+            if let Some(&WeatherEvent::Flood { cells, .. }) = w
+                .events
+                .iter()
+                .find(|e| matches!(e, WeatherEvent::Flood { .. }))
+            {
+                assert_eq!(cells, under);
+                flooded = true;
+            }
+            if w.flood_rise == 0 {
+                assert_eq!(under, 0);
+            }
+        }
+        assert!(flooded, "no flood in three years");
     }
 
     #[test]

@@ -1,9 +1,9 @@
 [workspace]
 resolver = "3"
-members = ["crates/we-core", "crates/we-world", "crates/we-scene", "crates/we-headless", "crates/we-view"]
+members = ["crates/we-core", "crates/we-world", "crates/we-scene", "crates/we-sound", "crates/we-headless", "crates/we-view"]
 # `cargo test` / `cargo build` at the root skip the Godot bridge, which is slow to compile.
 # Build it with `cargo build -p we-view`.
-default-members = ["crates/we-core", "crates/we-world", "crates/we-scene", "crates/we-headless"]
+default-members = ["crates/we-core", "crates/we-world", "crates/we-scene", "crates/we-sound", "crates/we-headless"]
 
 [workspace.package]
 version = "0.1.0"
@@ -16,6 +16,7 @@ publish = false
 we-core = { path = "crates/we-core" }
 we-world = { path = "crates/we-world" }
 we-scene = { path = "crates/we-scene" }
+we-sound = { path = "crates/we-sound" }
 bevy_ecs = { version = "0.20", default-features = false, features = ["std", "multi_threaded"] }
 serde = { version = "1", features = ["derive"] }
 postcard = { version = "1", default-features = false, features = ["use-std"] }
