@@ -26,7 +26,7 @@ const VOX := 0.18          ## voxel size for trees, bushes and boulders, metres
 const LOW_RES := Vector2i(640, 360)
 const ZOOMS := [8.0, 12.0, 16.0, 22.0, 30.0, 44.0]  ## low-res pixels per metre
 const PITCH_DEG := 38.0
-const SUN_TURN := -105.0   ## sun bearing from the camera's, degrees
+const SUN_TURN := -65.0   ## sun bearing from the camera's, degrees
 const SUN_HEIGHT := 32.0
 
 var view: Node
@@ -140,7 +140,7 @@ func _build_render() -> void:
 	env.background_mode = Environment.BG_COLOR
 	env.background_color = Color(0.93, 0.80, 0.55)
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	env.ambient_light_color = Color(0.50, 0.50, 0.68)
+	env.ambient_light_color = Color(0.60, 0.55, 0.66)
 	env.ambient_light_energy = 0.55
 	env.tonemap_mode = Environment.TONE_MAPPER_LINEAR
 	var we := WorldEnvironment.new()
@@ -618,6 +618,10 @@ func _build_ground(root: Node3D) -> void:
 	var base := -LEDGE * 2.0
 	var dirs := [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]
 	var hc := C * 0.5
+	var stone_xf: Array = []
+	var stone_c: Array = []
+	var srng := RandomNumberGenerator.new()
+	srng.seed = seed * 31 + 7
 	for z in F:
 		for x in F:
 			var i := z * F + x
@@ -648,6 +652,24 @@ func _build_ground(root: Node3D) -> void:
 				var b := Vector3(cx, h, cz) + side
 				var k := Color(0, 0, 0, 0.95 if edge else 0.75)
 				q.add(a, b, Vector3(b.x, hn, b.z), Vector3(a.x, hn, a.z), nrm, k, Vector2(h, hn))
+				# Stones standing proud of the face, so a ledge reads as stacked rock with a
+				# ragged outline rather than a flat built wall.
+				if not edge and h - hn > 0.6 and not (wet[i] == 1 and wet[nz * F + nx] == 1):
+					var count := int((h - hn) * 0.9 + srng.randf())
+					for _k in count:
+						var sw := srng.randf_range(0.3, 0.75)
+						var sh := srng.randf_range(0.2, 0.45)
+						var sd := srng.randf_range(0.12, 0.32)
+						# Some sit on the lip and break its straight line.
+						var y := srng.randf_range(hn + sh * 0.3, h + sh * 0.25)
+						var along := Vector3(-d.y, 0, d.x) * srng.randf_range(-hc, hc)
+						var c := Vector3(cx, y, cz) + along + nrm * (sd * 0.5 - 0.06)
+						stone_xf.append(Transform3D(Basis(Vector3(-d.y, 0, d.x) * sw, Vector3(0, sh, 0), Vector3(d.x, 0, d.y) * sd), c))
+						var col: Color = STONES[srng.randi() % 3] * (0.9 + 0.2 * srng.randf())
+						if y > h - 0.35 and srng.randf() < 0.55:
+							col = MOSS * (0.85 + 0.3 * srng.randf())
+						col.a = 1.0
+						stone_c.append(col)
 				if not edge and wet[i] == 1 and wet[nz * F + nx] == 1:
 					# White water down the ledge, from surface to surface, just proud of the stone.
 					var out := nrm * 0.03
@@ -660,6 +682,10 @@ func _build_ground(root: Node3D) -> void:
 	mi.mesh = q.mesh()
 	mi.material_override = _mat("res://corner/ground.gdshader")
 	root.add_child(mi)
+	var box := BoxMesh.new()
+	box.size = Vector3.ONE
+	_multimesh(root, box, stone_xf, stone_c, true, "res://corner/voxel.gdshader")
+	stats["ledge_stones"] = stone_xf.size()
 	var fm := MeshInstance3D.new()
 	fm.mesh = falls_q.mesh()
 	fm.material_override = _mat("res://corner/fall.gdshader")
@@ -856,7 +882,7 @@ func _bush(scale: float) -> Dictionary:
 	return vox
 
 
-const STONES := [Color(0.90, 0.78, 0.68), Color(0.78, 0.68, 0.61), Color(0.64, 0.58, 0.55)]
+const STONES := [Color(0.96, 0.86, 0.74), Color(0.86, 0.76, 0.66), Color(0.74, 0.67, 0.61)]
 const MOSS := Color(0.58, 0.64, 0.18)
 
 
