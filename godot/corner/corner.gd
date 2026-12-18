@@ -11,10 +11,14 @@ extends Control
 ##
 ## Keys: Q/E turn, mouse wheel or +/- zoom, drag or WASD to pan, G toggle the grade and blur,
 ## F toggle the frame-rate readout, [ and ] step a day (with shift, a month), N jump to the next
-## weather event, H show the land inputs to grow a new land from.
+## weather event, V look at the fault scarp (and back), H show the land inputs to grow a new land
+## from.
 ##
 ## Command line (after `--`): `--seed N`, `--day N`, `--capture DIR` saves stills and quits,
 ## `--bench SECONDS` pans the camera for that long with vsync off and prints frame times.
+## `--scarp` opens on the fault scarp, looking at its wall. `--ash-push N` / `--quake-push N` push
+## the odds of ash falls and quakes as a card would (permille); `--after-event KEY` opens a few
+## days (`--plus N`, default 3) after the first event of that key, e.g. `ash_fall`.
 
 var CELLS := 12            ## corner side, in sim cells (4 m); a specimen uses a smaller block
 const SUB := 16            ## fine columns per sim cell: 0.25 m columns
@@ -32,6 +36,7 @@ const VOX := 0.18          ## voxel size for trees, bushes and boulders, metres
 const LOW_RES := Vector2i(640, 360)
 const ZOOMS := [8.0, 12.0, 16.0, 22.0, 30.0, 44.0]  ## low-res pixels per metre
 const PITCH_DEG := 38.0
+const SCARP_PITCH_DEG := 22.0  ## lower, so a scarp's wall faces the camera
 const EDGE_BLUR := 2.5
 
 var view: Node
@@ -133,6 +138,19 @@ var ruler := false                 ## --ruler: stand a 1.7 m figure and a banded
 var measured := {}                 ## kind -> [[where, height m, width m], ..] of what was drawn
 var ruler_at := {}                 ## kind -> where its ruler stands
 var rng := RandomNumberGenerator.new()
+var scarp := false                 ## the window sits on the fault scarp and the camera faces its wall
+var pitch_deg := PITCH_DEG
+var ash_push := 0
+var quake_push := 0
+var after_event := ""
+var after_plus := 3
+var ground_lo := 0.0               ## sim height drawn at 0, metres
+var beds := PackedFloat32Array()   ## the sim's rock beds, 8 (base m, rock) pairs per cell
+var bed_cols: Array = []           ## rock colour by rock index
+var ash_img: Image                 ## volcanic ash lying per sim cell, R = mm / 255
+var ash_sky := 0.0                 ## sunlight the ash in the air takes today, 0..1
+const TEPHRA := Color(0.66, 0.64, 0.60)
+const ROCK_KEYS := ["granite", "sandstone", "shale", "limestone", "basalt", "alluvium", "evaporite", "tuff"]
 
 
 func _ready() -> void:
@@ -169,6 +187,11 @@ func _ready() -> void:
 			"--flood": flood_cm = int(args[i + 1])
 			"--mag": quake_mag = int(args[i + 1])
 			"--ruler": ruler = true
+			"--scarp": scarp = true; pitch_deg = SCARP_PITCH_DEG
+			"--ash-push": ash_push = int(args[i + 1])
+			"--quake-push": quake_push = int(args[i + 1])
+			"--after-event": after_event = args[i + 1]
+			"--plus": after_plus = int(args[i + 1])
 	if not ClassDB.class_exists("ValleyView"):
 		var l := Label.new()
 		l.text = "The world-engine library is not built yet.\n\nFrom the repo root run:\n  ./scripts/valley.sh\n\nthen open this project again."
@@ -190,6 +213,8 @@ func _ready() -> void:
 		return
 	view.set("seed", seed)
 	view.set("land", land_name)
+	view.set("ash_push", ash_push)
+	view.set("quake_push", quake_push)
 	for k in land_inputs:
 		view.set(k, land_inputs[k])
 	add_child(view)
@@ -314,7 +339,7 @@ func _place_camera() -> void:
 	var ppu: float = ZOOMS[zoom_i]
 	cam.size = LOW_RES.y / ppu
 	var yaw := deg_to_rad(yaw_deg)
-	var pitch := deg_to_rad(PITCH_DEG)
+	var pitch := deg_to_rad(pitch_deg)
 	var back := Vector3(sin(yaw) * cos(pitch), sin(pitch), cos(yaw) * cos(pitch))
 	var basis := Basis.looking_at(-back, Vector3.UP)
 	# Snap the focus to whole low-res pixels across the screen, so edges never crawl when panning.
@@ -348,6 +373,16 @@ func _afternoon(date: Dictionary) -> void:
 	var low := 1.0 - smoothstep(0.05, 0.35, up)
 	env.ambient_light_color = Color(0.53, 0.50, 0.77).lerp(Color(0.70, 0.75, 0.86), low)
 	env.ambient_light_energy = lerpf(0.60, 0.85, low)
+	# Ash in the air: the sim says how much sunlight it takes. The sun dims and dulls, the sky
+	# goes a flat grey-brown and the shade loses its blue.
+	ash_sky = float(date.get("ash_sky", 0.0))
+	if ash_sky > 0.0:
+		sun.light_energy *= 1.0 - 0.75 * ash_sky
+		sun.light_color = sun.light_color.lerp(Color(0.86, 0.78, 0.68), ash_sky)
+		env.ambient_light_color = env.ambient_light_color.lerp(Color(0.62, 0.60, 0.58), ash_sky)
+		env.background_color = Color(0.93, 0.80, 0.55).lerp(Color(0.56, 0.53, 0.49), ash_sky)
+	else:
+		env.background_color = Color(0.93, 0.80, 0.55)
 	print("corner: daylight ", date.daylight_minutes, " minutes, sun elevation ", rad_to_deg(asin(clampf(up, -1.0, 1.0))))
 
 
@@ -392,6 +427,11 @@ func _unhandled_input(e: InputEvent) -> void:
 				_go_to_day(day - (30 if e.shift_pressed else 1))
 			KEY_N:
 				_next_event()
+			KEY_V:
+				if not busy and built and specimen == "":
+					scarp = not scarp
+					pitch_deg = SCARP_PITCH_DEG if scarp else PITCH_DEG
+					_rebuild_corner(false)
 			KEY_H, KEY_TAB:
 				if panel != null:
 					panel.visible = not panel.visible
@@ -418,7 +458,7 @@ func _pan(d: Vector2) -> void:
 	var yaw := deg_to_rad(yaw_deg)
 	var right := Vector3(cos(yaw), 0, -sin(yaw))
 	var fwd := Vector3(-sin(yaw), 0, -cos(yaw))
-	focus += right * d.x - fwd * d.y / sin(deg_to_rad(PITCH_DEG))
+	focus += right * d.x - fwd * d.y / sin(deg_to_rad(pitch_deg))
 	focus.x = clampf(focus.x, -L * 0.6, L * 0.6)
 	focus.z = clampf(focus.z, -L * 0.6, L * 0.6)
 	_place_camera()
@@ -430,6 +470,19 @@ func _pan(d: Vector2) -> void:
 
 func _build_corner() -> void:
 	var t0 := Time.get_ticks_msec()
+	if after_event != "":
+		# Run the sim on until the event first happens (up to 60 years), then a few days on.
+		var found := -1
+		while found < 0 and view.get_days_recorded() < 360 * 60 and Time.get_ticks_msec() - t0 < 600000:
+			view.request_days(400)
+			OS.delay_msec(20)
+			found = view.find_event(after_event, 0)
+		if found >= 0:
+			day = found + after_plus
+			print("corner: first ", after_event, " on day ", found)
+		else:
+			print("corner: no ", after_event, " in 60 years")
+		after_event = ""
 	while view.get_days_recorded() <= day and Time.get_ticks_msec() - t0 < 120000:
 		view.request_days(mini(400, day + 1 - view.get_days_recorded()))
 		OS.delay_msec(10)
@@ -450,10 +503,15 @@ func _build_corner() -> void:
 	trees.resize(n * n)
 	for i in n * n:
 		trees[i] = oak[i] + willow[i]
+	beds = view.get_beds()
+	var colours: Dictionary = view.get_rock_colours()
+	bed_cols = []
+	for k in ROCK_KEYS:
+		bed_cols.append(colours.get(k, Color.GRAY))
 	if at_cell.x >= 0:
 		window = at_cell
 	elif not keep_window:
-		window = _choose_window(n, heights, frame, trees, springs)
+		window = _choose_scarp_window(n, heights) if scarp else _choose_window(n, heights, frame, trees, springs)
 	print("corner: cells ", window, " to ", window + Vector2i(CELLS, CELLS), ", day ", day, " ", view.get_day(day).get("month_name"))
 
 	# Sample the sim fields over the window, one sim cell of margin for the fine grid's blending.
@@ -476,6 +534,12 @@ func _build_corner() -> void:
 			var salt := 1.0 if frame[si * 4 + 1] == 80 else 0.0
 			# B: fire, the frame's own code (255 burning, else days since it burned).
 			snow_img.set_pixel(x, z, Color(v, salt, frame[si * 4 + 2] / 255.0))
+	var ash_cells: PackedByteArray = view.get_ash(day)
+	ash_img = Image.create(m, m, false, Image.FORMAT_RGB8)
+	for z in m:
+		for x in m:
+			var ai := clampi(window.y - 1 + z, 0, n - 1) * n + clampi(window.x - 1 + x, 0, n - 1)
+			ash_img.set_pixel(x, z, Color(ash_cells[ai] / 255.0 if ai < ash_cells.size() else 0.0, 0, 0))
 	leaves = view.get_leaves(day)
 	var ice_cells: PackedByteArray = view.get_ice(day)
 	ice_img = Image.create(m, m, false, Image.FORMAT_RGB8)
@@ -581,6 +645,15 @@ func _build_corner() -> void:
 		return
 	# Look up the slope: the camera stands downhill, so ledge faces turn toward it.
 	var a := rad_to_deg(atan2(uphill.x, uphill.y))
+	if scarp:
+		# Square on to the wall: the camera stands on the low block and faces the high one.
+		yaw_deg = a + 180.0
+		# Aim at the upper part of the wall, where the bare rock stands, a little toward the high
+		# block: the talus at its foot is ground like any other.
+		var up2 := uphill * L * 0.12
+		focus = Vector3(up2.x, float(stats.get("corner_relief_m", 0.0)) * EXAG * 0.62, up2.y)
+		_place_camera()
+		return
 	yaw_deg = 45.0 + 90.0 * round((a + 180.0 - 45.0) / 90.0)
 	# Keep the first view inside the block, so its cut edges stay out of frame.
 	focus = _water_centre()
@@ -649,6 +722,61 @@ func _choose_window(n: int, h: PackedFloat32Array, f: PackedByteArray, trees: Pa
 				best_score = score
 				best = Vector2i(x0, z0)
 	return best if best_score > -1e9 else fallback
+
+
+## The window on the fault where its scarp stands tallest: fault cells through the middle, the
+## most fall across it.
+func _choose_scarp_window(n: int, h: PackedFloat32Array) -> Vector2i:
+	var faults: PackedByteArray = view.get_faults()
+	var best := Vector2i(n / 2 - CELLS / 2, n / 2 - CELLS / 2)
+	var best_score := -1e9
+	for z0 in range(1, n - CELLS - 1):
+		for x0 in range(1, n - CELLS - 1):
+			var mid := 0
+			for z in range(z0 + 3, z0 + CELLS - 3):
+				for x in range(x0 + 3, x0 + CELLS - 3):
+					if faults.size() > z * n + x and faults[z * n + x] == 1:
+						mid += 1
+			if mid < 3:
+				continue
+			var lo := 1e9
+			var hi := -1e9
+			for z in range(z0, z0 + CELLS):
+				for x in range(x0, x0 + CELLS):
+					lo = minf(lo, h[z * n + x])
+					hi = maxf(hi, h[z * n + x])
+			if hi - lo > best_score:
+				best_score = hi - lo
+				best = Vector2i(x0, z0)
+	return best
+
+
+## The rock beds a face from drawn height `top` down to `foot` crosses at `p`, as
+## [upper, lower, colour, rock index] bands, top down. Without the sim's beds (a specimen) the face
+## is one band of the rock image's colour.
+func _bands(p: Vector3, top: float, foot: float) -> Array:
+	var rc := _img_at(rock_img, p)
+	if beds.is_empty() or specimen != "":
+		return [[top, foot, rc, -1]]
+	var n: int = view.get_size()
+	var cx := clampi(window.x + int(floor((p.x + L * 0.5) / 4.0)), 0, n - 1)
+	var cz := clampi(window.y + int(floor((p.z + L * 0.5) / 4.0)), 0, n - 1)
+	var base := (cz * n + cx) * 16
+	var out := []
+	var upper := top
+	for k in 8:
+		var bed_foot := (beds[base + k * 2] - ground_lo) * EXAG
+		var rock := int(beds[base + k * 2 + 1])
+		if bed_foot >= upper:
+			continue
+		var lower := maxf(bed_foot, foot)
+		out.append([upper, lower, bed_cols[rock], rock])
+		upper = lower
+		if upper <= foot:
+			break
+	if out.is_empty():
+		out.append([top, foot, rc, -1])
+	return out
 
 
 ## A field over the window plus one cell of margin, (CELLS + 2)^2 values, clamped at the map edge.
@@ -747,6 +875,7 @@ func _make_fine_grid(hs: PackedFloat32Array, ws: PackedFloat32Array, cs: PackedF
 	# Gentle ground is drawn taller so its ledges read; steep ground is drawn true to height,
 	# with ledges as tall as it takes to keep their number small.
 	var relief := hi - lo
+	ground_lo = lo
 	EXAG = clampf(DRAWN_MAX / maxf(relief, 0.1), 1.0, EXAG_MAX)
 	LEDGE = maxf(LEDGE_MIN, relief * EXAG / LEDGES_MAX)
 	stats["corner_relief_m"] = snappedf(relief, 0.1)
@@ -1050,17 +1179,31 @@ func _build_ground(root: Node3D) -> void:
 				var side := Vector3(-d.y, 0, d.x) * hc
 				var a := Vector3(cx, h, cz) - side
 				var b := Vector3(cx, h, cz) + side
-				# The face shows the sim's rock for this spot.
+				# The face shows the sim's rock beds at their heights: lava flows as dark columns,
+				# ash beds as pale layers, the rest as stacked stone. The alpha tells the shader which.
 				var rc := _img_at(rock_img, p)
-				var k := Color(rc.r, rc.g, rc.b, 0.95 if edge and specimen == "" else 0.75)
 				# A low step in soft ground (where no stones stand out) is the grass's own turf
 				# edge, not a rock face: it takes the top's cover, greenness and damp.
 				if not edge and top_kind == 0.0 and h - hn <= 0.6:
-					k = Color(cover[i], green[i], damp, 0.15)
-				q.add(a, b, Vector3(b.x, hn, b.z), Vector3(a.x, hn, a.z), nrm, k, Vector2(h, hn))
+					q.add(a, b, Vector3(b.x, hn, b.z), Vector3(a.x, hn, a.z), nrm, Color(cover[i], green[i], damp, 0.15), Vector2(h, hn))
+				else:
+					for band in _bands(p, h, hn):
+						var bc: Color = band[2]
+						var style := 0.75
+						if edge and specimen == "":
+							style = 0.95
+						elif band[3] == 4:
+							style = 0.80
+						elif band[3] == 7:
+							style = 0.70
+						var ya: float = band[0]
+						var yb: float = band[1]
+						q.add(Vector3(a.x, ya, a.z), Vector3(b.x, ya, b.z), Vector3(b.x, yb, b.z), Vector3(a.x, yb, a.z), nrm, Color(bc.r, bc.g, bc.b, style), Vector2(h, hn))
 				# Stones standing proud of the face, so a ledge reads as stacked rock with a
 				# ragged outline rather than a flat built wall.
-				if not edge and h - hn > 0.6 and not (wet[i] == 1 and wet[nz * F + nx] == 1):
+				# Not on lava: its columns stand flush, they are not stacked stones.
+				var columns: bool = not beds.is_empty() and specimen == "" and _bands(p, h - 0.3, h - 0.31)[0][3] == 4
+				if not edge and h - hn > 0.6 and not columns and not (wet[i] == 1 and wet[nz * F + nx] == 1):
 					var count := int((h - hn) * 0.9 + srng.randf())
 					for _k in count:
 						var sw := srng.randf_range(0.3, 0.75)
@@ -1071,7 +1214,9 @@ func _build_ground(root: Node3D) -> void:
 						var along := Vector3(-d.y, 0, d.x) * srng.randf_range(-hc, hc)
 						var c := Vector3(cx, y, cz) + along + nrm * (sd * 0.5 - 0.06)
 						stone_xf.append(Transform3D(Basis(Vector3(-d.y, 0, d.x) * sw, Vector3(0, sh, 0), Vector3(d.x, 0, d.y) * sd), c))
-						var col: Color = rc * (0.85 + 0.3 * srng.randf())
+						var bands := _bands(p, y, y - 0.01)
+						var sc: Color = bands[0][2] if not bands.is_empty() else rc
+						var col: Color = sc * (0.85 + 0.3 * srng.randf())
 						if y > h - 0.35 and srng.randf() < 0.55 and (specimen == "" or moss):
 							col = MOSS * (0.85 + 0.3 * srng.randf())
 						if y > h - 0.3 and srng.randf() < clampf(_snow_at(p) / 20.0, 0.0, 0.9):
@@ -1098,6 +1243,8 @@ func _build_ground(root: Node3D) -> void:
 		gm.set_shader_parameter("moss_on", 0.0)
 	if soil_kind_img != null:
 		gm.set_shader_parameter("soil_kind_tex", ImageTexture.create_from_image(soil_kind_img))
+	if ash_img != null and specimen == "":
+		gm.set_shader_parameter("ash_tex", ImageTexture.create_from_image(ash_img))
 	var dry_now: bool = specimen == "weather:drought_began" or (specimen == "" and bool(view.get_day(day).get("drought", false)))
 	gm.set_shader_parameter("drought", 1.0 if dry_now else 0.0)
 	if specimen != "" and not moss:
@@ -1830,6 +1977,9 @@ func _build_scatter(root: Node3D, grass: PackedFloat32Array, rock := PackedFloat
 				blade = blade.lerp(gold, (1.0 - patch) * (1.0 - growth) * 0.48)
 				blade = blade.lerp(deep, patch * growth * 0.68)
 				blade = blade.lerp(SNOW, 1.0 - exposed)
+				# Ash settles on the blades: a few mm greys them, a couple of cm buries their colour.
+				if ash_img != null and specimen == "":
+					blade = blade.lerp(TEPHRA, clampf(_cell_at(ash_img, p).r * 255.0 / 20.0, 0.0, 0.85))
 				# Burnt: black stubble, browning back toward the grass as the scar ages.
 				var bc := _burn_at(p)
 				if bc > 0:
@@ -1881,6 +2031,8 @@ func _capture() -> void:
 		shots.append(["ruler-" + kind, 4, 0.0, Vector2.ZERO])
 	if specimen != "":
 		shots = [["specimen", zoom_i, 0.0, Vector2.ZERO], ["turned", zoom_i, 90.0, Vector2.ZERO], ["close", 5, 0.0, Vector2.ZERO]]
+	elif scarp:
+		shots = [["scarp", 0, 0.0, Vector2.ZERO], ["scarp-wall", 2, 0.0, Vector2.ZERO], ["scarp-close", 4, 0.0, Vector2.ZERO], ["scarp-turned", 0, 45.0, Vector2.ZERO]]
 	# Close-up on a fall if there is one.
 	var fall_at := Vector3.ZERO
 	if not falls.is_empty():
@@ -2689,7 +2841,9 @@ func _update_hud() -> void:
 		lines.append("Water cells here: " + ", ".join(here))
 	var lv: Vector2 = leaves.get("oak", Vector2(1, 0))
 	lines.append("Oak leaves %d%%%s" % [int(lv.x * 100.0), ", turning" if lv.y > 0.5 else ""])
-	lines.append("[ ]  day    shift+[ ]  month    N  next weather event    H  settings and land")
+	if ash_sky > 0.02:
+		lines.append("Ash in the air: %d%% of the sunlight" % int(ash_sky * 100.0))
+	lines.append("[ ]  day    shift+[ ]  month    N  next weather event    V  scarp    H  settings and land")
 	hud.text = "\n".join(lines)
 
 
