@@ -72,6 +72,7 @@ var emerged := {}
 var soil_img: Image
 var soil_kind_img: Image  ## the sim's soil kind per cell, R = kind / 255
 var ice_img: Image  ## ice on water per sim cell, R = cm / 100
+var brine_img: Image  ## salt in the water per sim cell, R = sqrt(g/L / 300), G = 1 where it is soda
 var wind_tex: ImageTexture  ## the sim's wind near the ground per cell, R = m/s
 var wind_to := Vector2(1, 0)  ## the way today's wind blows, world xz
 var leaves := {}  ## per kind: Vector2(share of leaves on, 1 while turning), from the sim
@@ -297,6 +298,18 @@ func _build_render() -> void:
 	cam.far = 600.0
 	sub.add_child(cam)
 
+	# Outlines: a full-screen quad drawn last, from the render's depth (corner/outline.gdshader).
+	var quad := QuadMesh.new()
+	var outline := MeshInstance3D.new()
+	outline.mesh = quad
+	outline.extra_cull_margin = 16384.0
+	outline.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var om := _mat("res://corner/outline.gdshader")
+	om.render_priority = Material.RENDER_PRIORITY_MAX
+	outline.material_override = om
+	outline.position = Vector3(0, 0, -5)
+	cam.add_child(outline)
+
 	fps_label = Label.new()
 	fps_label.position = Vector2(16, 12)
 	fps_label.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.8))
@@ -363,6 +376,8 @@ func _place_camera() -> void:
 	var ty := focus.dot(basis.y)
 	var snapped := focus + basis.x * (snappedf(tx, 1.0 / ppu) - tx) + basis.y * (snappedf(ty, 1.0 / ppu) - ty)
 	cam.transform = Transform3D(basis, snapped + back * 70.0)
+	# Shaders keep their patterns at least a pixel wide (corner/pixel.gdshaderinc).
+	RenderingServer.global_shader_parameter_set("px_m", 1.0 / ppu)
 	if specimen != "":
 		# A specimen has no calendar. Keep its original display light.
 		sun.rotation_degrees = Vector3(-32.0, yaw_deg - 65.0, 0.0)
@@ -537,6 +552,13 @@ func _build_corner() -> void:
 		for x in m:
 			var ii := clampi(window.y - 1 + z, 0, n - 1) * n + clampi(window.x - 1 + x, 0, n - 1)
 			ice_img.set_pixel(x, z, Color(minf(ice_cells[ii] / 100.0, 1.0) if ii < ice_cells.size() else 0.0, 0, 0))
+	var salt_cells: PackedFloat32Array = view.get_salinity(day)
+	brine_img = Image.create(m, m, false, Image.FORMAT_RGB8)
+	for z in m:
+		for x in m:
+			var bi := clampi(window.y - 1 + z, 0, n - 1) * n + clampi(window.x - 1 + x, 0, n - 1)
+			var g: float = salt_cells[bi] if bi < salt_cells.size() else 0.0
+			brine_img.set_pixel(x, z, Color(sqrt(minf(absf(g) / 300.0, 1.0)), 1.0 if g < 0.0 else 0.0, 0))
 	var wind_cells: PackedFloat32Array = view.get_wind(day)
 	var wind_img := Image.create(m, m, false, Image.FORMAT_RF)
 	for z in m:
@@ -1103,6 +1125,10 @@ func _build_ground(root: Node3D) -> void:
 				# The face shows the sim's rock for this spot.
 				var rc := _img_at(rock_img, p)
 				var k := Color(rc.r, rc.g, rc.b, 0.95 if edge and specimen == "" else 0.75)
+				# A low step in soft ground (where no stones stand out) is the grass's own turf
+				# edge, not a rock face: it takes the top's cover, greenness and damp.
+				if not edge and top_kind == 0.0 and h - hn <= 0.6:
+					k = Color(cover[i], green[i], damp, 0.15)
 				q.add(a, b, Vector3(b.x, hn, b.z), Vector3(a.x, hn, a.z), nrm, k, Vector2(h, hn))
 				# Stones standing proud of the face, so a ledge reads as stacked rock with a
 				# ragged outline rather than a flat built wall.
@@ -1239,6 +1265,12 @@ func _build_water(root: Node3D, hs := PackedFloat32Array(), speeds := PackedFloa
 	var mi := MeshInstance3D.new()
 	mi.mesh = q.mesh()
 	mi.material_override = _mat("res://corner/water.gdshader")
+	if brine_img != null:
+		# The salt the sim worked out for this water, per cell: fresh, jade soda water, red brine.
+		var wm: ShaderMaterial = mi.material_override
+		wm.set_shader_parameter("brine_tex", ImageTexture.create_from_image(brine_img))
+		wm.set_shader_parameter("origin", Vector2(-L * 0.5 - 4.0, -L * 0.5 - 4.0))
+		wm.set_shader_parameter("span", 4.0 * (CELLS + 2))
 	if specimen == "" and int(view.get_day(day).get("flood_cm", 0)) > 0:
 		# In flood the brook carries the soil it tore up.
 		_muddy(mi.material_override)
@@ -1370,7 +1402,11 @@ func _clump(vox: Dictionary, c: Vector3, r: float, palette: Array) -> void:
 				if d > 0.7 and jag < 0.18:
 					continue
 				var yn := clampf(dy / (r * sq), -1.0, 1.0)
-				var tone := yn + (rng.randf() - 0.5) * 0.3
+				# Leaves bunch in sprays of about three voxels: each spray shares one lift, so the
+				# crown breaks into lit and shaded clusters rather than single speckled voxels.
+				var k := Vector3i(roundi(c.x) + dx, roundi(c.y) + dy, roundi(c.z) + dz)
+				var spray := _spray_lift(Vector3i(floori(k.x / 3.0), floori(k.y / 3.0), floori(k.z / 3.0)))
+				var tone := yn + spray * 0.45 + (rng.randf() - 0.5) * 0.08
 				var col: Color
 				if tone > 0.62:
 					col = palette[0]
@@ -1380,9 +1416,15 @@ func _clump(vox: Dictionary, c: Vector3, r: float, palette: Array) -> void:
 					col = palette[2]
 				else:
 					col = palette[3]
-				col = col * (0.94 + 0.12 * rng.randf())
+				col = col * (0.97 + 0.06 * rng.randf())
 				col.a = 1.0
-				vox[Vector3i(roundi(c.x) + dx, roundi(c.y) + dy, roundi(c.z) + dz)] = col
+				vox[k] = col
+
+
+## A fixed lift in -0.5..0.5 for a spray of leaves, the same wherever crowns overlap.
+func _spray_lift(k: Vector3i) -> float:
+	var h := (k.x * 73856093) ^ (k.y * 19349663) ^ (k.z * 83492791)
+	return float(posmod(h, 1000)) / 1000.0 - 0.5
 
 
 const LEAVES := [Color(0.92, 0.84, 0.32), Color(0.58, 0.70, 0.20), Color(0.32, 0.48, 0.14), Color(0.15, 0.27, 0.10)]
@@ -1904,7 +1946,8 @@ func _capture() -> void:
 		["corner", _zi(3), 0.0, Vector2.ZERO],
 		["corner-turned", _zi(3), 90.0, Vector2.ZERO],
 		["close", _zi(5), 0.0, Vector2.ZERO],
-		["whole", 0, 0.0, Vector2.ZERO],
+		["whole", _zi(1), 0.0, Vector2.ZERO],
+		["far", 0, 0.0, Vector2.ZERO],
 	]
 	for kind in ruler_at:
 		shots.append(["ruler-" + kind, _zi(4), 0.0, Vector2.ZERO])

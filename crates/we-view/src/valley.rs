@@ -181,6 +181,13 @@ fn event_text(e: &WeatherEvent, size: u32) -> String {
         }
         WeatherEvent::DroughtBegan => "A drought began".into(),
         WeatherEvent::DroughtEnded => "The drought broke".into(),
+        WeatherEvent::AshFall { tenths_mm } => {
+            format!("Ash fell, {:.1} mm deep", tenths_mm as f64 / 10.0)
+        }
+        WeatherEvent::FaultSlip {
+            offset_cm,
+            new_springs,
+        } => format!("The fault slipped {offset_cm} cm; {new_springs} new springs"),
         WeatherEvent::DustStorm { cells } => format!("The wind raised dust off {cells} cells"),
     }
 }
@@ -566,6 +573,23 @@ impl ValleyView {
             s.level
                 .iter()
                 .map(|l| l[d.month as usize] as f32 / 100.0)
+                .collect()
+        })
+        .unwrap_or_default()
+    }
+
+    /// Salt in the water over each cell on a recorded day, g/L (the land's salinity for that
+    /// month), negative where the salt is soda.
+    #[func]
+    fn get_salinity(&self, day: i64) -> PackedFloat32Array {
+        self.with_day(day, |s, d| {
+            s.salinity
+                .iter()
+                .zip(s.soda.iter())
+                .map(|(l, &soda)| {
+                    let g = l[d.month as usize] as f32 / 10.0;
+                    if soda { -g } else { g }
+                })
                 .collect()
         })
         .unwrap_or_default()
