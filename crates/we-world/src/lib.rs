@@ -2,6 +2,7 @@
 //! here one plugin at a time. For now there is one placeholder, [`drift::Drift`], that exists to
 //! exercise the tick loop, the random streams and the state hash.
 
+pub mod cell;
 pub mod drift;
 pub mod land;
 pub mod life;
