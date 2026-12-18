@@ -33,6 +33,18 @@ pub fn stays_green(land: &Land, i: usize) -> bool {
     land.water.table[i] < 120 || land.water.is(i, kind::MARSH | kind::SPRING)
 }
 
+/// Bedrock shows at the surface: no soil to speak of (under 5 cm), or a thin skin of it (under
+/// 25 cm) on ground steeper than one in two, where it lies only in pockets between the rock.
+/// River sediment and ground under water never count.
+pub fn bare_rock(land: &Land, i: usize) -> bool {
+    let depth = land.soil.depth[i];
+    let thin = depth < 5 || (depth < 25 && land.slope(i) > 0.5);
+    thin && land.rock[i] != Rock::Alluvium
+        && !land
+            .water
+            .is(i, kind::STREAM | kind::POND | kind::MARSH | kind::SALT)
+}
+
 /// How deep running water is for a flow, cm. Depth grows as about flow^0.4, as rivers do
 /// (Leopold and Maddock's hydraulic geometry): about 10 cm at 50 l/s. Under 2 l/s it is a
 /// trickle that does not cover the bed.

@@ -30,6 +30,11 @@ uniform float moss_on = 1.0;
 uniform sampler2D snow_tex : filter_linear, repeat_disable;
 uniform vec3 snow_lit : source_color = vec3(0.95, 0.96, 1.0);
 uniform vec3 snow_shade : source_color = vec3(0.70, 0.76, 0.92);
+// Volcanic ash lying per sim cell (R, mm / 255), over the same window.
+uniform sampler2D ash_tex : filter_linear, repeat_disable;
+uniform vec3 tephra : source_color = vec3(0.66, 0.64, 0.60);
+uniform vec3 tephra_dark : source_color = vec3(0.42, 0.41, 0.40);
+uniform vec3 rust : source_color = vec3(0.55, 0.34, 0.20);
 
 varying vec3 wp;
 varying vec3 wn;
@@ -98,6 +103,44 @@ vec3 stone_face(vec3 rockc, out float gap) {
 	col *= hash(floor(q / 0.1)) > 0.9 ? 0.85 : 1.0;
 	col = mix(col, col * 0.5, gap);
 	return col;
+}
+
+// A lava flow's face: the cooled flow split into upright columns about half a metre across,
+// each its own tone, lit on one side and shaded on the other, with dark joints between and a
+// few cross-cracks; iron weathers out of it in rusty streaks. Snapped to 5 cm.
+vec3 basalt_face(vec3 rockc, out float gap) {
+	float along = abs(wn.x) > 0.5 ? wp.z : wp.x;
+	vec2 q = floor(vec2(along, wp.y) / 0.05) * 0.05 + 0.025;
+	float w = 0.45 + 0.2 * hash(vec2(floor(q.x / 0.55), 3.0));
+	float col_id = floor(q.x / w);
+	float u = fract(q.x / w);
+	float h = hash(vec2(col_id, 7.0));
+	// Cross-cracks every metre or so, staggered between columns.
+	float rows = fract((q.y + h * 0.9) / (0.8 + 0.5 * h));
+	gap = max(1.0 - smoothstep(0.05, 0.12, u), 1.0 - smoothstep(0.0, 0.05, rows));
+	vec3 c = mix(rockc * 1.18, rockc * 0.82, h);
+	// Rounded edges: lit on one side, shaded on the other.
+	c *= 0.86 + 0.3 * smoothstep(0.0, 1.0, u) * (1.0 - smoothstep(0.75, 1.0, u));
+	// Rust streaks run down from some joints.
+	float streak = step(0.75, hash(vec2(col_id, floor(q.y / 1.2)))) * (1.0 - smoothstep(0.1, 0.4, u));
+	c = mix(c, rust * 0.9, streak * 0.45);
+	c = mix(c, c * 0.45, gap);
+	return c;
+}
+
+// An ash bed's face: soft, pale and finely layered, each fall its own band, worn back a little
+// between harder bands. Snapped to 5 cm.
+vec3 tuff_face(vec3 rockc) {
+	float along = abs(wn.x) > 0.5 ? wp.z : wp.x;
+	vec2 q = floor(vec2(along, wp.y) / 0.05) * 0.05 + 0.025;
+	float layer = floor(q.y / 0.15);
+	float t = hash(vec2(layer, 11.0));
+	vec3 c = rockc * (0.9 + 0.2 * t);
+	c = mix(c, c * vec3(1.04, 0.98, 0.9), step(0.7, t) * 0.5);
+	// The thin partings between falls.
+	c *= fract(q.y / 0.15) < 0.2 ? 0.84 : 1.0;
+	c *= 0.95 + 0.1 * hash(floor(q / 0.1));
+	return c;
 }
 
 // A salt flat: a white crust cracked into polygons whose rims push up as ridges, the plates
@@ -254,8 +297,16 @@ void fragment() {
 		}
 	} else if (kind < 0.9) {
 		// Stone ledge face. UV.x is the height of the top it hangs from, UV.y its foot.
+		// The vertex alpha says which bed it cuts: 0.7 ash, 0.8 lava, else stacked stone.
 		float gap;
-		col = stone_face(c, gap);
+		if (kind > 0.77 && kind < 0.85) {
+			col = basalt_face(c, gap);
+		} else if (kind < 0.72) {
+			col = tuff_face(c);
+			gap = 0.0;
+		} else {
+			col = stone_face(c, gap);
+		}
 		float run = abs(wn.x) > 0.5 ? wp.z : wp.x;
 		float below_top = UV.x - wp.y;
 		float lip = 0.08 + 0.25 * vnoise(vec2(run * 3.0, 1.0));
@@ -294,6 +345,21 @@ void fragment() {
 			float below = UV.x - wp.y;
 			float cap = 0.04 + snow_mm / 400.0 + 0.1 * vnoise(vec2((abs(wn.x) > 0.5 ? wp.z : wp.x) * 4.0, 3.0));
 			if (below < cap) col = white;
+		}
+	}
+	// Volcanic ash: a grey layer over the ground that hides it once a couple of centimetres lie,
+	// speckled with darker grains; on a ledge face only its lip, and none under the brook.
+	float ash_mm = texture(ash_tex, (wp.xz - origin) / span).r * 255.0;
+	if (ash_mm > 0.3 && kind < 0.9 && !(kind >= 0.25 && kind < 0.45)) {
+		vec2 at = floor(wp.xz / 0.05);
+		float an = hash(at + 31.0);
+		vec3 grey = mix(tephra, tephra_dark, step(0.85, an) * 0.7) * (0.92 + 0.12 * an);
+		if (wn.y > 0.5) {
+			float cover_a = smoothstep(0.3, 20.0, ash_mm + (an - 0.5) * 3.0 + (vnoise(wp.xz * 0.6) - 0.5) * 6.0);
+			col = mix(col, grey, cover_a);
+		} else {
+			float below = UV.x - wp.y;
+			if (below < 0.03 + ash_mm / 300.0) col = grey;
 		}
 	}
 	// Fire: a burning cell is black stubble with embers; a burnt one goes from char to grey ash,
