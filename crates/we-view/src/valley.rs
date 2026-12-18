@@ -326,6 +326,18 @@ impl ValleyView {
         d
     }
 
+    /// Each plant kind and fire, by name: x = share of its cover that lives through a fire,
+    /// y = how well it burns when dry (0..1).
+    #[func]
+    fn get_plant_fire(&self) -> VarDictionary {
+        let mut d = VarDictionary::new();
+        for k in we_world::life::plants::ALL {
+            let t = k.traits();
+            d.set(t.name, Vector2::new(t.survives_fire as f32, t.burns as f32));
+        }
+        d
+    }
+
     /// Snow lying on each cell on a recorded day, mm of water (capped at 255).
     #[func]
     fn get_snow(&self, day: i64) -> PackedByteArray {

@@ -54,6 +54,7 @@ var emerged := {}
 var soil_img: Image
 var snow_img: Image  ## snow lying per sim cell, R = mm of water / 255
 var snow_mm := 40.0  ## a snow specimen's depth, mm of water
+var burn_code := 255  ## a fire specimen's cell, in the sim's code: 255 burning, else days since it burned
 
 var F := CELLS * SUB
 var C := 4.0 / SUB
@@ -104,6 +105,7 @@ func _ready() -> void:
 			"--mound": mound_m = float(args[i + 1])
 			"--moss": moss = true
 			"--snow": snow_mm = float(args[i + 1])
+			"--burn": burn_code = int(args[i + 1])
 	if not ClassDB.class_exists("ValleyView"):
 		var l := Label.new()
 		l.text = "The world-engine library is not built yet.\n\nFrom the repo root run:\n  ./scripts/valley.sh\n\nthen open this project again."
@@ -341,7 +343,8 @@ func _build_corner() -> void:
 			var v := snow_cells[si] / 255.0 if si < snow_cells.size() else 0.0
 			# G: a salt flat (the sim's salt water class).
 			var salt := 1.0 if frame[si * 4 + 1] == 80 else 0.0
-			snow_img.set_pixel(x, z, Color(v, salt, 0.0))
+			# B: fire, the frame's own code (255 burning, else days since it burned).
+			snow_img.set_pixel(x, z, Color(v, salt, frame[si * 4 + 2] / 255.0))
 	var cs := _sample(n, func(i): return frame[i * 4] / 255.0)
 	var gs := _sample(n, func(i): return frame[i * 4 + 3] / 255.0)
 	var t1 := Time.get_ticks_msec()
@@ -498,6 +501,10 @@ func _colour_image(n: int, rgb: PackedByteArray) -> Image:
 
 
 ## Snow lying at a world position, mm of water.
+func _burn_at(p: Vector3) -> int:
+	return roundi(_img_at(snow_img, p).b * 255.0) if snow_img != null else 0
+
+
 func _snow_at(p: Vector3) -> float:
 	return _img_at(snow_img, p).r * 255.0 if snow_img != null else 0.0
 
@@ -1052,6 +1059,10 @@ func _bush(scale: float) -> Dictionary:
 const STONES := [Color(0.96, 0.86, 0.74), Color(0.86, 0.76, 0.66), Color(0.74, 0.67, 0.61)]
 const MOSS := Color(0.58, 0.64, 0.18)
 const SNOW := Color(0.93, 0.95, 1.0)
+const CHAR := Color(0.09, 0.085, 0.085)
+const SCORCH := [Color(0.52, 0.32, 0.14), Color(0.40, 0.24, 0.11), Color(0.28, 0.18, 0.10), Color(0.18, 0.12, 0.08)]
+const FLAME := [Color(1.0, 0.95, 0.55), Color(1.0, 0.74, 0.22), Color(0.98, 0.45, 0.10), Color(0.78, 0.20, 0.06)]
+const SMOKE := Color(0.52, 0.50, 0.50)
 
 
 func _boulder(r: float, tint := Color(-1, 0, 0), snow := 0.0) -> Dictionary:
@@ -1257,6 +1268,10 @@ func _build_scatter(root: Node3D) -> void:
 					c = c.lerp(deep, 0.5)
 				var r := rng.randf()
 				c = c * (0.82 + 0.3 * r)
+				# Burnt: black stubble, browning back toward the grass as the scar ages.
+				var bc := _burn_at(p)
+				if bc > 0:
+					c = c.lerp(CHAR * (0.8 + 0.5 * r), 0.92 if bc == 255 else 0.92 * (1.0 - bc / 240.0))
 				c.a = 1.0
 				tuft_c.append(c)
 			# Flowers in drifts.
@@ -1365,6 +1380,100 @@ func _bench() -> void:
 
 ## One rock or plant on a small plinth, nothing else from the world. Drawn by the same code
 ## the corner uses, so what shows here is all the art the code has for it.
+## A tree or bush after (or in) a fire: each leaf block lives with the kind's survive share and
+## is scorched brown; bark goes black up the trunk. While burning, some leaf blocks are flame,
+## more the better the kind burns. Returns [kept voxels, flame voxels].
+func _scorch(vox: Dictionary, survive: float, burns: float, burning: bool) -> Array:
+	var kept := {}
+	var flames := {}
+	for k in vox:
+		var c: Color = vox[k]
+		var leaf := c.g >= c.r * 0.85 or c.r > 0.85
+		if leaf:
+			if burning and rng.randf() < burns * 0.35:
+				flames[k] = FLAME[rng.randi() % 4]
+			if rng.randf() < survive:
+				var sc: Color = SCORCH[clampi(int((1.0 - c.v) * 4.0), 0, 3)] * (0.9 + 0.2 * rng.randf())
+				sc.a = 1.0
+				kept[k] = sc
+		else:
+			var up := clampf(float(k.y) / 40.0, 0.0, 1.0)
+			var b: Color = c.lerp(CHAR, 0.85 - 0.6 * up)
+			b.a = 1.0
+			kept[k] = b
+	return [kept, flames]
+
+
+## Fire on a burning or burnt specimen cell: the cell's oak and shrub scorched by the sim's own
+## survive shares; while it burns, tongues of flame in the grass, in the crowns, smoke and glow.
+func _build_fire(root: Node3D) -> void:
+	var fire: Dictionary = view.get_plant_fire()
+	var burning := burn_code == 255
+	var flames := {}
+	var plants := [["oak", _tree(1.0, LEAVES), Vector3(-2.5, 0, 1.0)], ["shrub", _bush(1.1), Vector3(3.0, 0, -1.5)], ["shrub", _bush(0.9), Vector3(0.5, 0, -4.0)]]
+	for pl in plants:
+		var v: Dictionary = pl[1]
+		var at: Vector3 = pl[2]
+		if burn_code > 0:
+			var f: Vector2 = fire[pl[0]]
+			var r := _scorch(v, f.x, f.y, burning)
+			v = r[0]
+			for k in r[1]:
+				flames[k + Vector3i(roundi(at.x / VOX), 0, roundi(at.z / VOX))] = r[1][k]
+		_place_voxels(root, v, at, 0.0)
+	if not burning:
+		return
+	# Tongues in the grass: where the cover is, more where it is thicker.
+	var grass: float = fire["grass"].y
+	var fn := FastNoiseLite.new()
+	fn.seed = seed + 11
+	fn.frequency = 0.22
+	var g := -L * 0.5 + 0.3
+	while g < L * 0.5:
+		var h := -L * 0.5 + 0.3
+		while h < L * 0.5:
+			var front := fn.get_noise_2d(g, h)
+			if front > -0.15 and rng.randf() < (front + 0.15) * 1.6 * grass:
+				var p := Vector3(g + rng.randf_range(-0.2, 0.2), 0, h + rng.randf_range(-0.2, 0.2))
+				var base := Vector3i(roundi(p.x / VOX), roundi(_height_at(p) / VOX), roundi(p.z / VOX))
+				var tall := rng.randi_range(3, 4 + int(front * 10.0))
+				var lean := Vector2(rng.randf_range(0.0, 0.4), rng.randf_range(-0.2, 0.1))
+				for y in tall:
+					var t := float(y) / tall
+					var c: Color = FLAME[clampi(int(t * 3.4 + rng.randf() * 0.9), 0, 3)]
+					var off := Vector3i(roundi(lean.x * y), y, roundi(lean.y * y))
+					var wd := 1 if t < 0.45 else 0
+					for dx in range(-wd, wd + 1):
+						for dz in range(-wd, wd + 1):
+							if wd == 0 or rng.randf() < 0.7:
+								flames[base + off + Vector3i(dx, 0, dz)] = c
+			h += 0.45
+		g += 0.45
+	var mi := MeshInstance3D.new()
+	mi.mesh = _voxel_mesh(flames, VOX)
+	mi.material_override = _mat("res://corner/flame.gdshader")
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	root.add_child(mi)
+	# Smoke: puffs rising and drifting downwind, thinning as they go.
+	var smoke := {}
+	for _k in 60:
+		var t := pow(rng.randf(), 0.8)
+		var c := Vector3(rng.randf_range(-1.5, 1.5) + t * 9.0, 2.5 + t * 10.0, rng.randf_range(-1.5, 1.5) - t * 3.0) / VOX
+		if rng.randf() < t * 0.5:
+			continue
+		var col := Color(0.20, 0.20, 0.21).lerp(Color(0.52, 0.53, 0.56), t) * (0.92 + 0.1 * rng.randf())
+		col.a = 1.0
+		_sphere(smoke, c, lerpf(2.0, 5.0, t) * (0.6 + 0.5 * rng.randf()), col)
+	_place_voxels(root, smoke, Vector3.ZERO, 0.0)
+	var glow := OmniLight3D.new()
+	glow.light_color = Color(1.0, 0.55, 0.2)
+	glow.light_energy = 2.5
+	glow.omni_range = 14.0
+	glow.position = Vector3(0, 1.2, 0)
+	root.add_child(glow)
+	stats["flame_voxels"] = flames.size()
+
+
 func _build_specimen() -> void:
 	var parts := specimen.split(":")
 	var kind := parts[0]
@@ -1385,7 +1494,7 @@ func _build_specimen() -> void:
 	var bs := zero.duplicate()
 	var ms := zero.duplicate()
 	var c := (m - 1) * 0.5
-	flat_plinth = kind == "plant" or (kind == "water" and (key == "pond" or key == "marsh"))
+	flat_plinth = kind == "plant" or kind == "weather" or (kind == "water" and (key == "pond" or key == "marsh"))
 	if kind == "rock":
 		var cols: Dictionary = view.get_rock_colours()
 		if not cols.has(key):
@@ -1431,6 +1540,15 @@ func _build_specimen() -> void:
 		for z in m:
 			for x in m:
 				hs[z * m + x] = clampf(1.0 - Vector2(x - c, z - c).length() / (m * 0.5), 0.0, 1.0) * mound_m
+	elif kind == "weather" and key == "fire_started":
+		# Dry grass over the whole cell, burning (--burn 255) or burnt that many days ago. What is
+		# left of each plant is the sim's own share that survives a fire.
+		var fire: Dictionary = view.get_plant_fire()
+		var left: float = fire["grass"].x if burn_code > 0 else 1.0
+		for z in m:
+			for x in m:
+				cs[z * m + x] = left
+				gs[z * m + x] = 0.15
 	elif kind == "water" and key == "marsh":
 		# Waterlogged ground at the sim's marsh: half cover, green.
 		for z in m:
@@ -1448,7 +1566,7 @@ func _build_specimen() -> void:
 	soil_img = rock_img
 	snow_img = Image.create(m, m, false, Image.FORMAT_RGB8)
 	var sv := snow_mm / 255.0 if key == "snow" else 0.0
-	snow_img.fill(Color(sv, 1.0 if key == "evaporite" else 0.0, 0.0))
+	snow_img.fill(Color(sv, 1.0 if key == "evaporite" else 0.0, burn_code / 255.0 if key == "fire_started" else 0.0))
 	window = Vector2i.ZERO
 	_make_fine_grid(hs, ws, cs, gs, bs, ms)
 	var root := Node3D.new()
@@ -1458,8 +1576,10 @@ func _build_specimen() -> void:
 		var none := PackedByteArray()
 		none.resize(CELLS * CELLS)
 		_build_boulders(root, CELLS, none)
-	elif key == "grass" or key == "marsh":
+	elif key == "grass" or key == "marsh" or key == "fire_started":
 		_build_scatter(root)
+	if key == "fire_started":
+		_build_fire(root)
 	if kind == "water":
 		_build_water(root)
 	elif kind == "plant":
@@ -1471,7 +1591,7 @@ func _build_specimen() -> void:
 				"willow": vox = _tree(scales[k], WILLOW_LEAVES)
 				_: vox = _bush(scales[k])
 			_place_voxels(root, vox, Vector3((k - 1) * 5.0, 0.0, (k - 1) * -1.0), rng.randf() * TAU)
-	emerged = {"specimen": specimen, "seed": seed, "mound_m": mound_m, "moss": moss, "snow_mm": snow_mm if key == "snow" else 0.0, "drawn": stats.duplicate()}
+	emerged = {"specimen": specimen, "burn": burn_code if key == "fire_started" else 0, "seed": seed, "mound_m": mound_m, "moss": moss, "snow_mm": snow_mm if key == "snow" else 0.0, "drawn": stats.duplicate()}
 	print("specimen: ", JSON.stringify(emerged))
 	yaw_deg = 45.0
 	zoom_i = 2 if mound_m > 5.0 else 3
