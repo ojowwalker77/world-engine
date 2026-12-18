@@ -70,7 +70,11 @@ const FAR_PLANT_CHUNK := 64  ## trees away from the corner are instanced in squa
 const RECENTRE_S := 0.35   ## after panning off the corner stops for this long, the corner is built again where the view is
 const EDGE_BLUR := 2.5
 
+const Painted := preload("res://corner/painted.gd")
+const PAINT_MAT := "res://corner/painted.gdshader"
+
 var view: Node
+var painted := false  ## --painted: experimental pond, bank and canopy rendering
 var seed := 3
 var day := 540
 var capture_dir := ""
@@ -254,6 +258,7 @@ func _ready() -> void:
 			"--clip": clip_frames = int(args[i + 1])
 			"--bench": bench_s = float(args[i + 1])
 			"--zoom": zoom_arg = int(args[i + 1])
+			"--painted": painted = true
 			"--bare": bare = true
 			"--soil":
 				bare = true
@@ -364,8 +369,8 @@ func _process(delta: float) -> void:
 
 func _build_render() -> void:
 	sub = SubViewport.new()
-	sub.size = LOW_RES
-	sub.msaa_3d = Viewport.MSAA_DISABLED
+	sub.size = LOW_RES * 2 if painted else LOW_RES
+	sub.msaa_3d = Viewport.MSAA_2X if painted else Viewport.MSAA_DISABLED
 	sub.render_target_update_mode = SubViewport.UPDATE_ALWAYS
 	add_child(sub)
 
@@ -377,7 +382,7 @@ func _build_render() -> void:
 	screen.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	post = ShaderMaterial.new()
 	post.shader = load("res://corner/post.gdshader")
-	post.set_shader_parameter("low_res", Vector2(LOW_RES))
+	post.set_shader_parameter("low_res", Vector2(sub.size))
 	post.set_shader_parameter("blur_px", EDGE_BLUR)
 	screen.material = post
 	add_child(screen)
@@ -437,6 +442,7 @@ func _build_render() -> void:
 	outline.material_override = om
 	outline.position = Vector3(0, 0, -5)
 	cam.add_child(outline)
+	outline.visible = not painted
 
 	fps_label = Label.new()
 	fps_label.position = Vector2(16, 12)
@@ -584,10 +590,10 @@ func _relight() -> void:
 	var dir: Vector3 = light.key_dir
 	sun.basis = Basis.looking_at(-dir, Vector3.UP if absf(dir.y) < 0.999 else Vector3.FORWARD)
 	sun.light_color = light.key_colour
-	sun.light_energy = light.key_energy
+	sun.light_energy = light.key_energy * (1.16 if painted else 1.0)
 	sun.visible = light.key_energy > 0.005
 	sun.shadow_blur = light.shadow_blur
-	sun.shadow_opacity = light.shadow_opacity
+	sun.shadow_opacity = light.shadow_opacity * (0.90 if painted else 1.0)
 	env.ambient_light_color = light.sky_colour
 	env.ambient_light_energy = light.sky_energy
 	env.background_color = light.horizon
@@ -942,7 +948,7 @@ func _build_corner() -> void:
 	_frame_block()
 	# Open on the corner whole, over the water if there is some (on a lone block, its widest
 	# view); zoom out from there over the land.
-	zoom_i = _zi(0)
+	zoom_i = _zi(3 if painted else 0)
 	if zoom_arg >= 0:
 		zoom_i = clampi(zoom_arg, 0, stops.size() - 1)
 	_place_camera()
@@ -1548,11 +1554,17 @@ func _build_far_plants(far: Node3D, n: int, corner_h: PackedFloat32Array, frame:
 		# A few shapes per kind, made at scale 1 with the corner's own builders, each at two
 		# grains: coarse voxels, and coarser still for the widest views.
 		var shapes: Array = []
+		var painted_stand: bool = painted and kind in ["oak", "willow", "shrub"]
 		for _k in FAR_SHAPES:
 			var vox := _plant_vox(kind, 1.0)
 			var grains: Array[Mesh] = []
-			for k in FAR_VOX:
-				grains.append(_voxel_mesh(_coarse(vox, k), VOX * k))
+			if painted_stand:
+				var mesh := Painted.new().distant(kind, vox, VOX, leaves.get(kind, Vector2(1, 0)), hash([seed, kind, _k]))
+				for k in FAR_VOX:
+					grains.append(mesh)
+			else:
+				for k in FAR_VOX:
+					grains.append(_voxel_mesh(_coarse(vox, k), VOX * k))
 			shapes.append(grains)
 		# Instances by piece of land and shape: a multimesh is skipped only when all of it is
 		# off screen, so each covers one piece.
@@ -1592,7 +1604,7 @@ func _build_far_plants(far: Node3D, n: int, corner_h: PackedFloat32Array, frame:
 			if xfs[k].is_empty():
 				continue
 			var sh: Array = shapes[k % FAR_SHAPES]
-			var mmi := _multimesh(far, sh[0], xfs[k], cols[k], true, "res://corner/voxel.gdshader")
+			var mmi := _multimesh(far, sh[0], xfs[k], cols[k], true, PAINT_MAT if painted_stand else "res://corner/voxel.gdshader")
 			far_lods.append([mmi, sh])
 			far_tris += (sh[0] as ArrayMesh).surface_get_array_index_len(0) / 3 * xfs[k].size()
 	stats["far_plants"] = count
@@ -1698,6 +1710,8 @@ class Quads:
 func _mat(path: String) -> ShaderMaterial:
 	var m := ShaderMaterial.new()
 	m.shader = load(path)
+	if painted and path.get_file() in ["water.gdshader", "ground.gdshader", "tuft.gdshader"]:
+		m.set_shader_parameter("painted", true)
 	return m
 
 
@@ -1855,6 +1869,12 @@ func _current_field(hs: PackedFloat32Array, speeds: PackedFloat32Array) -> Array
 	return [vx, vz]
 
 
+# Average the four neighbouring bed samples at a shared water vertex.
+func _shore_distance(x: int, z: int) -> float:
+	var i := clampi(z, 1, F - 1) * F + clampi(x, 1, F - 1)
+	return (bank_d[i] + bank_d[i - 1] + bank_d[i - F] + bank_d[i - F - 1]) * 0.25
+
+
 func _build_water(root: Node3D, hs := PackedFloat32Array(), speeds := PackedFloat32Array(),
 		depths := PackedFloat32Array()) -> void:
 	var field := _current_field(hs, speeds)
@@ -1904,6 +1924,11 @@ func _build_water(root: Node3D, hs := PackedFloat32Array(), speeds := PackedFloa
 			var depth := 0.0 if depths.is_empty() else minf(1.0, _bilerp(depths, x, z))
 			q.add(Vector3(p.x - hc, y, p.z - hc), Vector3(p.x + hc, y, p.z - hc), Vector3(p.x + hc, y, p.z + hc), Vector3(p.x - hc, y, p.z + hc),
 				Vector3.UP, Color(bank_d[i], churn[i], depth, 1.0 - (_img_at(ice_img, p).r if ice_img != null else 0.0)), velocity)
+			if painted:
+				q.col[-4].r = _shore_distance(x, z)
+				q.col[-3].r = _shore_distance(x + 1, z)
+				q.col[-2].r = _shore_distance(x + 1, z + 1)
+				q.col[-1].r = _shore_distance(x, z + 1)
 	var mi := MeshInstance3D.new()
 	mi.mesh = q.mesh()
 	mi.material_override = _mat("res://corner/water.gdshader")
@@ -2336,14 +2361,37 @@ func _build_trees(root: Node3D, n: int, stands: Dictionary) -> void:
 			total -= PI * r * r
 			var scale := size.x / unit
 			var vox := _plant_vox(kind, scale)
+			# Keep the original random sequence for placement and ground cover.
 			# Trees sway slower on their springs than bushes when the ground shakes.
-			live_plants.append([_place_voxels(root, vox, p, rng.randf() * TAU), 14.0 if kind == "shrub" else 6.0])
+			var yaw := rng.randf() * TAU
+			var plant: MeshInstance3D
+			if painted and kind in ["oak", "willow", "shrub"] and _burn_at(p) == 0:
+				plant = MeshInstance3D.new()
+				plant.mesh = Painted.new().plant(kind, size, leaves.get(kind, Vector2(1, 0)), hash([seed, kind, p]))
+				plant.material_override = _mat(PAINT_MAT)
+				plant.transform = Transform3D(Basis(Vector3.UP, yaw), p)
+				root.add_child(plant)
+			else:
+				plant = _place_voxels(root, vox, p, yaw)
+			live_plants.append([plant, 14.0 if kind == "shrub" else 6.0])
 			_measure_voxels(kind, vox, p)
 			count += 1
 		stats[kind] = "%d, %.0f m2 of cover left unplaced" % [count, maxf(total, 0.0)]
 
 
-## Boulders: on the sim's bare-rock cells, at the feet of ledges, and a few stepping stones.
+func _place_stone(root: Node3D, vox: Dictionary, p: Vector3) -> void:
+	if not painted:
+		_place_voxels(root, vox, p, 0.0)
+		return
+	var bounds := AABB()
+	for k in vox:
+		bounds = bounds.expand(Vector3(k) * VOX)
+	var scale := bounds.size * 0.5 + Vector3.ONE * VOX * 0.5
+	var xf := Transform3D(Basis(Vector3.UP, p.x + p.z) * Basis.from_scale(scale), p + bounds.get_center())
+	_multimesh(root, Painted.new().stone(), [xf], [_img_at(rock_img, p).lerp(Color("93887a"), 0.54)], true, PAINT_MAT)
+
+
+## Boulders on bare rock, below ledges and in the water.
 func _build_boulders(root: Node3D, n: int, outcrop: PackedByteArray) -> void:
 	var spots: Array[Vector3] = []
 	for z in CELLS:
@@ -2375,12 +2423,12 @@ func _build_boulders(root: Node3D, n: int, outcrop: PackedByteArray) -> void:
 			var p := _pos(x, z)
 			p.y = H[z * F + x] - 0.05
 			var mi := _boulder(rng.randf_range(2.0, 3.0), _img_at(rock_img, p), _snow_at(p))
-			_place_voxels(root, mi, p, 0.0)
+			_place_stone(root, mi, p)
 			stones += 1
 	for s in spots:
 		s.y = _height_at(s) - 0.05
 		var bv := _boulder(rng.randf_range(3.0, 6.0), _img_at(rock_img, s), _snow_at(s))
-		_place_voxels(root, bv, s, 0.0)
+		_place_stone(root, bv, s)
 		_measure_voxels("boulder", bv, s)
 	stats["boulders"] = spots.size() + stones
 
@@ -2551,6 +2599,10 @@ func _build_scatter(root: Node3D, grass: PackedFloat32Array, rock := PackedFloat
 	var lush := Color(0.50, 0.72, 0.18)
 	var gold := Color(1.0, 0.80, 0.22)
 	var deep := Color(0.22, 0.54, 0.18)
+	if painted:
+		dry = Color("dab767")
+		lush = Color("c7bf58")
+		deep = Color("9aab47")
 	var petals := [Color(0.80, 0.42, 0.94), Color(0.98, 0.56, 0.80), Color(1.0, 0.97, 0.86), Color(1.0, 0.86, 0.22)]
 	for z in F:
 		for x in F:
@@ -2580,12 +2632,17 @@ func _build_scatter(root: Node3D, grass: PackedFloat32Array, rock := PackedFloat
 					_measure("reed", Vector3(q.x, base, q.z), tall, 0.035)
 					reed_s.append(Color(tall * 0.5, tall, 1.0, 1.0))
 					var rc := REED.lerp(Color(0.66, 0.62, 0.36), rng.randf() * 0.5) * (0.85 + 0.3 * rng.randf())
+					if painted:
+						var meadow := Color("c9b858").lerp(Color("8da442"), green[i])
+						rc = rc.lerp(meadow, 0.78 * (1.0 - marsh[i]) if wet[i] == 0 else 0.0)
 					rc.a = 1.0
 					reed_c.append(rc)
 					if rng.randf() < 0.3:
 						plume_xf.append(Transform3D(lean * Basis.from_scale(Vector3(0.07, 0.2, 0.07)), q + lean * Vector3(0, tall * 0.5 + 0.08, 0)))
 						plume_s.append(Color(tall + 0.08, tall, 1.0, 1.0))
 						var pc := PLUME * (0.85 + 0.3 * rng.randf())
+						if painted:
+							pc = pc.lerp(rc.lerp(Color("f6d381"), 0.45), 0.82)
 						pc.a = 1.0
 						plume_c.append(pc)
 			if wet[i] == 1:
@@ -2603,6 +2660,11 @@ func _build_scatter(root: Node3D, grass: PackedFloat32Array, rock := PackedFloat
 				var s := rng.randf_range(0.07, 0.16)
 				pebble_xf.append(Transform3D(Basis.from_scale(Vector3(s, s * 0.6, s * rng.randf_range(0.8, 1.3))), p + Vector3(rng.randf_range(-0.1, 0.1), h + s * 0.25, rng.randf_range(-0.1, 0.1))))
 				var c: Color = STONES[rng.randi() % 3]
+				if painted:
+					var t: Transform3D = pebble_xf[-1]
+					t.basis = Basis(Vector3.UP, 6.28 * s * 10.0) * t.basis.scaled(Vector3(3.6, 3.5, 3.0))
+					pebble_xf[-1] = t
+					c = c.lerp(_img_at(rock_img, p), 0.24)
 				pebble_c.append(c)
 			# Follow the plants' response to fertile soil (cover), root moisture and
 			# seasonal warmth (greenness). Sample before the ground's pixel speckle.
@@ -2649,14 +2711,19 @@ func _build_scatter(root: Node3D, grass: PackedFloat32Array, rock := PackedFloat
 				if noise.get_noise_2d(p.x * 0.6, p.z * 0.6 + 50.0) > 0.25:
 					kind = 3
 				var fy := rng.randf_range(0.14, 0.26)
+				if painted:
+					fy += 0.28 * cv * exposed
+					s *= 1.25
 				flower_xf.append(Transform3D(Basis.from_scale(Vector3(s, s, s)), p + Vector3(rng.randf_range(-0.1, 0.1), h + fy, rng.randf_range(-0.1, 0.1))))
 				flower_s.append(Color(fy, fy, 0.8, 1.0))
 				flower_c.append(petals[kind] * (0.9 + 0.2 * rng.randf()))
-	_multimesh(root, box, tuft_xf, tuft_c, false, "res://corner/tuft.gdshader", tuft_s)
-	_multimesh(root, box, flower_xf, flower_c, false, "res://corner/tuft.gdshader", flower_s)
-	_multimesh(root, _pebble_mesh(), pebble_xf, pebble_c, true, "res://corner/voxel.gdshader")
-	_multimesh(root, box, reed_xf, reed_c, true, "res://corner/voxel.gdshader", reed_s)
-	_multimesh(root, box, plume_xf, plume_c, true, "res://corner/voxel.gdshader", plume_s)
+	var reed_shader := "res://corner/tuft.gdshader" if painted else "res://corner/voxel.gdshader"
+	var blades: Mesh = Painted.new().blades() if painted else box
+	_multimesh(root, blades, tuft_xf, tuft_c, false, "res://corner/tuft.gdshader", tuft_s)
+	_multimesh(root, Painted.new().bloom() if painted else box, flower_xf, flower_c, false, "res://corner/tuft.gdshader", flower_s)
+	_multimesh(root, Painted.new().stone() if painted else _pebble_mesh(), pebble_xf, pebble_c, true, PAINT_MAT if painted else "res://corner/voxel.gdshader")
+	_multimesh(root, Painted.new().blades(true) if painted else box, reed_xf, reed_c, not painted, reed_shader, reed_s)
+	_multimesh(root, box, plume_xf, plume_c, not painted, reed_shader, plume_s)
 	stats["reeds"] = reed_xf.size()
 	stats["tufts"] = tuft_xf.size()
 	stats["flowers"] = flower_xf.size()
