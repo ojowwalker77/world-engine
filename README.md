@@ -167,6 +167,25 @@ cover, sized by how much of it they cover and scorched after a fire.
 Keys: Space play/pause, 1-4 speed, Q/E turn the view, mouse wheel or +/- zoom, drag to pan,
 Home recentre, End jump to the newest day. `-- --seed N` after the Godot command picks a world.
 
+### The look target: one corner at finished art
+
+`godot/corner/` takes one small corner of the patch (48 m on a side, where the brook falls
+furthest) and draws it as far toward finished art as a real-time view allows, to learn what the
+style costs. The land, brook, slope and plant cover come from the sim; the scene decides only how
+they look: ground on 0.25 m columns with its height stepped into ledges of cut stone with mossy
+lips (relief drawn at 2x so the ledges read), the brook carved in with falls and plunge pools,
+trees, bushes and boulders built from 18 cm voxels, about 64,000 instanced grass tufts plus
+flowers and pebbles, a low warm sun with soft shadows and cool shade, then the 640 x 360 render
+blown up with hard pixels, a tilt-shift blur, a glow and a golden grade.
+
+```
+./scripts/valley.sh --corner          # build the bridge, then open the corner
+```
+
+Keys: Q/E turn, wheel or +/- zoom, drag or WASD pan, G toggle the grade and blur, F frame-rate
+readout. After `--`: `--capture DIR` saves stills and quits, `--bench SECONDS` pans the camera
+with vsync off and prints frame times, `--day N` picks the day, `--seed N` the world.
+
 The older `WorldView` node (placeholder walkers) is still there: read `get_tick()`,
 `get_state_hash()` and `get_cells()` from GDScript.
 

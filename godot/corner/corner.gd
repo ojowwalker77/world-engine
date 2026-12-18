@@ -1,0 +1,1151 @@
+extends Control
+## The look target: one small corner of the patch (48 m on a side, around the brook) pushed as far
+## toward finished art as a real-time view allows. The land, water and plants come from the sim;
+## this scene only decides how they are drawn.
+##
+## How it is drawn: ground on a fine grid of 0.25 m columns with its height stepped into ledges
+## (cut-stone faces, mossy lips), the brook carved into it with falls where it crosses a ledge,
+## trees, bushes and boulders built from small voxels, thousands of instanced grass tufts, flowers
+## and pebbles, a warm low sun with soft shadows, then a low-resolution render blown up with hard
+## pixels, a tilt-shift blur, a glow and a golden grade.
+##
+## Keys: Q/E turn, mouse wheel or +/- zoom, drag or WASD to pan, G toggle the grade and blur,
+## F toggle the frame-rate readout.
+##
+## Command line (after `--`): `--seed N`, `--day N`, `--capture DIR` saves stills and quits,
+## `--bench SECONDS` pans the camera for that long with vsync off and prints frame times.
+
+const CELLS := 12          ## corner side, in sim cells (4 m)
+const SUB := 16            ## fine columns per sim cell: 0.25 m columns
+const LEDGE := 1.9         ## metres of fall per ledge
+const EXAG := 2.0          ## relief drawn this many times its true height, so ledges read
+const BLOCK := 4           ## ledge outlines step in blocks of this many fine columns (1 m)
+const BANK := 0.45         ## how far the brook bed sits below its banks
+const WATER_DEPTH := 0.3   ## water surface above the bed
+const VOX := 0.18          ## voxel size for trees, bushes and boulders, metres
+const LOW_RES := Vector2i(640, 360)
+const ZOOMS := [8.0, 12.0, 16.0, 22.0, 30.0, 44.0]  ## low-res pixels per metre
+const PITCH_DEG := 38.0
+const SUN_TURN := -105.0   ## sun bearing from the camera's, degrees
+const SUN_HEIGHT := 32.0
+
+var view: Node
+var seed := 3
+var day := 540
+var capture_dir := ""
+var bench_s := 0.0
+var bare := false  ## debug: ground only, no scatter
+
+var F := CELLS * SUB
+var C := 4.0 / SUB
+var L := CELLS * 4.0
+var H := PackedFloat32Array()        ## top of each fine column (bed for water columns)
+var wet := PackedByteArray()          ## 1 where the brook runs
+var cover := PackedFloat32Array()
+var green := PackedFloat32Array()
+var bank_d := PackedFloat32Array()    ## distance from the bank for water columns, 0..1
+var churn := PackedFloat32Array()
+var falls: Array = []                 ## [position, normal] at the foot of each fall face
+var window := Vector2i.ZERO
+var uphill := Vector2.ZERO
+
+var sub: SubViewport
+var screen: TextureRect
+var post: ShaderMaterial
+var cam: Camera3D
+var sun: DirectionalLight3D
+var yaw_deg := 45.0
+var zoom_i := 3
+var focus := Vector3.ZERO
+var dragging := false
+var built := false
+var fps_label: Label
+var stats := {}
+var rng := RandomNumberGenerator.new()
+
+
+func _ready() -> void:
+	var args := OS.get_cmdline_user_args()
+	for i in args.size():
+		match args[i]:
+			"--seed": seed = int(args[i + 1])
+			"--day": day = int(args[i + 1])
+			"--capture": capture_dir = args[i + 1]
+			"--bench": bench_s = float(args[i + 1])
+			"--bare": bare = true
+	if not ClassDB.class_exists("ValleyView"):
+		var l := Label.new()
+		l.text = "The world-engine library is not built yet.\n\nFrom the repo root run:\n  ./scripts/valley.sh\n\nthen open this project again."
+		l.set_anchors_preset(Control.PRESET_CENTER)
+		add_child(l)
+		return
+	view = ClassDB.instantiate("ValleyView")
+	view.set("seed", seed)
+	add_child(view)
+	view.start_valley()
+	_build_render()
+	get_viewport().size_changed.connect(_fit)
+
+
+func _process(delta: float) -> void:
+	if view == null:
+		return
+	if not built:
+		if view.is_ready():
+			built = true
+			_build_corner()
+			if capture_dir != "":
+				_capture.call_deferred()
+			elif bench_s > 0.0:
+				_bench.call_deferred()
+		return
+	var mv := Vector2.ZERO
+	if Input.is_key_pressed(KEY_A) or Input.is_key_pressed(KEY_LEFT): mv.x -= 1
+	if Input.is_key_pressed(KEY_D) or Input.is_key_pressed(KEY_RIGHT): mv.x += 1
+	if Input.is_key_pressed(KEY_W) or Input.is_key_pressed(KEY_UP): mv.y -= 1
+	if Input.is_key_pressed(KEY_S) or Input.is_key_pressed(KEY_DOWN): mv.y += 1
+	if mv != Vector2.ZERO:
+		_pan(mv * delta * 12.0)
+	if fps_label.visible:
+		fps_label.text = "%d fps  ·  %.1f ms  ·  %dk triangles  ·  %d draw calls" % [
+			Engine.get_frames_per_second(), 1000.0 / maxf(Engine.get_frames_per_second(), 1.0),
+			Performance.get_monitor(Performance.RENDER_TOTAL_PRIMITIVES_IN_FRAME) / 1000,
+			Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME)]
+
+
+# ---------------------------------------------------------------------------------------------
+# Render setup
+
+
+func _build_render() -> void:
+	sub = SubViewport.new()
+	sub.size = LOW_RES
+	sub.msaa_3d = Viewport.MSAA_DISABLED
+	sub.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+	add_child(sub)
+
+	screen = TextureRect.new()
+	screen.texture = sub.get_texture()
+	screen.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	screen.stretch_mode = TextureRect.STRETCH_SCALE
+	screen.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	screen.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	post = ShaderMaterial.new()
+	post.shader = load("res://corner/post.gdshader")
+	post.set_shader_parameter("low_res", Vector2(LOW_RES))
+	screen.material = post
+	add_child(screen)
+
+	var env := Environment.new()
+	env.background_mode = Environment.BG_COLOR
+	env.background_color = Color(0.93, 0.80, 0.55)
+	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+	env.ambient_light_color = Color(0.50, 0.50, 0.68)
+	env.ambient_light_energy = 0.55
+	env.tonemap_mode = Environment.TONE_MAPPER_LINEAR
+	var we := WorldEnvironment.new()
+	we.environment = env
+	sub.add_child(we)
+
+	sun = DirectionalLight3D.new()
+	sun.light_color = Color(1.0, 0.83, 0.58)
+	sun.light_energy = 1.15
+	sun.shadow_enabled = true
+	sun.shadow_blur = 0.7
+	sun.shadow_bias = 0.03
+	sun.shadow_normal_bias = 1.0
+	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL
+	sun.directional_shadow_max_distance = 160.0
+	sub.add_child(sun)
+	RenderingServer.directional_soft_shadow_filter_set_quality(RenderingServer.SHADOW_QUALITY_SOFT_MEDIUM)
+
+	cam = Camera3D.new()
+	cam.projection = Camera3D.PROJECTION_ORTHOGONAL
+	cam.near = 1.0
+	cam.far = 600.0
+	sub.add_child(cam)
+
+	fps_label = Label.new()
+	fps_label.position = Vector2(16, 12)
+	fps_label.add_theme_font_size_override("font_size", 14)
+	fps_label.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.8))
+	fps_label.visible = capture_dir == ""
+	add_child(fps_label)
+	_fit()
+
+
+func _fit() -> void:
+	if screen == null:
+		return
+	screen.position = Vector2.ZERO
+	screen.size = get_viewport_rect().size
+
+
+func _place_camera() -> void:
+	var ppu: float = ZOOMS[zoom_i]
+	cam.size = LOW_RES.y / ppu
+	var yaw := deg_to_rad(yaw_deg)
+	var pitch := deg_to_rad(PITCH_DEG)
+	var back := Vector3(sin(yaw) * cos(pitch), sin(pitch), cos(yaw) * cos(pitch))
+	var basis := Basis.looking_at(-back, Vector3.UP)
+	# Snap the focus to whole low-res pixels across the screen, so edges never crawl when panning.
+	var tx := focus.dot(basis.x)
+	var ty := focus.dot(basis.y)
+	var snapped := focus + basis.x * (snappedf(tx, 1.0 / ppu) - tx) + basis.y * (snappedf(ty, 1.0 / ppu) - ty)
+	cam.transform = Transform3D(basis, snapped + back * 70.0)
+	# Sun: low and warm from the viewer's right, so one set of ledge faces catches it, the other
+	# falls into shade, and shadows stretch across the ground to the left where they show.
+	var sy := yaw + deg_to_rad(SUN_TURN)
+	var se := deg_to_rad(SUN_HEIGHT)
+	var to_sun := Vector3(sin(sy) * cos(se), sin(se), cos(sy) * cos(se))
+	sun.transform = Transform3D(Basis.looking_at(-to_sun, Vector3.UP), Vector3.ZERO)
+
+
+func _unhandled_input(e: InputEvent) -> void:
+	if e is InputEventMouseButton:
+		var mb := e as InputEventMouseButton
+		if mb.pressed and mb.button_index == MOUSE_BUTTON_WHEEL_UP:
+			_zoom(1)
+		elif mb.pressed and mb.button_index == MOUSE_BUTTON_WHEEL_DOWN:
+			_zoom(-1)
+		elif mb.button_index == MOUSE_BUTTON_LEFT or mb.button_index == MOUSE_BUTTON_RIGHT:
+			dragging = mb.pressed
+	elif e is InputEventMouseMotion and dragging:
+		var k: float = ZOOMS[zoom_i] * get_viewport_rect().size.y / LOW_RES.y
+		_pan(-(e as InputEventMouseMotion).relative / k)
+	elif e is InputEventMagnifyGesture:
+		_zoom(1 if (e as InputEventMagnifyGesture).factor > 1.0 else -1)
+	elif e is InputEventPanGesture:
+		_pan((e as InputEventPanGesture).delta * 4.0 / ZOOMS[zoom_i])
+	elif e is InputEventKey and e.pressed and not e.echo:
+		match e.keycode:
+			KEY_Q:
+				yaw_deg -= 90.0
+				_place_camera()
+			KEY_E:
+				yaw_deg += 90.0
+				_place_camera()
+			KEY_EQUAL, KEY_KP_ADD:
+				_zoom(1)
+			KEY_MINUS, KEY_KP_SUBTRACT:
+				_zoom(-1)
+			KEY_G:
+				var on: bool = post.get_shader_parameter("grade")
+				post.set_shader_parameter("grade", not on)
+				post.set_shader_parameter("blur_px", 0.0 if on else 4.0)
+			KEY_F:
+				fps_label.visible = not fps_label.visible
+
+
+func _zoom(d: int) -> void:
+	zoom_i = clampi(zoom_i + d, 0, ZOOMS.size() - 1)
+	_place_camera()
+
+
+## Move the focus by a screen-space amount in metres (x right, y down).
+func _pan(d: Vector2) -> void:
+	var yaw := deg_to_rad(yaw_deg)
+	var right := Vector3(cos(yaw), 0, -sin(yaw))
+	var fwd := Vector3(-sin(yaw), 0, -cos(yaw))
+	focus += right * d.x - fwd * d.y / sin(deg_to_rad(PITCH_DEG))
+	focus.x = clampf(focus.x, -L * 0.6, L * 0.6)
+	focus.z = clampf(focus.z, -L * 0.6, L * 0.6)
+	_place_camera()
+
+
+# ---------------------------------------------------------------------------------------------
+# Reading the sim and choosing the corner
+
+
+func _build_corner() -> void:
+	var t0 := Time.get_ticks_msec()
+	while view.get_days_recorded() <= day and Time.get_ticks_msec() - t0 < 120000:
+		view.request_days(mini(400, day + 1 - view.get_days_recorded()))
+		OS.delay_msec(10)
+	var t_sim := Time.get_ticks_msec() - t0
+	var n: int = view.get_size()
+	var heights: PackedFloat32Array = view.get_heights()
+	var frame: PackedByteArray = view.get_frame(day)
+	view.set_ground(heights)
+	var oak := _stand_cover(n, "oak")
+	var willow := _stand_cover(n, "willow")
+	var shrub := _stand_cover(n, "shrub")
+	var outcrop: PackedByteArray = view.get_outcrops()
+
+	var trees := PackedFloat32Array()
+	trees.resize(n * n)
+	for i in n * n:
+		trees[i] = oak[i] + willow[i]
+	window = _choose_window(n, heights, frame, trees)
+	print("corner: cells ", window, " to ", window + Vector2i(CELLS, CELLS), ", day ", day, " ", view.get_day(day).get("month_name"))
+
+	# Sample the sim fields over the window, one sim cell of margin for the fine grid's blending.
+	var hs := _sample(n, func(i): return heights[i])
+	var ws := _sample(n, func(i): return 1.0 if frame[i * 4 + 1] >= 128 else 0.0)
+	var cs := _sample(n, func(i): return frame[i * 4] / 255.0)
+	var gs := _sample(n, func(i): return frame[i * 4 + 3] / 255.0)
+	var t1 := Time.get_ticks_msec()
+	_make_fine_grid(hs, ws, cs, gs)
+	var t2 := Time.get_ticks_msec()
+
+	var root := Node3D.new()
+	sub.add_child(root)
+	_build_ground(root)
+	_build_water(root)
+	var t3 := Time.get_ticks_msec()
+	rng.seed = seed * 7919 + window.x * 131 + window.y
+	_build_trees(root, n, oak, willow, shrub)
+	_build_boulders(root, n, outcrop)
+	if not bare:
+		_build_scatter(root)
+	var t4 := Time.get_ticks_msec()
+	print("corner: sim %d ms, fields %d ms, ground+water %d ms, plants+scatter %d ms" % [t_sim, t2 - t1, t3 - t2, t4 - t3])
+	print("corner: ", stats)
+
+	# Look up the slope: the camera stands downhill, so ledge faces turn toward it.
+	var a := rad_to_deg(atan2(uphill.x, uphill.y))
+	yaw_deg = 45.0 + 90.0 * round((a + 180.0 - 45.0) / 90.0)
+	# Keep the first view inside the block, so its cut edges stay out of frame.
+	focus = _water_centre()
+	focus.x = clampf(focus.x, -L * 0.12, L * 0.12)
+	focus.z = clampf(focus.z, -L * 0.12, L * 0.12)
+	_place_camera()
+
+
+## Per-cell cover of a kind of scrub or tree on the chosen day, 0..1, from the stand buffer.
+func _stand_cover(n: int, kind: String) -> PackedFloat32Array:
+	var out := PackedFloat32Array()
+	out.resize(n * n)
+	var s: PackedFloat32Array = view.get_stands(day, kind)
+	for q in s.size() / 16:
+		var x := int(round(s[q * 16 + 3] + n * 0.5 - 0.5))
+		var z := int(round(s[q * 16 + 11] + n * 0.5 - 0.5))
+		if x >= 0 and x < n and z >= 0 and z < n:
+			# The buffer's scale is sqrt(cover) times a little variety; undo the root.
+			out[z * n + x] = clampf(s[q * 16 + 5] * s[q * 16 + 5], 0.0, 1.0)
+	return out
+
+
+## The window with the most fall along the brook: it must hold some open water but not be all
+## water, so the corner shows a brook crossing ledges rather than a pond.
+func _choose_window(n: int, h: PackedFloat32Array, f: PackedByteArray, trees: PackedFloat32Array) -> Vector2i:
+	var best := Vector2i(n / 2 - CELLS / 2, n / 2 - CELLS / 2)
+	var best_score := -1e9
+	for z0 in range(1, n - CELLS - 1):
+		for x0 in range(1, n - CELLS - 1):
+			var wat := 0
+			var canopy := 0.0
+			var lo := 1e9
+			var hi := -1e9
+			for z in range(z0, z0 + CELLS):
+				for x in range(x0, x0 + CELLS):
+					var i := z * n + x
+					if f[i * 4 + 1] >= 128:
+						wat += 1
+					lo = minf(lo, h[i])
+					hi = maxf(hi, h[i])
+					canopy += trees[i]
+			# The brook should run through the middle, not along an edge.
+			var mid := 0
+			for z in range(z0 + 3, z0 + CELLS - 3):
+				for x in range(x0 + 3, x0 + CELLS - 3):
+					if f[(z * n + x) * 4 + 1] >= 128:
+						mid += 1
+			if wat < 8 or wat > CELLS * 4 or mid < 4:
+				continue
+			# Most fall, but open ground with a few trees reads better than closed wood.
+			var score := hi - lo - 10.0 * canopy / (CELLS * CELLS)
+			if score > best_score:
+				best_score = score
+				best = Vector2i(x0, z0)
+	return best
+
+
+## A field over the window plus one cell of margin, (CELLS + 2)^2 values, clamped at the map edge.
+func _sample(n: int, get: Callable) -> PackedFloat32Array:
+	var out := PackedFloat32Array()
+	var m := CELLS + 2
+	out.resize(m * m)
+	for z in m:
+		for x in m:
+			var sx := clampi(window.x - 1 + x, 0, n - 1)
+			var sz := clampi(window.y - 1 + z, 0, n - 1)
+			out[z * m + x] = get.call(sz * n + sx)
+	return out
+
+
+## Bilinear read of a margin field at fine column (fx, fz).
+func _bilerp(f: PackedFloat32Array, fx: float, fz: float) -> float:
+	var m := CELLS + 2
+	# Fine column centre in sim-cell units, where cell centres sit on whole numbers + 0.5.
+	var u := (fx + 0.5) / SUB + 1.0 - 0.5
+	var v := (fz + 0.5) / SUB + 1.0 - 0.5
+	var x0 := clampi(int(floor(u)), 0, m - 2)
+	var z0 := clampi(int(floor(v)), 0, m - 2)
+	var tx := clampf(u - x0, 0.0, 1.0)
+	var tz := clampf(v - z0, 0.0, 1.0)
+	var a := lerpf(f[z0 * m + x0], f[z0 * m + x0 + 1], tx)
+	var b := lerpf(f[(z0 + 1) * m + x0], f[(z0 + 1) * m + x0 + 1], tx)
+	return lerpf(a, b, tz)
+
+
+# ---------------------------------------------------------------------------------------------
+# The fine grid: ledges, the brook, pools under the falls
+
+
+func _make_fine_grid(hs: PackedFloat32Array, ws: PackedFloat32Array, cs: PackedFloat32Array, gs: PackedFloat32Array) -> void:
+	var noise := FastNoiseLite.new()
+	noise.seed = seed
+	noise.frequency = 0.06
+	noise.fractal_octaves = 3
+	var lo := 1e9
+	for v in hs:
+		lo = minf(lo, v)
+	var raw := PackedFloat32Array()
+	var tier := PackedInt32Array()
+	raw.resize(F * F)
+	tier.resize(F * F)
+	wet.resize(F * F)
+	cover.resize(F * F)
+	green.resize(F * F)
+	var gx := 0.0
+	var gz := 0.0
+	for z in F:
+		for x in F:
+			var i := z * F + x
+			var p := _pos(x, z)
+			var h := (_bilerp(hs, x, z) - lo) * EXAG
+			raw[i] = h
+			var w := _bilerp(ws, x, z) + noise.get_noise_2d(p.x * 2.3 + 40.0, p.z * 2.3) * 0.22
+			wet[i] = 1 if w > 0.42 else 0
+			cover[i] = clampf(_bilerp(cs, x, z) + noise.get_noise_2d(p.x * 3.0, p.z * 3.0 + 9.0) * 0.25, 0.0, 1.0)
+			green[i] = clampf(_bilerp(gs, x, z), 0.0, 1.0)
+			if x > 0:
+				gx += raw[i] - raw[i - 1]
+			if z > 0:
+				gz += raw[i] - raw[i - F]
+	uphill = Vector2(gx, gz).normalized()
+	# Ledges: heights stepped on a grid of BLOCK x BLOCK columns, so faces run in straight
+	# courses of whole blocks instead of zig-zagging column by column. Ledge lines wander with
+	# the noise so they are not contour-straight, and two passes of a majority filter clear lone
+	# pillars and pits.
+	var nb := F / BLOCK
+	var bt := PackedInt32Array()
+	bt.resize(nb * nb)
+	for bz in nb:
+		for bx in nb:
+			var cx := bx * BLOCK + BLOCK / 2
+			var cz := bz * BLOCK + BLOCK / 2
+			var bp := _pos(cx, cz)
+			var bh := (_bilerp(hs, cx, cz) - lo) * EXAG
+			bt[bz * nb + bx] = int(floor((bh + noise.get_noise_2d(bp.x, bp.z) * 1.2) / LEDGE))
+	for _pass in 2:
+		var nt := bt.duplicate()
+		for bz in range(1, nb - 1):
+			for bx in range(1, nb - 1):
+				var counts := {}
+				for dz in [-1, 0, 1]:
+					for dx in [-1, 0, 1]:
+						var t := bt[(bz + dz) * nb + bx + dx]
+						counts[t] = counts.get(t, 0) + 1
+				var best := bt[bz * nb + bx]
+				for t in counts:
+					if counts[t] > counts.get(best, 0):
+						best = t
+				nt[bz * nb + bx] = best
+		bt = nt
+	for z in F:
+		for x in F:
+			tier[z * F + x] = bt[mini(z / BLOCK, nb - 1) * nb + mini(x / BLOCK, nb - 1)]
+	# Thin specks of water go; the brook keeps its body.
+	var nw := wet.duplicate()
+	for z in range(1, F - 1):
+		for x in range(1, F - 1):
+			var s := 0
+			for dz in [-1, 0, 1]:
+				for dx in [-1, 0, 1]:
+					s += wet[(z + dz) * F + x + dx]
+			nw[z * F + x] = 1 if s >= 5 else 0
+	wet = nw
+
+	H.resize(F * F)
+	for i in F * F:
+		H[i] = tier[i] * LEDGE - (BANK if wet[i] == 1 else 0.0)
+
+	# Falls: where the brook steps down a ledge, widen it into a plunge pool below.
+	var feet: Array[Vector2i] = []
+	for z in range(1, F - 1):
+		for x in range(1, F - 1):
+			var i := z * F + x
+			if wet[i] == 0:
+				continue
+			for d in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
+				var j: int = (z + d.y) * F + x + d.x
+				if wet[j] == 1 and H[j] < H[i] - 0.5:
+					feet.append(Vector2i(x + d.x, z + d.y))
+	var pool_r := int(1.6 / C)
+	for f in feet:
+		var top := tier[f.y * F + f.x]
+		for dz in range(-pool_r, pool_r + 1):
+			for dx in range(-pool_r, pool_r + 1):
+				var x: int = f.x + dx
+				var z: int = f.y + dz
+				if x < 1 or z < 1 or x >= F - 1 or z >= F - 1:
+					continue
+				var j := z * F + x
+				if tier[j] != top or wet[j] == 1:
+					continue
+				var r := sqrt(dx * dx + dz * dz) / pool_r
+				if r + noise.get_noise_2d(x * 3.1, z * 3.1) * 0.3 < 0.85:
+					wet[j] = 1
+					H[j] = tier[j] * LEDGE - BANK
+	# Distance from the bank and churn below falls, for the water's colour.
+	bank_d.resize(F * F)
+	churn.resize(F * F)
+	var dist := PackedInt32Array()
+	dist.resize(F * F)
+	var q: Array[int] = []
+	for i in F * F:
+		dist[i] = 0 if wet[i] == 0 else 999
+		if wet[i] == 0:
+			q.append(i)
+	var head := 0
+	while head < q.size():
+		var i: int = q[head]
+		head += 1
+		var x := i % F
+		var z := i / F
+		for d in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
+			var nx: int = x + d.x
+			var nz: int = z + d.y
+			if nx < 0 or nz < 0 or nx >= F or nz >= F:
+				continue
+			var j := nz * F + nx
+			if dist[j] > dist[i] + 1:
+				dist[j] = dist[i] + 1
+				q.append(j)
+	for i in F * F:
+		bank_d[i] = clampf((dist[i] - 1) / 7.0, 0.0, 1.0)
+	for f in feet:
+		for dz in range(-pool_r, pool_r + 1):
+			for dx in range(-pool_r, pool_r + 1):
+				var x: int = f.x + dx
+				var z: int = f.y + dz
+				if x < 0 or z < 0 or x >= F or z >= F:
+					continue
+				var r := sqrt(dx * dx + dz * dz) / pool_r
+				churn[z * F + x] = maxf(churn[z * F + x], clampf(1.0 - r, 0.0, 1.0))
+	stats["falls"] = feet.size()
+
+
+func _pos(x: int, z: int) -> Vector3:
+	return Vector3((x + 0.5) * C - L * 0.5, 0.0, (z + 0.5) * C - L * 0.5)
+
+
+## The middle of the brook (falls count extra), where the camera looks first.
+func _water_centre() -> Vector3:
+	var s := Vector3.ZERO
+	var k := 0.0
+	for z in F:
+		for x in F:
+			var i := z * F + x
+			if wet[i] == 1:
+				var w := 1.0 + churn[i] * 4.0
+				s += (_pos(x, z) + Vector3(0, H[i], 0)) * w
+				k += w
+	return s / k if k > 0.0 else Vector3.ZERO
+
+
+func _height_at(p: Vector3) -> float:
+	var x := clampi(int((p.x + L * 0.5) / C), 0, F - 1)
+	var z := clampi(int((p.z + L * 0.5) / C), 0, F - 1)
+	return H[z * F + x]
+
+
+func _wet_at(p: Vector3) -> bool:
+	var x := clampi(int((p.x + L * 0.5) / C), 0, F - 1)
+	var z := clampi(int((p.z + L * 0.5) / C), 0, F - 1)
+	return wet[z * F + x] == 1
+
+
+# ---------------------------------------------------------------------------------------------
+# Meshes
+
+
+class Quads:
+	var v := PackedVector3Array()
+	var nrm := PackedVector3Array()
+	var col := PackedColorArray()
+	var uv := PackedVector2Array()
+	var idx := PackedInt32Array()
+
+	## A quad a-b-c-d facing `n`, wound so its front faces `n`.
+	func add(a: Vector3, b: Vector3, c: Vector3, d: Vector3, n: Vector3, k: Color, t := Vector2.ZERO) -> void:
+		var base := v.size()
+		v.append_array([a, b, c, d])
+		nrm.append_array([n, n, n, n])
+		col.append_array([k, k, k, k])
+		uv.append_array([t, t, t, t])
+		if (b - a).cross(c - a).dot(n) > 0.0:
+			idx.append_array([base, base + 2, base + 1, base, base + 3, base + 2])
+		else:
+			idx.append_array([base, base + 1, base + 2, base, base + 2, base + 3])
+
+	func mesh(m: Mesh = null) -> ArrayMesh:
+		var am: ArrayMesh = m if m != null else ArrayMesh.new()
+		if v.is_empty():
+			return am
+		var arr := []
+		arr.resize(Mesh.ARRAY_MAX)
+		arr[Mesh.ARRAY_VERTEX] = v
+		arr[Mesh.ARRAY_NORMAL] = nrm
+		arr[Mesh.ARRAY_COLOR] = col
+		arr[Mesh.ARRAY_TEX_UV] = uv
+		arr[Mesh.ARRAY_INDEX] = idx
+		am.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
+		return am
+
+
+func _mat(path: String) -> ShaderMaterial:
+	var m := ShaderMaterial.new()
+	m.shader = load(path)
+	return m
+
+
+func _build_ground(root: Node3D) -> void:
+	var q := Quads.new()
+	var falls_q := Quads.new()
+	var base := -LEDGE * 2.0
+	var dirs := [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]
+	var hc := C * 0.5
+	for z in F:
+		for x in F:
+			var i := z * F + x
+			var h := H[i]
+			var p := _pos(x, z)
+			var near_water := 0.0
+			if wet[i] == 0:
+				for d in dirs:
+					var nx: int = x + d.x * 2
+					var nz: int = z + d.y * 2
+					if nx >= 0 and nz >= 0 and nx < F and nz < F and wet[nz * F + nx] == 1:
+						near_water = 1.0
+			var top_kind := 0.4 if wet[i] == 1 else 0.0
+			q.add(Vector3(p.x - hc, h, p.z - hc), Vector3(p.x + hc, h, p.z - hc), Vector3(p.x + hc, h, p.z + hc), Vector3(p.x - hc, h, p.z + hc),
+				Vector3.UP, Color(cover[i], green[i], near_water, top_kind))
+			for d in dirs:
+				var nx: int = x + d.x
+				var nz: int = z + d.y
+				var edge := nx < 0 or nz < 0 or nx >= F or nz >= F
+				var hn := base if edge else H[nz * F + nx]
+				if hn >= h - 0.001:
+					continue
+				var nrm := Vector3(d.x, 0, d.y)
+				var cx: float = p.x + d.x * hc
+				var cz: float = p.z + d.y * hc
+				var side := Vector3(-d.y, 0, d.x) * hc
+				var a := Vector3(cx, h, cz) - side
+				var b := Vector3(cx, h, cz) + side
+				var k := Color(0, 0, 0, 0.95 if edge else 0.75)
+				q.add(a, b, Vector3(b.x, hn, b.z), Vector3(a.x, hn, a.z), nrm, k, Vector2(h, hn))
+				if not edge and wet[i] == 1 and wet[nz * F + nx] == 1:
+					# White water down the ledge, from surface to surface, just proud of the stone.
+					var out := nrm * 0.03
+					var top := h + WATER_DEPTH
+					var bot := hn + WATER_DEPTH
+					falls_q.add(a + out + Vector3(0, WATER_DEPTH, 0), b + out + Vector3(0, WATER_DEPTH, 0),
+						Vector3(b.x, bot, b.z) + out, Vector3(a.x, bot, a.z) + out, nrm, Color.WHITE)
+					falls.append([Vector3(cx, bot, cz), nrm])
+	var mi := MeshInstance3D.new()
+	mi.mesh = q.mesh()
+	mi.material_override = _mat("res://corner/ground.gdshader")
+	root.add_child(mi)
+	var fm := MeshInstance3D.new()
+	fm.mesh = falls_q.mesh()
+	fm.material_override = _mat("res://corner/fall.gdshader")
+	fm.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	root.add_child(fm)
+	stats["ground_tris"] = q.idx.size() / 3
+
+
+func _build_water(root: Node3D) -> void:
+	var q := Quads.new()
+	var hc := C * 0.5
+	for z in F:
+		for x in F:
+			var i := z * F + x
+			if wet[i] == 0:
+				continue
+			var p := _pos(x, z)
+			var y := H[i] + WATER_DEPTH
+			q.add(Vector3(p.x - hc, y, p.z - hc), Vector3(p.x + hc, y, p.z - hc), Vector3(p.x + hc, y, p.z + hc), Vector3(p.x - hc, y, p.z + hc),
+				Vector3.UP, Color(bank_d[i], churn[i], 0, 1))
+	var mi := MeshInstance3D.new()
+	mi.mesh = q.mesh()
+	mi.material_override = _mat("res://corner/water.gdshader")
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	root.add_child(mi)
+	# Spray at the foot of each fall.
+	var spray_mesh := BoxMesh.new()
+	spray_mesh.size = Vector3(0.07, 0.07, 0.07)
+	var sm := StandardMaterial3D.new()
+	sm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	sm.albedo_color = Color(0.95, 1.0, 0.98)
+	spray_mesh.material = sm
+	var seen := {}
+	for f in falls:
+		var key := Vector3i((f[0] as Vector3).round())
+		if seen.has(key):
+			continue
+		seen[key] = true
+		var sp := CPUParticles3D.new()
+		sp.mesh = spray_mesh
+		sp.amount = 24
+		sp.lifetime = 0.8
+		sp.position = f[0] + (f[1] as Vector3) * 0.25
+		sp.emission_shape = CPUParticles3D.EMISSION_SHAPE_BOX
+		sp.emission_box_extents = Vector3(0.5, 0.05, 0.5)
+		sp.direction = Vector3(f[1].x, 1.0, f[1].z)
+		sp.spread = 35.0
+		sp.initial_velocity_min = 0.8
+		sp.initial_velocity_max = 1.8
+		sp.gravity = Vector3(0, -6, 0)
+		sp.local_coords = false
+		root.add_child(sp)
+	stats["water_tris"] = q.idx.size() / 3
+	stats["spray_emitters"] = seen.size()
+
+
+# ---------------------------------------------------------------------------------------------
+# Voxel things: trees, bushes, boulders
+
+
+## Mesh a set of voxels (Vector3i -> Color), drawing only faces open to the air.
+func _voxel_mesh(vox: Dictionary, size: float) -> ArrayMesh:
+	var q := Quads.new()
+	var dirs := [Vector3i(1, 0, 0), Vector3i(-1, 0, 0), Vector3i(0, 1, 0), Vector3i(0, -1, 0), Vector3i(0, 0, 1), Vector3i(0, 0, -1)]
+	var h := size * 0.5
+	for k in vox:
+		var c: Color = vox[k]
+		var p := Vector3(k) * size
+		for d in dirs:
+			if vox.has(k + d):
+				continue
+			var n := Vector3(d)
+			# Two axes across the face.
+			var u := Vector3(n.y, n.z, n.x) * h
+			var w := n.cross(u.normalized()) * h
+			var cc := p + n * h
+			q.add(cc - u - w, cc + u - w, cc + u + w, cc - u + w, n, c)
+	return q.mesh()
+
+
+func _sphere(vox: Dictionary, c: Vector3, r: float, col: Color) -> void:
+	var ri := int(ceil(r))
+	for dz in range(-ri, ri + 1):
+		for dy in range(-ri, ri + 1):
+			for dx in range(-ri, ri + 1):
+				if dx * dx + dy * dy + dz * dz <= r * r + 0.3:
+					vox[Vector3i(roundi(c.x) + dx, roundi(c.y) + dy, roundi(c.z) + dz)] = col
+
+
+## A limb from a to b (voxel units), tapering from radius ra to rb.
+func _limb(vox: Dictionary, a: Vector3, b: Vector3, ra: float, rb: float, col: Color) -> void:
+	var steps := int(ceil(a.distance_to(b) * 2.0)) + 1
+	for s in steps + 1:
+		var t := float(s) / steps
+		_bark(vox, a.lerp(b, t), lerpf(ra, rb, t), col)
+
+
+## A slice of bark: a sphere of voxels whose colour runs in twisting grooves.
+func _bark(vox: Dictionary, c: Vector3, r: float, col: Color) -> void:
+	var ri := int(ceil(r))
+	for dz in range(-ri, ri + 1):
+		for dy in range(-ri, ri + 1):
+			for dx in range(-ri, ri + 1):
+				if dx * dx + dy * dy + dz * dz > r * r + 0.3:
+					continue
+				var k := Vector3i(roundi(c.x) + dx, roundi(c.y) + dy, roundi(c.z) + dz)
+				var ang := atan2(float(dz), float(dx)) + k.y * 0.35
+				var groove := sin(ang * 3.0) > 0.45
+				var shade: Color = col * ((0.68 if groove else 1.0) * (0.9 + 0.2 * rng.randf()))
+				shade.a = 1.0
+				vox[k] = shade
+
+
+func _clump(vox: Dictionary, c: Vector3, r: float, palette: Array) -> void:
+	var ri := int(ceil(r))
+	var sq := 0.72
+	for dz in range(-ri, ri + 1):
+		for dy in range(-ri, ri + 1):
+			for dx in range(-ri, ri + 1):
+				var d := Vector3(dx, dy / sq, dz).length() / r
+				var jag := rng.randf()
+				if d > 0.82 + jag * 0.3:
+					continue
+				if d > 0.7 and jag < 0.18:
+					continue
+				var yn := clampf(dy / (r * sq), -1.0, 1.0)
+				var tone := yn + (rng.randf() - 0.5) * 0.3
+				var col: Color
+				if tone > 0.62:
+					col = palette[0]
+				elif tone > 0.1:
+					col = palette[1]
+				elif tone > -0.45:
+					col = palette[2]
+				else:
+					col = palette[3]
+				col = col * (0.94 + 0.12 * rng.randf())
+				col.a = 1.0
+				vox[Vector3i(roundi(c.x) + dx, roundi(c.y) + dy, roundi(c.z) + dz)] = col
+
+
+const LEAVES := [Color(0.92, 0.84, 0.32), Color(0.58, 0.70, 0.20), Color(0.32, 0.48, 0.14), Color(0.15, 0.27, 0.10)]
+const WILLOW_LEAVES := [Color(0.78, 0.84, 0.42), Color(0.50, 0.66, 0.28), Color(0.30, 0.46, 0.18), Color(0.16, 0.28, 0.13)]
+const BARK := Color(0.46, 0.32, 0.24)
+
+
+## An old tree: flared roots, a leaning, twisting trunk, limbs that fork, and leafy clumps at
+## their tips held up off the trunk, so the limbs show under the canopy.
+func _tree(scale: float, leaves: Array) -> Dictionary:
+	var vox := {}
+	var trunk_r := 1.5 * scale
+	for _r in rng.randi_range(3, 5):
+		var a := rng.randf() * TAU
+		var l := rng.randf_range(3.0, 5.5) * scale
+		_limb(vox, Vector3(0, 2.5, 0), Vector3(cos(a) * l, -0.5, sin(a) * l), trunk_r * 0.75, 0.7, BARK * 0.85)
+	var p := Vector3.ZERO
+	var lean := Vector3(rng.randf_range(-0.6, 0.6), 1.0, rng.randf_range(-0.6, 0.6)).normalized()
+	var trunk_len := rng.randf_range(12.0, 17.0) * scale
+	var r := trunk_r
+	for s in 4:
+		var turn := Vector3(rng.randf_range(-0.5, 0.5), 0, rng.randf_range(-0.5, 0.5))
+		var np := p + (lean + turn).normalized() * trunk_len / 4.0
+		_limb(vox, p, np, r, r * 0.88, BARK)
+		p = np
+		r *= 0.88
+	var tips: Array[Vector3] = []
+	var limbs := rng.randi_range(3, 4)
+	var a0 := rng.randf() * TAU
+	for b in limbs:
+		var a := a0 + TAU * (float(b) + rng.randf_range(-0.2, 0.2)) / limbs
+		var out := Vector3(cos(a), rng.randf_range(0.35, 0.75), sin(a)).normalized()
+		var len := rng.randf_range(6.0, 9.0) * scale
+		var mid := p + out * len * 0.5 + Vector3(0, rng.randf_range(-0.5, 1.0), 0)
+		var end := p + out * len + Vector3(0, rng.randf_range(0.5, 2.5), 0)
+		_limb(vox, p, mid, r * 0.8, r * 0.55, BARK)
+		_limb(vox, mid, end, r * 0.55, 0.7, BARK)
+		tips.append(end)
+		# A fork off the middle of the limb.
+		var side := out.cross(Vector3.UP).normalized() * (1.0 if rng.randf() < 0.5 else -1.0)
+		var fork := mid + (side + Vector3(0, 0.9, 0)).normalized() * rng.randf_range(3.0, 5.0) * scale
+		_limb(vox, mid, fork, r * 0.45, 0.6, BARK)
+		tips.append(fork)
+	tips.append(p + Vector3(0, 4.0 * scale, 0))
+	for t in tips:
+		_clump(vox, t + Vector3(0, 2.0, 0), rng.randf_range(3.6, 5.0) * scale, leaves)
+	return vox
+
+
+func _bush(scale: float) -> Dictionary:
+	var vox := {}
+	for _k in rng.randi_range(2, 3):
+		var c := Vector3(rng.randf_range(-2.0, 2.0), 2.0 * scale, rng.randf_range(-2.0, 2.0))
+		_clump(vox, c, rng.randf_range(2.5, 3.6) * scale, LEAVES)
+	return vox
+
+
+const STONES := [Color(0.90, 0.78, 0.68), Color(0.78, 0.68, 0.61), Color(0.64, 0.58, 0.55)]
+const MOSS := Color(0.58, 0.64, 0.18)
+
+
+func _boulder(r: float) -> Dictionary:
+	var vox := {}
+	var ri := int(ceil(r))
+	var squash := rng.randf_range(0.55, 0.8)
+	var lumps := []
+	for _k in 3:
+		lumps.append(Vector3(rng.randf_range(-r, r) * 0.5, 0, rng.randf_range(-r, r) * 0.5))
+	for dz in range(-ri - 2, ri + 3):
+		for dy in range(0, ri + 1):
+			for dx in range(-ri - 2, ri + 3):
+				var best := 9.0
+				for l in lumps:
+					best = minf(best, Vector3(dx - l.x, dy / squash, dz - l.z).length() / r)
+				if best > 0.92 + rng.randf() * 0.12:
+					continue
+				var col: Color = STONES[rng.randi() % 3] * (0.95 + 0.1 * rng.randf())
+				if dy / (r * squash) > 0.55 and rng.randf() < 0.6:
+					col = MOSS * (0.85 + 0.3 * rng.randf())
+				col.a = 1.0
+				vox[Vector3i(dx, dy, dz)] = col
+	return vox
+
+
+func _place_voxels(root: Node3D, vox: Dictionary, at: Vector3, yaw: float) -> void:
+	var mi := MeshInstance3D.new()
+	mi.mesh = _voxel_mesh(vox, VOX)
+	mi.material_override = _mat("res://corner/voxel.gdshader")
+	# Turn in quarter steps only, so voxel faces stay on the grid like the ground.
+	mi.transform = Transform3D(Basis(Vector3.UP, snappedf(yaw, PI * 0.5)), at)
+	root.add_child(mi)
+	stats["voxel_tris"] = stats.get("voxel_tris", 0) + (mi.mesh as ArrayMesh).surface_get_array_index_len(0) / 3
+
+
+## Trees and bushes where the sim has canopy: as many as its cover adds up to, each standing
+## where a cell's cover is, kept apart so canopies do not merge into one mass.
+func _build_trees(root: Node3D, n: int, oak: PackedFloat32Array, willow: PackedFloat32Array, shrub: PackedFloat32Array) -> void:
+	var placed: Array[Vector3] = []
+	var spec := [[oak, 30.0, 6.5, "oak"], [willow, 20.0, 5.0, "willow"], [shrub, 12.0, 3.0, "shrub"]]
+	for s in spec:
+		var field: PackedFloat32Array = s[0]
+		var area: float = s[1]
+		var gap: float = s[2]
+		var total := 0.0
+		var cells: Array = []
+		for z in CELLS:
+			for x in CELLS:
+				var c := field[(window.y + z) * n + window.x + x]
+				if c > 0.0:
+					total += c * 16.0
+					cells.append([x, z, c])
+		var want := int(round(total / area))
+		var count := 0
+		var tries := 0
+		while count < want and tries < want * 30 and not cells.is_empty():
+			tries += 1
+			var pick: Array = cells[rng.randi() % cells.size()]
+			if rng.randf() > pick[2]:
+				continue
+			var p := Vector3((pick[0] + rng.randf()) * 4.0 - L * 0.5, 0, (pick[1] + rng.randf()) * 4.0 - L * 0.5)
+			if absf(p.x) > L * 0.5 - 1.0 or absf(p.z) > L * 0.5 - 1.0 or _wet_at(p):
+				continue
+			# Keep off the very edge of a ledge, and apart from other trees.
+			var ok := true
+			for o in placed:
+				if Vector2(o.x - p.x, o.z - p.z).length() < gap:
+					ok = false
+					break
+			for d in [Vector3(1, 0, 0), Vector3(-1, 0, 0), Vector3(0, 0, 1), Vector3(0, 0, -1)]:
+				if absf(_height_at(p + d * 0.8) - _height_at(p)) > 0.3:
+					ok = false
+			if not ok:
+				continue
+			p.y = _height_at(p)
+			placed.append(p)
+			var vox: Dictionary
+			match s[3]:
+				"oak": vox = _tree(rng.randf_range(0.85, 1.15), LEAVES)
+				"willow": vox = _tree(rng.randf_range(0.7, 0.9), WILLOW_LEAVES)
+				_: vox = _bush(rng.randf_range(0.8, 1.2))
+			_place_voxels(root, vox, p, rng.randf() * TAU)
+			count += 1
+		stats[s[3]] = "%d of %d wanted" % [count, want]
+
+
+## Boulders: on the sim's bare-rock cells, at the feet of ledges, and a few stepping stones.
+func _build_boulders(root: Node3D, n: int, outcrop: PackedByteArray) -> void:
+	var spots: Array[Vector3] = []
+	for z in CELLS:
+		for x in CELLS:
+			if outcrop[(window.y + z) * n + window.x + x] == 1:
+				spots.append(Vector3((x + 0.5) * 4.0 - L * 0.5, 0, (z + 0.5) * 4.0 - L * 0.5))
+	var feet := 0
+	var tries := 0
+	while feet < 30 and tries < 6000:
+		tries += 1
+		var x := rng.randi_range(2, F - 3)
+		var z := rng.randi_range(2, F - 3)
+		var i := z * F + x
+		if wet[i] == 1:
+			continue
+		# At the foot of a ledge: a neighbour two columns away stands a ledge higher.
+		for d in [Vector2i(2, 0), Vector2i(-2, 0), Vector2i(0, 2), Vector2i(0, -2)]:
+			if H[(z + d.y) * F + x + d.x] > H[i] + LEDGE * 0.6:
+				spots.append(_pos(x, z))
+				feet += 1
+				break
+	var stones := 0
+	tries = 0
+	while stones < 5 and tries < 4000:
+		tries += 1
+		var x := rng.randi_range(2, F - 3)
+		var z := rng.randi_range(2, F - 3)
+		if wet[z * F + x] == 1 and bank_d[z * F + x] > 0.2 and churn[z * F + x] < 0.3:
+			var p := _pos(x, z)
+			p.y = H[z * F + x] - 0.05
+			var mi := _boulder(rng.randf_range(2.0, 3.0))
+			_place_voxels(root, mi, p, 0.0)
+			stones += 1
+	for s in spots:
+		s.y = _height_at(s) - 0.05
+		_place_voxels(root, _boulder(rng.randf_range(3.0, 6.0)), s, 0.0)
+	stats["boulders"] = spots.size() + stones
+
+
+# ---------------------------------------------------------------------------------------------
+# Scatter: grass tufts, flowers, pebbles
+
+
+func _multimesh(root: Node3D, mesh: Mesh, xf: Array, cols: Array, shadows: bool, shader := "res://corner/tuft.gdshader") -> void:
+	var mm := MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	mm.use_colors = true
+	mm.mesh = mesh
+	mm.instance_count = xf.size()
+	for k in xf.size():
+		mm.set_instance_transform(k, xf[k])
+		mm.set_instance_color(k, cols[k])
+	var mi := MultiMeshInstance3D.new()
+	mi.multimesh = mm
+	mi.material_override = _mat(shader)
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if shadows else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	root.add_child(mi)
+
+
+func _build_scatter(root: Node3D) -> void:
+	var noise := FastNoiseLite.new()
+	noise.seed = seed + 5
+	noise.frequency = 0.25
+	var box := BoxMesh.new()
+	box.size = Vector3.ONE
+	var tuft_xf: Array = []
+	var tuft_c: Array = []
+	var flower_xf: Array = []
+	var flower_c: Array = []
+	var pebble_xf: Array = []
+	var pebble_c: Array = []
+	var dry := Color(0.82, 0.68, 0.27)
+	var lush := Color(0.54, 0.60, 0.18)
+	var gold := Color(0.94, 0.78, 0.27)
+	var deep := Color(0.30, 0.42, 0.13)
+	var petals := [Color(0.74, 0.50, 0.86), Color(0.86, 0.66, 0.94), Color(0.97, 0.95, 0.86), Color(1.0, 0.92, 0.40)]
+	for z in F:
+		for x in F:
+			var i := z * F + x
+			var p := _pos(x, z)
+			var h := H[i]
+			if wet[i] == 1:
+				continue
+			# Pebbles along banks and at the feet of ledges.
+			var by_drop := false
+			for d in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
+				var nx: int = x + d.x
+				var nz: int = z + d.y
+				if nx >= 0 and nz >= 0 and nx < F and nz < F and (H[nz * F + nx] > h + 0.3 or wet[nz * F + nx] == 1):
+					by_drop = true
+			if by_drop and rng.randf() < 0.35:
+				var s := rng.randf_range(0.07, 0.16)
+				pebble_xf.append(Transform3D(Basis.from_scale(Vector3(s, s * 0.6, s * rng.randf_range(0.8, 1.3))), p + Vector3(rng.randf_range(-0.1, 0.1), h + s * 0.25, rng.randf_range(-0.1, 0.1))))
+				var c: Color = STONES[rng.randi() % 3]
+				pebble_c.append(c)
+			var cv := cover[i]
+			var patch := noise.get_noise_2d(p.x, p.z)
+			var per := int(round(cv * 2.4 + rng.randf() * 0.6))
+			for _k in per:
+				var w := rng.randf_range(0.09, 0.15)
+				var tall := rng.randf_range(0.10, 0.26) * (0.7 + cv * 0.6)
+				var q := p + Vector3(rng.randf_range(-0.12, 0.12), h + tall * 0.5, rng.randf_range(-0.12, 0.12))
+				tuft_xf.append(Transform3D(Basis.from_scale(Vector3(w, tall, w)), q))
+				var c := dry.lerp(lush, clampf(green[i], 0.0, 1.0))
+				if patch > 0.25:
+					c = c.lerp(gold, 0.6)
+				elif patch < -0.3:
+					c = c.lerp(deep, 0.5)
+				var r := rng.randf()
+				c = c * (0.82 + 0.3 * r)
+				c.a = 1.0
+				tuft_c.append(c)
+			# Flowers in drifts.
+			var drift := noise.get_noise_2d(p.x * 1.7 + 100.0, p.z * 1.7)
+			if drift > 0.18 and rng.randf() < (drift - 0.18) * 3.0 and cv > 0.2:
+				var s := rng.randf_range(0.07, 0.11)
+				var kind := 0 if drift > 0.42 else (2 if drift < 0.28 else 1)
+				if noise.get_noise_2d(p.x * 0.6, p.z * 0.6 + 50.0) > 0.25:
+					kind = 3
+				flower_xf.append(Transform3D(Basis.from_scale(Vector3(s, s, s)), p + Vector3(rng.randf_range(-0.1, 0.1), h + rng.randf_range(0.14, 0.26), rng.randf_range(-0.1, 0.1))))
+				flower_c.append(petals[kind] * (0.9 + 0.2 * rng.randf()))
+	_multimesh(root, box, tuft_xf, tuft_c, false)
+	_multimesh(root, box, flower_xf, flower_c, false)
+	_multimesh(root, box, pebble_xf, pebble_c, true, "res://corner/voxel.gdshader")
+	stats["tufts"] = tuft_xf.size()
+	stats["flowers"] = flower_xf.size()
+	stats["pebbles"] = pebble_xf.size()
+
+
+# ---------------------------------------------------------------------------------------------
+# Stills and frame times
+
+
+func _capture() -> void:
+	DirAccess.make_dir_recursive_absolute(capture_dir)
+	var shots := [
+		["corner", 3, 0.0, Vector2.ZERO],
+		["corner-turned", 3, 90.0, Vector2.ZERO],
+		["close", 5, 0.0, Vector2.ZERO],
+		["whole", 1, 0.0, Vector2.ZERO],
+	]
+	# Close-up on a fall if there is one.
+	var fall_at := Vector3.ZERO
+	if not falls.is_empty():
+		fall_at = falls[falls.size() / 2][0]
+	var base_yaw := yaw_deg
+	var base_focus := focus
+	for s in shots:
+		zoom_i = s[1]
+		yaw_deg = base_yaw + s[2]
+		focus = base_focus
+		if s[0] == "close" and not falls.is_empty():
+			focus = fall_at
+		_place_camera()
+		for _f in 8:
+			await RenderingServer.frame_post_draw
+		var img := get_viewport().get_texture().get_image()
+		img.save_png(capture_dir.path_join(s[0] + ".png"))
+		post.set_shader_parameter("grade", false)
+		post.set_shader_parameter("blur_px", 0.0)
+		for _f in 3:
+			await RenderingServer.frame_post_draw
+		if s[0] == "corner":
+			get_viewport().get_texture().get_image().save_png(capture_dir.path_join("corner-raw.png"))
+		post.set_shader_parameter("grade", true)
+		post.set_shader_parameter("blur_px", 4.0)
+	print("corner: stills saved to ", capture_dir)
+	get_tree().quit()
+
+
+func _bench() -> void:
+	DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_DISABLED)
+	Engine.max_fps = 0
+	fps_label.visible = false
+	for _f in 30:
+		await get_tree().process_frame
+	var times := PackedFloat32Array()
+	var prims := 0
+	var calls := 0
+	var t0 := Time.get_ticks_usec()
+	var last := t0
+	var start_focus := focus
+	while (Time.get_ticks_usec() - t0) < bench_s * 1e6:
+		await get_tree().process_frame
+		var now := Time.get_ticks_usec()
+		times.append((now - last) / 1000.0)
+		last = now
+		var t := (now - t0) / 1e6
+		focus = start_focus + Vector3(sin(t * 0.5) * 6.0, 0, cos(t * 0.35) * 6.0)
+		_place_camera()
+		prims = maxi(prims, int(Performance.get_monitor(Performance.RENDER_TOTAL_PRIMITIVES_IN_FRAME)))
+		calls = maxi(calls, int(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME)))
+	var sorted := times.duplicate()
+	sorted.sort()
+	var avg := 0.0
+	for v in times:
+		avg += v
+	avg /= maxf(times.size(), 1)
+	var p99: float = sorted[int(sorted.size() * 0.99)]
+	print("corner bench: %d frames in %.1f s, window %s, render %s" % [times.size(), bench_s, get_window().size, LOW_RES])
+	print("corner bench: average %.2f ms (%.0f fps), median %.2f ms, slowest 1%% %.2f ms (%.0f fps)" % [avg, 1000.0 / avg, sorted[sorted.size() / 2], p99, 1000.0 / p99])
+	print("corner bench: up to %d triangles and %d draw calls a frame" % [prims, calls])
+	print("corner bench: video adapter ", RenderingServer.get_video_adapter_name(), " / ", RenderingServer.get_video_adapter_vendor())
+	get_tree().quit()
