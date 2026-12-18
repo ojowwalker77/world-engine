@@ -19,7 +19,7 @@ extends Control
 var CELLS := 12            ## corner side, in sim cells (4 m); a specimen uses a smaller block
 const SUB := 16            ## fine columns per sim cell: 0.25 m columns
 const LEDGE_MIN := 1.9     ## metres of fall per ledge, at least
-const EXAG_MAX := 2.0      ## gentle relief is drawn up to this many times its true height, so ledges read
+const EXAG_MAX := 1.0      ## gentle relief is drawn up to this many times its true height (1: true to scale)
 const DRAWN_MAX := 12.0    ## exaggeration stops once the corner's drawn relief reaches this, metres
 const LEDGES_MAX := 6      ## steeper corners get taller ledges rather than more of them
 const BLOCK := 4           ## ledge outlines step in blocks of this many fine columns (1 m)
@@ -462,12 +462,14 @@ func _build_corner() -> void:
 	wind_to = -(from_step[int(view.get_day(day).get("wind_from", 6)) % 8] as Vector2).normalized()
 	var reed_cells: PackedByteArray = view.get_reed(day)
 	var reed_age: PackedByteArray = view.get_age(day, "reed")
+	var grass_age: PackedByteArray = view.get_age(day, "grass")
 	reed_img = Image.create(m, m, false, Image.FORMAT_RGB8)
 	for z in m:
 		for x in m:
 			var ri := clampi(window.y - 1 + z, 0, n - 1) * n + clampi(window.x - 1 + x, 0, n - 1)
-			# R: the share of the cell reeds hold; G: their stand's mean age, years / 255.
-			reed_img.set_pixel(x, z, Color(reed_cells[ri] / 255.0 if ri < reed_cells.size() else 0.0, reed_age[ri] / 255.0 if ri < reed_age.size() else 0.0, 0))
+			# R: the share of the cell reeds hold; G: their stand's mean age, years / 255;
+			# B: the grass's mean age, years / 255.
+			reed_img.set_pixel(x, z, Color(reed_cells[ri] / 255.0 if ri < reed_cells.size() else 0.0, reed_age[ri] / 255.0 if ri < reed_age.size() else 0.0, grass_age[ri] / 255.0 if ri < grass_age.size() else 0.0))
 	var cs := _sample(n, func(i): return frame[i * 4] / 255.0)
 	var gs := _sample(n, func(i): return frame[i * 4 + 3] / 255.0)
 	rocky_s = _sample(n, func(i): return float(outcrop[i]))
@@ -1737,7 +1739,10 @@ func _build_scatter(root: Node3D, grass: PackedFloat32Array, rock := PackedFloat
 			var per := int(density + rng.randf())
 			if per > 0:
 				var growth := cv * room * (0.55 + 0.45 * green[i])
-				var height := (0.09 + growth * (0.09 + patch * 0.13)) * exposed
+				# Full height for the grass's age (the sim's growth curve), as much of it as
+				# this spot's soil, water and season let it reach.
+				var full: float = view.get_plant_size("grass", _cell_at(reed_img, p).b * 255.0).x if reed_img != null else 0.6
+				var height := full * (0.3 + 0.7 * growth) * (0.8 + 0.2 * patch) * exposed
 				var blade := dry.lerp(lush, green[i])
 				blade = blade.lerp(gold, (1.0 - patch) * (1.0 - growth) * 0.48)
 				blade = blade.lerp(deep, patch * growth * 0.68)
@@ -1747,7 +1752,7 @@ func _build_scatter(root: Node3D, grass: PackedFloat32Array, rock := PackedFloat
 				if bc > 0:
 					blade = blade.lerp(CHAR, 0.92 if bc == 255 else 0.92 * (1.0 - bc / 240.0))
 				for _k in per:
-					var w := rng.randf_range(0.11, 0.15)
+					var w := rng.randf_range(0.07, 0.1)
 					var tall := height * rng.randf_range(0.93, 1.07)
 					var q := p + Vector3(rng.randf_range(-0.12, 0.12), h + tall * 0.5, rng.randf_range(-0.12, 0.12))
 					tuft_xf.append(Transform3D(Basis.from_scale(Vector3(w, tall, w)), q))
