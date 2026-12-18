@@ -1,5 +1,6 @@
 // Shows the low-resolution render with hard pixels, then: a light tilt-shift blur toward the
-// top and bottom (a miniature seen up close), a soft glow off bright parts, a warm golden grade
+// top and bottom (a miniature seen up close), a soft glow off bright parts, the grade for the
+// moment's light (a colour lookup table the light rig builds: exposure, colour cast, saturation)
 // and a vignette.
 shader_type canvas_item;
 
@@ -15,6 +16,11 @@ uniform bool grade = true;
 // off. Thicker toward the far edge, where there is more air between the eye and the ground.
 uniform float dust_haze = 0.0;
 uniform vec3 dust_colour = vec3(0.80, 0.68, 0.50);
+// The grade: 16 slices of 16x16 side by side (see SkyLight.lut). Glow colour follows the light.
+uniform sampler2D lut : filter_linear, repeat_disable;
+uniform bool has_lut = false;
+uniform vec3 glow_colour = vec3(1.0, 0.85, 0.55);
+uniform vec3 air_colour = vec3(0.88, 0.80, 0.85);  // the far air, the sky low over the horizon
 
 const vec2 DISK[12] = vec2[](
 	vec2(-0.326, -0.406), vec2(-0.840, -0.074), vec2(-0.696, 0.457), vec2(-0.203, 0.621),
@@ -23,6 +29,17 @@ const vec2 DISK[12] = vec2[](
 
 vec3 tap(sampler2D t, vec2 uv) {
 	return texture(t, uv).rgb;
+}
+
+vec3 graded(vec3 c) {
+	float b = c.b * 15.0;
+	float b0 = floor(b);
+	float b1 = min(b0 + 1.0, 15.0);
+	float x = c.r * 15.0 + 0.5;
+	float y = (c.g * 15.0 + 0.5) / 16.0;
+	vec3 s0 = texture(lut, vec2((b0 * 16.0 + x) / 256.0, y)).rgb;
+	vec3 s1 = texture(lut, vec2((b1 * 16.0 + x) / 256.0, y)).rgb;
+	return mix(s0, s1, b - b0);
 }
 
 void fragment() {
@@ -47,17 +64,20 @@ void fragment() {
 			vec3 s = tap(TEXTURE, uv + DISK[i] * 3.0 / low_res);
 			g += max(s - 0.62, 0.0);
 		}
-		col += g / 6.0 * glow * vec3(1.0, 0.85, 0.55);
-		float lum = dot(col, vec3(0.299, 0.587, 0.114));
-		col = mix(vec3(lum), col, saturation);
-		col = (col - 0.5) * contrast + 0.5;
-		// Leave room for detail in the bright grass. Cool the darkest steps.
-		col -= max(col - 0.78, 0.0) * 0.36;
-		col += vec3(0.035, 0.016, -0.019) * smoothstep(0.4, 0.9, lum);
-		col += vec3(0.048, 0.024, 0.092) * (1.0 - smoothstep(0.12, 0.44, lum));
+		col += g / 6.0 * glow * glow_colour;
+		if (has_lut) {
+			col = graded(clamp(col, 0.0, 1.0));
+		} else {
+			float lum = dot(col, vec3(0.299, 0.587, 0.114));
+			col = mix(vec3(lum), col, saturation);
+			col = (col - 0.5) * contrast + 0.5;
+			col -= max(col - 0.78, 0.0) * 0.36;
+			col += vec3(0.035, 0.016, -0.019) * smoothstep(0.4, 0.9, lum);
+			col += vec3(0.048, 0.024, 0.092) * (1.0 - smoothstep(0.12, 0.44, lum));
+		}
 		// A few narrow bands of pale air over the far edge.
 		float haze = floor(5.0 * (1.0 - smoothstep(0.0, 0.33, uv.y)));
-		col = mix(col, vec3(0.88, 0.80, 0.85), blur_px > 0.0 ? haze * 0.028 : 0.0);
+		col = mix(col, air_colour, blur_px > 0.0 ? haze * 0.028 : 0.0);
 		vec2 v = uv - 0.5;
 		col *= 1.0 - dot(v, v) * 0.55;
 	}
