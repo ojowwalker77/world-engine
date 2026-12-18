@@ -94,6 +94,7 @@ var keep_window := false           ## stepping through days keeps the same corne
 var hud: Label                     ## the date, weather and what lies in this corner
 var panel: PanelContainer          ## land inputs, to rebuild the land from them
 var busy := false
+var quake_live := 0.0              ## seconds of shaking left from today's quake, live corner only
 var fps_label: Label
 var stats := {}
 var rng := RandomNumberGenerator.new()
@@ -173,6 +174,12 @@ func _process(delta: float) -> void:
 	if Input.is_key_pressed(KEY_S) or Input.is_key_pressed(KEY_DOWN): mv.y += 1
 	if mv != Vector2.ZERO:
 		_pan(mv * delta * 12.0)
+	if quake_live > 0.0:
+		quake_live -= delta
+		_place_camera()
+		if quake_live > 0.0:
+			var k := minf(quake_live, 1.0) * 0.25
+			cam.position += Vector3(sin(Time.get_ticks_msec() * 0.071), sin(Time.get_ticks_msec() * 0.053) * 0.5, cos(Time.get_ticks_msec() * 0.067)) * k
 	if fps_label.visible:
 		fps_label.text = "%d fps  ·  %.1f ms  ·  %dk triangles  ·  %d draw calls" % [
 			Engine.get_frames_per_second(), 1000.0 / maxf(Engine.get_frames_per_second(), 1.0),
@@ -434,6 +441,7 @@ func _build_corner() -> void:
 	_build_springs(root, n, springs)
 	if not bare:
 		_build_scatter(root, cs, _sample(n, func(i): return float(outcrop[i])))
+	_build_live_events(root, n, frame)
 	var t4 := Time.get_ticks_msec()
 	print("corner: sim %d ms, fields %d ms, ground+water %d ms, plants+scatter %d ms" % [t_sim, t2 - t1, t3 - t2, t4 - t3])
 	# What emerged, map-wide and in this corner, for labelling stills.
@@ -450,6 +458,7 @@ func _build_corner() -> void:
 			var w: int = frame[i * 4 + 1]
 			if w >= 128: water_here["open"] += 1
 			elif w == 80: water_here["salt"] += 1
+			elif w == 112: water_here["flooded"] = water_here.get("flooded", 0) + 1
 			elif w == 48: water_here["marsh"] += 1
 			elif w >= 16: water_here["dry_bed"] += 1
 	var cov := 0.0
@@ -996,6 +1005,9 @@ func _build_water(root: Node3D, hs := PackedFloat32Array(), speeds := PackedFloa
 	var mi := MeshInstance3D.new()
 	mi.mesh = q.mesh()
 	mi.material_override = _mat("res://corner/water.gdshader")
+	if specimen == "" and int(view.get_day(day).get("flood_cm", 0)) > 0:
+		# In flood the brook carries the soil it tore up.
+		_muddy(mi.material_override)
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	root.add_child(mi)
 	# One cloud and a handful of sunlit drops per metre of falling water.
@@ -2025,11 +2037,11 @@ func _build_flood(root: Node3D) -> void:
 
 ## A lightning strike on the highest spot of the cell: a jagged bolt with side forks from the
 ## cloud base, a white flash, and the storm's dim light.
-func _build_strike(root: Node3D) -> void:
+func _build_strike(root: Node3D, at := Vector3.ZERO) -> void:
 	sun.light_energy *= 0.35
 	sun.light_color = Color(0.78, 0.84, 1.0)
 	env.background_color = Color(0.30, 0.31, 0.35)
-	var top := Vector3(0.0, _height_at(Vector3.ZERO), 0.0)
+	var top := Vector3(at.x, _height_at(at), at.z)
 	var bolt := {}
 	var core := Color(1.0, 1.0, 1.0)
 	var halo := Color(0.78, 0.82, 1.0)
@@ -2344,6 +2356,8 @@ func _next_event() -> void:
 
 func _rebuild_corner(same_place: bool) -> void:
 	busy = true
+	env.background_color = Color(0.93, 0.80, 0.55)
+	quake_live = 0.0
 	hud.text = "Building day %d..." % day
 	await get_tree().process_frame
 	await get_tree().process_frame
@@ -2373,7 +2387,7 @@ func _update_hud() -> void:
 		lines.append("Today: " + ", ".join(ev))
 	var water: Dictionary = emerged.get("corner_water_cells", {})
 	var here := []
-	for k in ["open", "marsh", "dry_bed", "salt", "spring"]:
+	for k in ["open", "flooded", "marsh", "dry_bed", "salt", "spring"]:
 		if int(water.get(k, 0)) > 0:
 			here.append("%s %d" % [k.replace("_", " "), water[k]])
 	if here.size() > 0:
@@ -2456,3 +2470,62 @@ func _regrow(sliders: Dictionary) -> void:
 	built = false
 	hud.text = "Growing the land (a few seconds)..."
 	view.start_valley()
+
+
+
+## What the day's weather did inside this corner, drawn live: a lightning strike that landed here,
+## flood water over the cells the sim flooded, and a quake shakes the view.
+func _build_live_events(root: Node3D, n: int, frame: PackedByteArray) -> void:
+	var info: Dictionary = view.get_day(day)
+	for cell in info.get("lightning", PackedInt32Array()):
+		var cx: int = cell % n - window.x
+		var cz: int = cell / n - window.y
+		if cx < 0 or cz < 0 or cx >= CELLS or cz >= CELLS:
+			continue
+		# The sim sends a strike to the highest spot; here, the cell's highest fine column.
+		var best := _pos(cx * SUB, cz * SUB)
+		var hi := -1e9
+		for z in range(cz * SUB, cz * SUB + SUB):
+			for x in range(cx * SUB, cx * SUB + SUB):
+				if H[z * F + x] > hi:
+					hi = H[z * F + x]
+					best = _pos(x, z)
+		_build_strike(root, best)
+		stats["live_strike"] = true
+		break
+	# Flood: shallow brown water over every fine column of a flooded cell, grass tips showing through.
+	var q := Quads.new()
+	var hc := C * 0.5
+	var flooded := 0
+	for z in F:
+		for x in F:
+			var i := z * F + x
+			if wet[i] == 1:
+				continue
+			var cell := (window.y + z / SUB) * n + window.x + x / SUB
+			if frame[cell * 4 + 1] != 112:
+				continue
+			var p := _pos(x, z)
+			var y := H[i] + 0.28
+			# It runs off downhill, slowly: the crests drift that way.
+			q.add(Vector3(p.x - hc, y, p.z - hc), Vector3(p.x + hc, y, p.z - hc), Vector3(p.x + hc, y, p.z + hc), Vector3(p.x - hc, y, p.z + hc), Vector3.UP, Color(0.6, 0.15, 0, 1), -uphill.normalized() * 0.35)
+			flooded += 1
+	if flooded > 0:
+		var mi := MeshInstance3D.new()
+		mi.mesh = q.mesh()
+		var mat := _mat("res://corner/water.gdshader")
+		_muddy(mat)
+		mi.material_override = mat
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		root.add_child(mi)
+		stats["live_flooded_columns"] = flooded
+	var mag: float = info.get("quake", 0.0)
+	if mag > 0.0 and capture_dir == "":
+		quake_live = 2.0 + mag
+		stats["live_quake"] = mag
+
+
+func _muddy(mat: ShaderMaterial) -> void:
+	mat.set_shader_parameter("shallow", Color(0.72, 0.58, 0.38))
+	mat.set_shader_parameter("deep", Color(0.46, 0.34, 0.20))
+	mat.set_shader_parameter("foam", Color(0.88, 0.80, 0.64))
