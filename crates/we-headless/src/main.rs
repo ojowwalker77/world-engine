@@ -1,6 +1,9 @@
 //! Zero-player run: world-engine alone, headless, no game loaded.
 //!
-//!   we-headless [--seed N] [--ticks N] [--drifters N] [--record FILE] [--replay FILE]
+//!   we-headless [--seed N] [--ticks N] [--drifters N] [--land N] [--map DIR]
+//!               [--record FILE] [--replay FILE]
+//!
+//! `--land N` makes an N x N cell land (0 for none); `--map DIR` writes pictures of it.
 //!
 //! Prints the final tick, the world hash and one hash per plugin. Two runs with the same seed
 //! (or a run and the replay of its log) must print the same hashes on every machine.
@@ -10,11 +13,16 @@ use std::time::Instant;
 
 use we_core::prelude::*;
 use we_world::drift::Drift;
+use we_world::land::{Land, LandConfig, LandPlugin};
+
+mod map;
 
 struct Args {
     seed: u64,
     ticks: u64,
     drifters: u32,
+    land: u32,
+    map: Option<String>,
     record: Option<String>,
     replay: Option<String>,
 }
@@ -24,6 +32,8 @@ fn parse() -> Result<Args, String> {
         seed: 1,
         ticks: 1_000,
         drifters: 64,
+        land: 128,
+        map: None,
         record: None,
         replay: None,
     };
@@ -34,11 +44,13 @@ fn parse() -> Result<Args, String> {
             "--seed" => a.seed = val()?.parse().map_err(|e| format!("--seed: {e}"))?,
             "--ticks" => a.ticks = val()?.parse().map_err(|e| format!("--ticks: {e}"))?,
             "--drifters" => a.drifters = val()?.parse().map_err(|e| format!("--drifters: {e}"))?,
+            "--land" => a.land = val()?.parse().map_err(|e| format!("--land: {e}"))?,
+            "--map" => a.map = Some(val()?),
             "--record" => a.record = Some(val()?),
             "--replay" => a.replay = Some(val()?),
             "-h" | "--help" => {
                 return Err("usage: we-headless [--seed N] [--ticks N] [--drifters N] \
-                            [--record FILE] [--replay FILE]"
+                            [--land N] [--map DIR] [--record FILE] [--replay FILE]"
                     .into());
             }
             other => return Err(format!("unknown argument {other}")),
@@ -47,13 +59,21 @@ fn parse() -> Result<Args, String> {
     Ok(a)
 }
 
-fn build(seed: u64, drifters: u32) -> Sim<NoGame> {
-    SimBuilder::new(seed)
-        .add_plugin(Drift {
-            initial: drifters,
-            ..Default::default()
-        })
-        .build()
+fn build(seed: u64, a: &Args) -> Sim<NoGame> {
+    let mut b = SimBuilder::new(seed);
+    if a.land > 0 {
+        b = b.add_plugin(LandPlugin {
+            config: LandConfig {
+                size: a.land,
+                ..Default::default()
+            },
+        });
+    }
+    b.add_plugin(Drift {
+        initial: a.drifters,
+        ..Default::default()
+    })
+    .build()
 }
 
 fn main() -> ExitCode {
@@ -74,14 +94,14 @@ fn main() -> ExitCode {
                 return ExitCode::FAILURE;
             }
         };
-        let mut sim = build(log.header.seed, args.drifters);
+        let mut sim = build(log.header.seed, &args);
         if let Err(e) = sim.replay(&log) {
             eprintln!("replay failed: {e}");
             return ExitCode::FAILURE;
         }
         sim
     } else {
-        let mut sim = build(args.seed, args.drifters);
+        let mut sim = build(args.seed, &args);
         sim.run(args.ticks);
         sim
     };
@@ -92,6 +112,23 @@ fn main() -> ExitCode {
     {
         eprintln!("{path}: {e}");
         return ExitCode::FAILURE;
+    }
+
+    if let Some(dir) = &args.map {
+        let Some(land) = sim.world().get_resource::<Land>() else {
+            eprintln!("--map needs a land (--land N)");
+            return ExitCode::FAILURE;
+        };
+        let write = |name: &str, bytes: Vec<u8>| {
+            let path = std::path::Path::new(dir).join(name);
+            std::fs::create_dir_all(dir).and_then(|_| std::fs::write(&path, bytes))
+        };
+        if let Err(e) =
+            write("relief.png", map::relief(land)).and(write("rock.png", map::rock(land)))
+        {
+            eprintln!("{dir}: {e}");
+            return ExitCode::FAILURE;
+        }
     }
 
     let ticks = sim.tick().0;

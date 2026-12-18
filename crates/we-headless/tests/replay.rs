@@ -6,6 +6,17 @@
 use serde::{Deserialize, Serialize};
 use we_core::prelude::*;
 use we_world::drift::{Cell, Drift, Drifter};
+use we_world::land::{LandConfig, LandPlugin};
+
+fn small_land() -> LandPlugin {
+    LandPlugin {
+        config: LandConfig {
+            size: 48,
+            erosion_steps: 30,
+            ..Default::default()
+        },
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 enum TestCmd {
@@ -48,6 +59,7 @@ impl Plugin for TestGame {
 
 fn build(seed: u64) -> Sim<TestCmd> {
     SimBuilder::new(seed)
+        .add_plugin(small_land())
         .add_plugin(Drift {
             initial: 32,
             half_extent: 16,
@@ -155,15 +167,19 @@ fn replay_refuses_a_different_world() {
 #[test]
 fn adding_a_plugin_does_not_shift_world_dice() {
     // The drift plugin's own state must not depend on whether a game plugin is loaded.
-    let mut alone: Sim<TestCmd> = SimBuilder::new(11).add_plugin(Drift::default()).build();
+    let mut alone: Sim<TestCmd> = SimBuilder::new(11)
+        .add_plugin(small_land())
+        .add_plugin(Drift::default())
+        .build();
     let mut with_game = build_default_drift_with_game(11);
     alone.run(100);
     with_game.run(100);
-    assert_eq!(alone.plugin_hashes()[0], with_game.plugin_hashes()[0]);
+    assert_eq!(alone.plugin_hashes()[..2], with_game.plugin_hashes()[..2]);
 }
 
 fn build_default_drift_with_game(seed: u64) -> Sim<TestCmd> {
     SimBuilder::new(seed)
+        .add_plugin(small_land())
         .add_plugin(Drift::default())
         .add_plugin(TestGame)
         .build()
@@ -178,4 +194,4 @@ fn golden_world_hash() {
     play(&mut sim, 500);
     assert_eq!(format!("{:016x}", sim.state_hash()), GOLDEN);
 }
-const GOLDEN: &str = "ed68588853c3a64b";
+const GOLDEN: &str = "e60ff97b98229f9b";
