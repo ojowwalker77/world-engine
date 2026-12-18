@@ -1,13 +1,17 @@
 //! Zero-player run: world-engine alone, headless, no game loaded.
 //!
 //!   we-headless [--seed N] [--ticks N] [--drifters N] [--land N] [--valley | --rift] [--map DIR]
-//!               [--plants YEARS] [--latitude DEG] [--record FILE] [--replay FILE]
+//!               [--plants YEARS] [--latitude DEG] [--record FILE] [--replay FILE] [--sound DIR]
 //!
 //! `--land N` makes an N x N cell land (0 for none): a patch about 500 m across (4 m cells), or
 //! with `--valley` a valley 2.5 km across (20 m cells), or with `--rift` a region with sea,
 //! upland, fault and rift, with day-by-day weather on it (24 ticks a day). `--map DIR`
 //! writes pictures of it. Plants grow on it, first for `--plants YEARS` (default 60) on the
 //! average year from bare ground, then day by day under the weather (`--plants 0`: start bare).
+//!
+//! `--sound DIR` lives one more year after the run and writes footsteps on the grounds this
+//! world has (bare rock, loose dry soil, mud, grass, snow, stream) as WAV files, plus
+//! `grounds.json` saying which cell and day each came from.
 //!
 //! Prints the final tick, the world hash and one hash per plugin. Two runs with the same seed
 //! (or a run and the replay of its log) must print the same hashes on every machine.
@@ -22,6 +26,7 @@ use we_world::life::plants::{self, Plants, PlantsConfig, PlantsPlugin};
 use we_world::weather::{Weather, WeatherPlugin};
 
 mod map;
+mod sound;
 
 struct Args {
     seed: u64,
@@ -35,6 +40,7 @@ struct Args {
     map: Option<String>,
     record: Option<String>,
     replay: Option<String>,
+    sound: Option<String>,
 }
 
 fn parse() -> Result<Args, String> {
@@ -50,6 +56,7 @@ fn parse() -> Result<Args, String> {
         map: None,
         record: None,
         replay: None,
+        sound: None,
     };
     let mut it = std::env::args().skip(1);
     while let Some(flag) = it.next() {
@@ -68,9 +75,10 @@ fn parse() -> Result<Args, String> {
             "--map" => a.map = Some(val()?),
             "--record" => a.record = Some(val()?),
             "--replay" => a.replay = Some(val()?),
+            "--sound" => a.sound = Some(val()?),
             "-h" | "--help" => {
                 return Err("usage: we-headless [--seed N] [--ticks N] [--drifters N] \
-                            [--land N] [--valley] [--rift] [--plants YEARS] [--latitude DEG] [--map DIR] [--record FILE] [--replay FILE]"
+                            [--land N] [--valley] [--rift] [--plants YEARS] [--latitude DEG] [--map DIR] [--record FILE] [--replay FILE] [--sound DIR]"
                     .into());
             }
             other => return Err(format!("unknown argument {other}")),
@@ -177,6 +185,16 @@ fn main() -> ExitCode {
         if let Err(e) = all.into_iter().try_for_each(|(name, png)| write(name, png)) {
             eprintln!("{dir}: {e}");
             return ExitCode::FAILURE;
+        }
+    }
+
+    if let Some(dir) = &args.sound {
+        match sound::write(&mut sim, dir) {
+            Ok(files) => println!("sound     {} files in {dir}", files.len()),
+            Err(e) => {
+                eprintln!("{e}");
+                return ExitCode::FAILURE;
+            }
         }
     }
 

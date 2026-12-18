@@ -1127,6 +1127,7 @@ dependencies = [
  "bevy_ecs",
  "serde",
  "we-core",
+ "we-sound",
  "we-world",
 ]
 
@@ -1135,6 +1136,13 @@ name = "we-scene"
 version = "0.1.0"
 dependencies = [
  "we-core",
+ "we-world",
+]
+
+[[package]]
+name = "we-sound"
+version = "0.1.0"
+dependencies = [
  "we-world",
 ]
 
