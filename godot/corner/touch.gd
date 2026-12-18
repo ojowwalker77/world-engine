@@ -81,7 +81,7 @@ func _unhandled_input(e: InputEvent) -> void:
 			down_at = 0
 		if fingers.size() == 3 and t.pressed:
 			three_at = Time.get_ticks_msec()
-		elif fingers.is_empty() and three_at > 0 and Time.get_ticks_msec() - three_at < 350:
+		elif fingers.is_empty() and three_at > 0 and Time.get_ticks_msec() - three_at < 500:
 			corner.fps_label.visible = not corner.fps_label.visible
 			three_at = 0
 		_reset_pair()
