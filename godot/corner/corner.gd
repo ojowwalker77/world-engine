@@ -339,7 +339,9 @@ func _build_corner() -> void:
 		for x in m:
 			var si := clampi(window.y - 1 + z, 0, n - 1) * n + clampi(window.x - 1 + x, 0, n - 1)
 			var v := snow_cells[si] / 255.0 if si < snow_cells.size() else 0.0
-			snow_img.set_pixel(x, z, Color(v, v, v))
+			# G: a salt flat (the sim's salt water class).
+			var salt := 1.0 if frame[si * 4 + 1] == 80 else 0.0
+			snow_img.set_pixel(x, z, Color(v, salt, 0.0))
 	var cs := _sample(n, func(i): return frame[i * 4] / 255.0)
 	var gs := _sample(n, func(i): return frame[i * 4 + 3] / 255.0)
 	var t1 := Time.get_ticks_msec()
@@ -1391,6 +1393,13 @@ func _build_specimen() -> void:
 			get_tree().quit(1)
 			return
 		plinth = cols[key]
+		# A rock holds no steeper than its talus slope: soft salt or silt lies flat.
+		var talus: float = view.get_rock_talus()[key]
+		mound_m = minf(mound_m, talus * m * 4.0 * 0.5)
+		# Too soft to stand in a face at all: it lies as a flat bed, no ledges.
+		if talus < 0.2:
+			mound_m = 0.0
+			flat_plinth = true
 		# A plain mound, so the ledges and boulders the corner code makes stand on their own.
 		for z in m:
 			for x in m:
@@ -1439,7 +1448,7 @@ func _build_specimen() -> void:
 	soil_img = rock_img
 	snow_img = Image.create(m, m, false, Image.FORMAT_RGB8)
 	var sv := snow_mm / 255.0 if key == "snow" else 0.0
-	snow_img.fill(Color(sv, sv, sv))
+	snow_img.fill(Color(sv, 1.0 if key == "evaporite" else 0.0, 0.0))
 	window = Vector2i.ZERO
 	_make_fine_grid(hs, ws, cs, gs, bs, ms)
 	var root := Node3D.new()

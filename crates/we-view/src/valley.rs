@@ -316,6 +316,16 @@ impl ValleyView {
         d
     }
 
+    /// Each rock by key, with the steepest slope it holds before it slumps (rise over run).
+    #[func]
+    fn get_rock_talus(&self) -> VarDictionary {
+        let mut d = VarDictionary::new();
+        for r in we_world::land::Rock::ALL {
+            d.set(r.key(), r.talus());
+        }
+        d
+    }
+
     /// Snow lying on each cell on a recorded day, mm of water (capped at 255).
     #[func]
     fn get_snow(&self, day: i64) -> PackedByteArray {

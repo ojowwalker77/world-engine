@@ -109,10 +109,41 @@ vec3 stone_face(vec3 rockc, out float gap) {
 	return col;
 }
 
+// A salt flat: a white crust cracked into polygons whose rims push up as ridges, the plates
+// between them a little grey with dust, snapped to 5 cm like the rest.
+uniform vec3 salt_white : source_color = vec3(0.97, 0.96, 0.92);
+uniform vec3 salt_dust : source_color = vec3(0.72, 0.68, 0.62);
+vec3 salt_crust() {
+	vec2 q = floor(wp.xz / 0.05) * 0.05 + 0.025;
+	vec2 p = q / 0.9;
+	vec2 cell = floor(p);
+	float f1 = 9.0;
+	float f2 = 9.0;
+	vec2 id = vec2(0.0);
+	for (int j = -1; j <= 1; j++) {
+		for (int i = -1; i <= 1; i++) {
+			vec2 cc = cell + vec2(float(i), float(j));
+			vec2 o = cc + 0.2 + 0.6 * hash2(cc);
+			float d = length(p - o);
+			if (d < f1) { f2 = f1; f1 = d; id = cc; }
+			else if (d < f2) { f2 = d; }
+		}
+	}
+	float rim = 1.0 - smoothstep(0.04, 0.11, f2 - f1);
+	float foot = smoothstep(0.11, 0.16, f2 - f1) * (1.0 - smoothstep(0.16, 0.24, f2 - f1));
+	vec3 plate = mix(salt_dust, salt_white, 0.25 + 0.35 * hash(id) + 0.25 * f1);
+	plate *= 0.95 + 0.08 * hash(floor(q / 0.1));
+	plate *= 1.0 - 0.12 * foot;
+	return mix(plate, salt_white * 1.06, rim);
+}
+
 void fragment() {
 	vec3 c = COLOR.rgb;
 	vec3 col;
-	if (kind < 0.25) {
+	float salt = texture(snow_tex, (wp.xz - origin) / span).g;
+	if (kind < 0.25 && salt > 0.5) {
+		col = salt_crust();
+	} else if (kind < 0.25) {
 		col = grass_top(c);
 	} else if (kind < 0.45) {
 		// Brook bed: pebbles under the water.
