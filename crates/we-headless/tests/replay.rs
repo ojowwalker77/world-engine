@@ -1,0 +1,181 @@
+//! Seed + command log must reproduce the same world, tick for tick.
+//!
+//! The test game here is a stand-in for a real one: it defines its own command type and a plugin
+//! that reads it, without the engine knowing about it.
+
+use serde::{Deserialize, Serialize};
+use we_core::prelude::*;
+use we_world::drift::{Cell, Drift, Drifter};
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+enum TestCmd {
+    /// Put a walker at a cell.
+    Place { x: i32, y: i32 },
+    /// Remove the walker with this id, if it exists.
+    Remove { id: u64 },
+}
+
+struct TestGame;
+
+fn apply_test_commands(
+    inbox: Res<Inbox<TestCmd>>,
+    mut ids: ResMut<IdAllocator>,
+    q: Query<(Entity, &StableId), With<Drifter>>,
+    mut commands: Commands,
+) {
+    for (_, cmd) in inbox.iter() {
+        match cmd {
+            TestCmd::Place { x, y } => {
+                commands.spawn((ids.alloc(), Drifter, Cell { x: *x, y: *y }));
+            }
+            TestCmd::Remove { id } => {
+                if let Some((e, _)) = q.iter().find(|(_, s)| s.0 == *id) {
+                    commands.entity(e).despawn();
+                }
+            }
+        }
+    }
+}
+
+impl Plugin for TestGame {
+    fn name(&self) -> &'static str {
+        "test.game"
+    }
+    fn build(&self, app: &mut SimApp) {
+        app.add_systems(Phase::Input, apply_test_commands);
+    }
+}
+
+fn build(seed: u64) -> Sim<TestCmd> {
+    SimBuilder::new(seed)
+        .add_plugin(Drift {
+            initial: 32,
+            half_extent: 16,
+        })
+        .add_plugin(TestGame)
+        .build()
+}
+
+/// A scripted "player": commands at a few ticks, plus engine commands that must not touch state.
+fn play(sim: &mut Sim<TestCmd>, ticks: u64) -> Vec<u64> {
+    let mut hashes = Vec::new();
+    for t in 0..ticks {
+        if t % 7 == 3 {
+            sim.submit_game(
+                Source::Player(0),
+                TestCmd::Place {
+                    x: t as i32 % 5,
+                    y: -2,
+                },
+            );
+        }
+        if t == 40 {
+            sim.submit_game(Source::Player(1), TestCmd::Remove { id: 3 });
+            sim.submit(Source::Engine, Body::Engine(EngineCmd::SetSpeed(4)));
+        }
+        if t == 41 {
+            sim.submit_game(Source::Dreamer(9), TestCmd::Place { x: 0, y: 0 });
+        }
+        sim.step();
+        hashes.push(sim.state_hash());
+    }
+    hashes
+}
+
+#[test]
+fn replay_reproduces_every_tick() {
+    let mut live = build(2026);
+    let live_hashes = play(&mut live, 200);
+
+    let bytes = live.log().to_bytes().unwrap();
+    let log = CommandLog::<TestCmd>::from_bytes(&bytes).unwrap();
+    assert_eq!(&log, live.log());
+    assert_eq!(log.end_tick, 200);
+
+    // Replay tick by tick and compare each hash, so a failure says which tick drifted.
+    let mut replayed = build(2026);
+    for t in 0..log.end_tick {
+        for c in log.at(t) {
+            replayed.submit(c.from, c.body.clone());
+        }
+        replayed.step();
+        assert_eq!(
+            replayed.state_hash(),
+            live_hashes[t as usize],
+            "drift at tick {t}"
+        );
+    }
+    assert_eq!(replayed.plugin_hashes(), live.plugin_hashes());
+    assert_eq!(replayed.speed(), 4);
+
+    // And the one-call path.
+    let mut again = build(2026);
+    again.replay(&log).unwrap();
+    assert_eq!(again.state_hash(), live.state_hash());
+    assert_eq!(again.log(), live.log());
+}
+
+#[test]
+fn commands_change_the_world_and_seeds_matter() {
+    let mut a = build(1);
+    let mut b = build(1);
+    a.run(50);
+    play(&mut b, 50);
+    assert_ne!(a.state_hash(), b.state_hash(), "commands had no effect");
+
+    let mut c = build(2);
+    c.run(50);
+    assert_ne!(a.state_hash(), c.state_hash(), "seed had no effect");
+}
+
+#[test]
+fn engine_commands_do_not_touch_world_state() {
+    let mut a = build(5);
+    let mut b = build(5);
+    b.submit(Source::Engine, Body::Engine(EngineCmd::Pause));
+    b.submit(Source::Engine, Body::Engine(EngineCmd::SetSpeed(8)));
+    a.run(30);
+    b.run(30);
+    assert_eq!(a.state_hash(), b.state_hash());
+    assert!(b.paused());
+}
+
+#[test]
+fn replay_refuses_a_different_world() {
+    let mut live = build(3);
+    play(&mut live, 20);
+
+    let mut other_seed = build(4);
+    assert!(other_seed.replay(live.log()).is_err());
+
+    let mut other_plugins: Sim<TestCmd> = SimBuilder::new(3).add_plugin(TestGame).build();
+    assert!(other_plugins.replay(live.log()).is_err());
+}
+
+#[test]
+fn adding_a_plugin_does_not_shift_world_dice() {
+    // The drift plugin's own state must not depend on whether a game plugin is loaded.
+    let mut alone: Sim<TestCmd> = SimBuilder::new(11).add_plugin(Drift::default()).build();
+    let mut with_game = build_default_drift_with_game(11);
+    alone.run(100);
+    with_game.run(100);
+    assert_eq!(alone.plugin_hashes()[0], with_game.plugin_hashes()[0]);
+}
+
+fn build_default_drift_with_game(seed: u64) -> Sim<TestCmd> {
+    SimBuilder::new(seed)
+        .add_plugin(Drift::default())
+        .add_plugin(TestGame)
+        .build()
+}
+
+/// Golden hash: the same seed must give this exact world on every machine (CI runs this on
+/// Apple silicon and x86). If an intended change moves it, update the constant in the same commit
+/// and say why; old replays will no longer match.
+#[test]
+fn golden_world_hash() {
+    let mut sim = build(2026);
+    play(&mut sim, 500);
+    assert_eq!(format!("{:016x}", sim.state_hash()), GOLDEN);
+}
+const GOLDEN: &str = "ed68588853c3a64b";
