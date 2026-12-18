@@ -10,8 +10,8 @@ extends Control
 ## pixels, a tilt-shift blur, a glow and a golden grade.
 ##
 ## Around the corner the rest of the land is drawn too, out to the map's edge (see `_build_far`):
-## the sim's ground cell by cell, its water and its trees, plainer than the corner. Zoom out to see
-## the whole land; pan off the corner and it is built again where the view stopped.
+## the sim's ground cell by cell, its water and its trees, plainer than the corner. The widest zoom
+## stops at about 80 m across; pan off the corner and it is built again where the view stopped.
 ##
 ## Keys: Q/E turn, mouse wheel, pinch or +/- zoom (a quick glide between stops), drag or WASD to pan, G toggle the grade and blur,
 ## F toggle the frame-rate readout, [ and ] step a day (with shift, a month), N jump to the next
@@ -27,7 +27,7 @@ extends Control
 ## `--scarp` opens on the fault scarp, looking at its wall. `--ash-push N` / `--quake-push N` push
 ## the odds of ash falls and quakes as a card would (permille); `--after-event KEY` opens a few
 ## days (`--plus N`, default 3) after the first event of that key, e.g. `ash_fall`.
-## `--zoom N` starts at zoom stop N (0 the widest, over the whole land).
+## `--zoom N` starts at zoom stop N (0 the widest, about 80 m across; pan to see the rest of the land).
 ## Herds walk in and out over the land's edges (see the sim's herds): `--find-herd zebra` (or
 ## `gazelle`, `any`) opens on the first corner with such a herd in it at the shown hour, from
 ## `--day` on; `--herd-push N` makes herds come N permille more often, as a card would.
@@ -51,6 +51,7 @@ const ZOOMS := [8.0, 12.0, 16.0, 22.0, 30.0, 44.0]  ## low-res pixels per metre
 const PITCH_DEG := 38.0   ## specimens; the corner's pitch goes with the zoom (PITCH_FAR..PITCH_NEAR)
 const PITCH_FAR := 56.0   ## the widest view looks down steeply, like a map
 const PITCH_NEAR := 34.0  ## the closest leans over, so trunks and slopes stand up
+const PPU_WIDEST := 8.0   ## low-res pixels per metre at the widest stop allowed: about 80 m across the screen
 const PPU_NEAR := 44.0    ## low-res pixels per metre at the closest stop
 const EDGE_M := 1.0       ## the view stops this far inside the block's cut edges, metres
 const ZOOM_RATE := 14.0   ## how fast the view glides to a new zoom stop, per second
@@ -201,6 +202,9 @@ var find_herd := ""                ## --find-herd SPECIES (or any): from the giv
 var herd_root: Node3D              ## the herd animals drawn for the shown hour
 var herd_meshes := {}              ## "species:pose" -> voxel mesh
 var far_h := PackedFloat32Array()  ## the whole land's ground at cell corners, as drawn around the corner
+var herd_marks: Array = []         ## per herd at the shown hour: [its middle in corner coordinates, species, count, doing]
+var marks_layer: Control           ## a marker over each herd on screen, or at the screen's edge pointing to it
+var herd_next := 0                 ## which herd B jumps to next
 var after_plus := 3
 var beds := PackedFloat32Array()   ## the sim's rock beds, 8 (base m, rock) pairs per cell
 var bed_cols: Array = []           ## rock colour by rock index
@@ -322,6 +326,7 @@ func _process(delta: float) -> void:
 	pan_idle += delta
 	if pan_idle > RECENTRE_S and not busy and map_n > 0 and specimen == "" and capture_dir == "" and (absf(focus.x) > L * 0.4 or absf(focus.z) > L * 0.4):
 		_recentre()
+	_update_marks()
 	if fps_label.visible:
 		fps_label.text = "%d fps  ·  %.1f ms  ·  %dk triangles  ·  %d draw calls" % [
 			Engine.get_frames_per_second(), 1000.0 / maxf(Engine.get_frames_per_second(), 1.0),
@@ -399,6 +404,9 @@ func _build_render() -> void:
 	fps_label.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.8))
 	fps_label.visible = capture_dir == "" and specimen == ""
 	add_child(fps_label)
+	marks_layer = Control.new()
+	marks_layer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(marks_layer)
 	_fit()
 
 
@@ -463,6 +471,16 @@ func _frame_block() -> void:
 	# The scarp view looks across a wall taller than the block is wide, so it keeps the fixed
 	# stops instead of framing the block to fill the screen.
 	stops = ZOOMS.duplicate() if scarp else Framing.stops(frame_half, h_hi - h_lo, Vector2(LOW_RES), yaw_deg, PPU_NEAR, PITCH_FAR, EDGE_M)
+	# Never wider than PPU_WIDEST: past it the land turns into a flat sheet with its detail
+	# under a pixel, so the view stops while the corner's detail still holds up.
+	var kept: Array = stops.filter(func(k): return k >= PPU_WIDEST * 0.999)
+	stops = kept if not kept.is_empty() else [stops[-1]]
+	# The widest stop sits at PPU_WIDEST itself (in place of a stop just past it).
+	if not scarp and stops[0] > PPU_WIDEST * 1.05:
+		if stops[0] < PPU_WIDEST * 1.25:
+			stops[0] = PPU_WIDEST
+		else:
+			stops.push_front(PPU_WIDEST)
 	zoom_i = clampi(zoom_i, 0, stops.size() - 1)
 	print("corner: zoom stops ", stops)
 
@@ -599,6 +617,8 @@ func _unhandled_input(e: InputEvent) -> void:
 				_go_to_day(day + (30 if e.shift_pressed else 1))
 			KEY_BRACKETLEFT, KEY_COMMA:
 				_go_to_day(day - (30 if e.shift_pressed else 1))
+			KEY_B:
+				_go_to_herd()
 			KEY_N:
 				_next_event()
 			KEY_T:
@@ -3454,7 +3474,12 @@ func _update_hud() -> void:
 		lines.append("%02d:%02d   %s" % [int(hh), int(fposmod(hh, 1.0) * 60.0), sky])
 	if ash_sky > 0.02:
 		lines.append("Ash in the air: %d%% of the sunlight" % int(ash_sky * 100.0))
-	lines.append("[ ]  day    shift+[ ]  month    T  hour    N  next weather event    V  scarp    H  settings and land")
+	if not herd_marks.is_empty():
+		var hs := []
+		for m in herd_marks:
+			hs.append("%d %s %s" % [m[2], _herd_name(m[1], m[2]), DOING[m[3]]])
+		lines.append("Herds on the land: " + ", ".join(hs))
+	lines.append("[ ]  day    shift+[ ]  month    T  hour    N  next weather event    B  next herd    V  scarp    H  settings and land")
 	hud.text = "\n".join(lines)
 
 
@@ -4051,6 +4076,7 @@ func _build_herds() -> void:
 	if is_instance_valid(herd_root):
 		herd_root.queue_free()
 	herd_root = null
+	herd_marks = []
 	if specimen != "" or map_n == 0 or not is_instance_valid(corner_root) or far_h.is_empty():
 		return
 	var n := map_n
@@ -4063,11 +4089,17 @@ func _build_herds() -> void:
 	var cols := {}
 	var count := 0
 	var here := 0
+	var mids := {}  # herd id -> [sum of positions, animals, species, doing]
 	for k in range(0, a.size(), 8):
 		var gx := a[k] + n * 0.5
 		var gz := a[k + 2] + n * 0.5
 		var p := Vector3((gx - window.x) * 4.0 - L * 0.5, 0.0, (gz - window.y) * 4.0 - L * 0.5)
 		var inside := absf(p.x) < L * 0.5 - 0.5 and absf(p.z) < L * 0.5 - 0.5
+		var hid := int(a[k + 7])
+		if not mids.has(hid):
+			mids[hid] = [Vector3.ZERO, 0, names[int(a[k + 4])], int(a[k + 5])]
+		mids[hid][0] += Vector3(p.x, _height_at(p) if inside else _far_height(gx, gz), p.z)
+		mids[hid][1] += 1
 		if inside and _wet_at(p):
 			continue
 		p.y = _height_at(p) if inside else _far_height(gx, gz)
@@ -4094,3 +4126,91 @@ func _build_herds() -> void:
 			herd_meshes[key] = _voxel_mesh(HerdShapes.animal(parts[0], int(parts[1])), HerdShapes.VOX)
 		_multimesh(herd_root, herd_meshes[key], xfs[key], cols[key], true, "res://corner/voxel.gdshader")
 	stats["herd_animals"] = "%d on the land, %d in the corner" % [count, here]
+	herd_marks = []
+	var ids := mids.keys()
+	ids.sort()
+	for hid in ids:
+		var e: Array = mids[hid]
+		herd_marks.append([e[0] / e[1], e[2], e[1], e[3]])
+	_update_hud()
+
+
+const DOING := ["resting", "feeding", "walking", "drinking"]
+
+
+func _herd_name(species: String, count: int) -> String:
+	return species + ("s" if species == "gazelle" and count != 1 else "")
+
+
+## B: glide the view to the next herd on the land (the corner follows once it gets there).
+func _go_to_herd() -> void:
+	if herd_marks.is_empty() or busy:
+		return
+	herd_next = herd_next % herd_marks.size()
+	var p: Vector3 = herd_marks[herd_next][0]
+	herd_next += 1
+	focus = Vector3(p.x, p.y, p.z)
+	pan_idle = 0.0
+	_place_camera()
+
+
+## Markers for the herds: over each one on screen, a small tag with what and how many; for one
+## off screen, the tag sits at the screen's edge with an arrow toward it and how far it is.
+func _update_marks() -> void:
+	if marks_layer == null or cam == null:
+		return
+	var tags := marks_layer.get_children()
+	while tags.size() < herd_marks.size():
+		var tag := Control.new()
+		tag.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		var arrow := Polygon2D.new()
+		arrow.polygon = PackedVector2Array([Vector2(-9, -8), Vector2(9, -8), Vector2(0, 8)])
+		arrow.color = Color(1, 0.97, 0.88)
+		tag.add_child(arrow)
+		var label := Label.new()
+		label.add_theme_color_override("font_color", Color(1, 0.97, 0.88))
+		label.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.85))
+		label.add_theme_constant_override("shadow_offset_x", 1)
+		label.add_theme_constant_override("shadow_offset_y", 1)
+		label.add_theme_font_size_override("font_size", roundi(18 * ui_scale))
+		tag.add_child(label)
+		marks_layer.add_child(tag)
+		tags.append(tag)
+	var scr := get_viewport_rect().size
+	var k := scr / Vector2(LOW_RES)
+	var margin := 34.0 * ui_scale
+	var inner := Rect2(Vector2.ZERO, scr).grow(-margin)
+	for j in tags.size():
+		var tag: Control = tags[j]
+		tag.visible = j < herd_marks.size() and is_instance_valid(herd_root)
+		if not tag.visible:
+			continue
+		var m: Array = herd_marks[j]
+		var at: Vector3 = m[0] + Vector3(0, 2.5, 0)
+		var s := cam.unproject_position(at) * k
+		var arrow: Polygon2D = tag.get_child(0)
+		var label: Label = tag.get_child(1)
+		arrow.scale = Vector2.ONE * ui_scale
+		var what := "%d %s" % [m[2], _herd_name(m[1], m[2])]
+		if inner.has_point(s) and not cam.is_position_behind(at):
+			# Over the herd: the arrow points down at it, the tag above.
+			tag.position = s
+			arrow.rotation = 0.0
+			label.text = what
+			label.position = Vector2(-label.get_combined_minimum_size().x * 0.5, -label.get_combined_minimum_size().y - 8.0 * ui_scale)
+		else:
+			# Off screen: on the edge, toward it.
+			var c := scr * 0.5
+			var d := (s - c)
+			if d.length() < 1.0:
+				d = Vector2(0, 1)
+			var t := minf(absf(inner.size.x * 0.5 / maxf(absf(d.x), 0.001)), absf(inner.size.y * 0.5 / maxf(absf(d.y), 0.001)))
+			var e := c + d * t
+			tag.position = e
+			arrow.rotation = d.angle() - PI * 0.5
+			var far_m := Vector2(at.x - focus.x, at.z - focus.z).length()
+			label.text = "%s  %d m" % [what, roundi(far_m / 10.0) * 10]
+			var ls := label.get_combined_minimum_size()
+			# Text on the screen side of the arrow.
+			var inward := -d.normalized()
+			label.position = inward * (ls.length() * 0.5 + 10.0 * ui_scale) - ls * 0.5
