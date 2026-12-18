@@ -15,6 +15,7 @@ use crate::land::soil::SoilKind;
 use crate::land::water::kind;
 use crate::life::plants::{self, Layer, Plants};
 use crate::weather::Weather;
+use we_core::stat::{Op, Stat};
 
 /// Ground wet at the surface the year round: in or beside water that never dries up (the sea,
 /// a stream, pond, marsh or spring that is not seasonal).
@@ -32,6 +33,18 @@ pub fn stays_green(land: &Land, i: usize) -> bool {
     land.water.table[i] < 120 || land.water.is(i, kind::MARSH | kind::SPRING)
 }
 
+/// Bedrock shows at the surface: no soil to speak of (under 5 cm), or a thin skin of it (under
+/// 25 cm) on ground steeper than one in two, where it lies only in pockets between the rock.
+/// River sediment and ground under water never count.
+pub fn bare_rock(land: &Land, i: usize) -> bool {
+    let depth = land.soil.depth[i];
+    let thin = depth < 5 || (depth < 25 && land.slope(i) > 0.5);
+    thin && land.rock[i] != Rock::Alluvium
+        && !land
+            .water
+            .is(i, kind::STREAM | kind::POND | kind::MARSH | kind::SALT)
+}
+
 /// How deep running water is for a flow, cm. Depth grows as about flow^0.4, as rivers do
 /// (Leopold and Maddock's hydraulic geometry): about 10 cm at 50 l/s. Under 2 l/s it is a
 /// trickle that does not cover the bed.
@@ -42,6 +55,16 @@ pub fn stream_depth_cm(flow_l_s: u32) -> f64 {
     } else {
         0.0
     }
+}
+
+/// What the soil of cell `i` could feed plants, 0..=255: the soil's own fertility, plus the
+/// nutrients weathered ash has added.
+pub fn fertility(land: &Land, weather: Option<&Weather>, i: usize) -> f64 {
+    let mut f = Stat::new(land.soil.fertility[i] as f64);
+    if let Some(w) = weather {
+        f.push("weathered ash", Op::Add(w.ash.rich_points(i)));
+    }
+    f.with("fertility scale", Op::Clamp(0.0, 255.0)).value()
 }
 
 /// What a cell is on a given day, in plain terms.
@@ -83,6 +106,13 @@ pub struct Cell {
     pub stems: f64,
     /// Dust the wind lifts off this cell today, 0..1.
     pub dust: f64,
+    /// Volcanic ash lying on the ground, mm.
+    pub ash_mm: f64,
+    /// Sunlight the ash in the air takes today, 0..1.
+    pub ash_sky: f64,
+    /// What the soil could feed plants, 0..=255: the soil's own, plus what weathered ash has
+    /// added and the rain not yet leached.
+    pub fertility: f64,
 }
 
 impl Cell {
@@ -113,6 +143,9 @@ impl Cell {
                 p.layer(Layer::Ground, i) as f64 / plants::FULL as f64
             }),
             dust: weather.map_or(0.0, |w| w.dust[i] as f64 / 255.0),
+            ash_mm: weather.map_or(0.0, |w| w.ash.lying_mm(i)),
+            ash_sky: weather.map_or(0.0, |w| w.ash.sky as f64 / 1000.0),
+            fertility: fertility(land, weather, i),
         }
     }
 

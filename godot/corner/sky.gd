@@ -14,8 +14,9 @@ extends RefCounted
 const MOON_MONTH := 29.53  ## days from new moon to new moon
 
 ## Light for `hour` (local solar time, 0..24) on a day from ValleyView.get_day(), with the air's
-## dust (`haze`, 0..1, the sim's) and the colour of that dust.
-static func at(date: Dictionary, hour: float, haze: float, dust_rgb: Color) -> Dictionary:
+## dust (`haze`, 0..1, the sim's), the colour of that dust, and the share of sunlight volcanic
+## ash in the air takes (`ash`, 0..1, the sim's ash_sky).
+static func at(date: Dictionary, hour: float, haze: float, dust_rgb: Color, ash := 0.0) -> Dictionary:
 	var lat := deg_to_rad(float(date.get("latitude", 0)))
 	var dec := -deg_to_rad(23.44) * cos(TAU * float(date.get("year_phase", 0.0)))
 	var sun_dir := _direction(lat, dec, deg_to_rad(15.0 * (hour - 12.0)))
@@ -46,6 +47,10 @@ static func at(date: Dictionary, hour: float, haze: float, dust_rgb: Color) -> D
 	# A storm's cloud deck does not reach the horizon: a low sun shines in under it.
 	var under := 1.0 - smoothstep(3.0, 14.0, e) if storm else 0.0
 	sun_energy *= 1.0 - 0.88 * cloud * (1.0 - 0.75 * under)
+	# Ash takes the share of the sunlight the sim says, and dulls what is left.
+	ash = clampf(ash, 0.0, 1.0)
+	sun_energy *= 1.0 - 0.75 * ash
+	sun_col = sun_col.lerp(Color(0.86, 0.78, 0.68), ash)
 
 	# Sky light by the sun's height: the day's violet shade, warmer at golden hour, pink at
 	# sunset, deep blue after it, dim blue-grey at night.
@@ -56,6 +61,7 @@ static func at(date: Dictionary, hour: float, haze: float, dust_rgb: Color) -> D
 	var grey := Color(0.44, 0.49, 0.56) if storm else Color(0.64, 0.66, 0.70)
 	sky_col = sky_col.lerp(grey * (1.0 if e > -4.0 else 0.55), cloud * 0.8)
 	sky_energy += 0.32 * cloud * smoothstep(-6.0, 10.0, e)
+	sky_col = sky_col.lerp(Color(0.62, 0.60, 0.58) * (1.0 if e > -4.0 else 0.5), ash)
 
 	# The moon carries the night: its phase from the day count, its place from the phase.
 	var phase := fposmod(float(date.get("day", 0)) / MOON_MONTH + 0.37, 1.0)
@@ -91,6 +97,7 @@ static func at(date: Dictionary, hour: float, haze: float, dust_rgb: Color) -> D
 	# What shows past the land's edge: the sky low over the horizon.
 	var horizon := Color(0.93, 0.80, 0.55).lerp(Color(0.98, 0.62, 0.38), golden).lerp(Color(0.30, 0.36, 0.60), blue).lerp(Color(0.07, 0.09, 0.17), night * (1.0 - blue * 0.5))
 	horizon = horizon.lerp(dust_rgb * horizon.get_luminance() * 1.3, haze * 0.5).lerp(grey * (0.7 if e > -3.0 else 0.25), cloud * 0.85)
+	horizon = horizon.lerp(Color(0.56, 0.53, 0.49) * (1.0 if e > -3.0 else 0.3), ash)
 
 	# Dust in the air lit by what lights the land.
 	var air := Color(sun_col.r * sun_energy, sun_col.g * sun_energy, sun_col.b * sun_energy) * 0.55 + sky_col * sky_energy * 0.6

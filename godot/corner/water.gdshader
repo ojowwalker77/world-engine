@@ -1,12 +1,25 @@
 // Open water over the pebble bed. UV is the downhill current for this month.
 // COLOR.r measures distance from the bank, COLOR.g churn, COLOR.b pond depth up to 1 m.
+// brine_tex holds the sim's salt per cell: R = sqrt(g/L / 300), G = 1 where the salt is soda.
 shader_type spatial;
 render_mode cull_back, specular_disabled, unshaded, blend_mix, depth_draw_opaque;
+#include "res://corner/pixel.gdshaderinc"
 
 uniform vec3 shallow : source_color = vec3(0.32, 0.78, 0.65);
 uniform vec3 deep : source_color = vec3(0.035, 0.28, 0.33);
 uniform vec3 foam : source_color = vec3(0.92, 0.98, 0.91);
 uniform float light_k = 1.0;
+uniform sampler2D brine_tex : filter_linear, repeat_disable;
+uniform vec2 origin = vec2(0.0);
+uniform float span = 0.0;
+// Salt water's own colours. Soda water from a few g/L up turns jade with the algae that thrive
+// in it (Turkana's "jade sea"); brine past about 100 g/L reddens with salt-loving microbes
+// (Natron, Magadi, salt pans), and its shore crusts white instead of foaming.
+uniform vec3 jade_shallow : source_color = vec3(0.45, 0.66, 0.46);
+uniform vec3 jade_deep : source_color = vec3(0.16, 0.38, 0.30);
+uniform vec3 brine_shallow : source_color = vec3(0.86, 0.52, 0.46);
+uniform vec3 brine_deep : source_color = vec3(0.62, 0.22, 0.20);
+uniform vec3 crust : source_color = vec3(0.97, 0.95, 0.90);
 
 varying vec2 world_xz;
 
@@ -23,7 +36,8 @@ float crest(vec2 p) {
 }
 
 void fragment() {
-	vec2 p = floor(world_xz * 16.0) / 16.0;
+	// Ripples on a 6 cm grid, never finer than a pixel, so they don't shimmer from far off.
+	vec2 p = px_snap(world_xz, 1.0 / 16.0);
 	float depth = floor(smoothstep(0.0, 0.92, max(COLOR.r, COLOR.b)) * 5.0 + 0.5) / 5.0;
 	float churn = COLOR.g;
 	float running = smoothstep(0.0, 0.32, length(UV));
@@ -36,7 +50,18 @@ void fragment() {
 	float wave = mix(crest(p - drift * a), crest(p - drift * b), abs(2.0 * a - 1.0));
 	float lip = step(0.52, wave) * running;
 	float glint = step(0.86, wave) * running;
-	vec3 col = mix(shallow, deep, depth);
+	float salt_g_l = 0.0;
+	float soda = 0.0;
+	if (span > 0.0) {
+		vec4 b = texture(brine_tex, (world_xz - origin) / span);
+		salt_g_l = b.r * b.r * 300.0;
+		soda = b.g;
+	}
+	float jade = smoothstep(3.0, 40.0, salt_g_l) * mix(0.55, 1.0, soda);
+	float red = smoothstep(80.0, 250.0, salt_g_l);
+	vec3 lo = mix(mix(shallow, jade_shallow, jade), brine_shallow, red);
+	vec3 hi = mix(mix(deep, jade_deep, jade), brine_deep, red);
+	vec3 col = mix(lo, hi, depth);
 	col += vec3(0.08, 0.15, 0.12) * lip;
 	col = mix(col, vec3(1.0, 0.94, 0.74), glint * 0.83);
 
@@ -45,13 +70,15 @@ void fragment() {
 	float edge = step(COLOR.r, 0.055 + 0.09 * wave);
 	float froth = step(0.58, churn + 0.32 * wave + 0.18 * bubbles);
 	col = mix(col, vec3(0.54, 0.84, 0.79), step(0.25, churn + 0.22 * wave) * 0.6);
-	col = mix(col, foam, max(edge * 0.69, froth));
-	float alpha = mix(mix(0.40, 0.87, depth), 0.98, max(max(froth, glint), max(edge, lip * 0.55)));
+	col = mix(col, mix(foam, crust, red), max(edge * mix(0.69, 1.0, red), froth));
+	// Algae-thick and salt-thick water hides its bed.
+	float murk = max(jade * 0.6, red * 0.8);
+	float alpha = mix(mix(mix(0.40, 0.87, depth), 0.95, murk), 0.98, max(max(froth, glint), max(edge, lip * 0.55)));
 	// Ice (COLOR.a = 1 - cm/100): thin new ice is dark and clear with white bubbles; thicker
 	// ice goes milky blue-white, crazed with cracks, and stops the water moving.
 	float ice_cm = (1.0 - COLOR.a) * 100.0;
 	if (ice_cm > 1.0) {
-		vec2 q = floor(world_xz / 0.06) * 0.06;
+		vec2 q = px_snap(world_xz, 0.06);
 		vec2 cell = floor(q / 0.7);
 		float f1 = 9.0;
 		float f2 = 9.0;

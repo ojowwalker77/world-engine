@@ -11,7 +11,9 @@ use we_scene::{Day, History, Scene};
 use we_world::land::climate::MONTH_NAMES;
 use we_world::land::{Land, LandConfig, LandPlugin};
 use we_world::life::plants::{Kind, Plants, PlantsPlugin};
-use we_world::weather::{Calendar, DAYS_PER_YEAR, Weather, WeatherEvent, WeatherPlugin};
+use we_world::weather::{
+    Calendar, DAYS_PER_YEAR, Weather, WeatherBias, WeatherEvent, WeatherPlugin,
+};
 
 enum Control {
     Days(u32),
@@ -34,7 +36,7 @@ struct ValleyThread {
 }
 
 impl ValleyThread {
-    fn start(seed: u64, land: LandConfig) -> Self {
+    fn start(seed: u64, land: LandConfig, bias: WeatherBias) -> Self {
         let (tx, rx) = mpsc::channel();
         let shared = Arc::new(Mutex::new(Shared {
             scene: None,
@@ -46,7 +48,7 @@ impl ValleyThread {
         let out = shared.clone();
         let handle = std::thread::Builder::new()
             .name("we-valley".into())
-            .spawn(move || run(seed, land, rx, out))
+            .spawn(move || run(seed, land, bias, rx, out))
             .expect("could not start sim thread");
         Self {
             tx,
@@ -65,12 +67,19 @@ impl Drop for ValleyThread {
     }
 }
 
-fn run(seed: u64, land: LandConfig, rx: Receiver<Control>, out: Arc<Mutex<Shared>>) {
+fn run(
+    seed: u64,
+    land: LandConfig,
+    bias: WeatherBias,
+    rx: Receiver<Control>,
+    out: Arc<Mutex<Shared>>,
+) {
     let mut sim: Sim<NoGame> = SimBuilder::new(seed)
         .add_plugin(LandPlugin { config: land })
         .add_plugin(WeatherPlugin::default())
         .add_plugin(PlantsPlugin::default())
         .build();
+    *sim.world_mut().resource_mut::<WeatherBias>() = bias;
     let per_day = sim.world().resource::<Calendar>().ticks_per_day.max(1) as u64;
     let scene = Arc::new(Scene::new(sim.world().resource::<Land>()));
     let summary = summarise(sim.world().resource::<Land>());
@@ -181,6 +190,13 @@ fn event_text(e: &WeatherEvent, size: u32) -> String {
         }
         WeatherEvent::DroughtBegan => "A drought began".into(),
         WeatherEvent::DroughtEnded => "The drought broke".into(),
+        WeatherEvent::AshFall { tenths_mm } => {
+            format!("Ash fell, {:.1} mm deep", tenths_mm as f64 / 10.0)
+        }
+        WeatherEvent::FaultSlip {
+            offset_cm,
+            new_springs,
+        } => format!("The fault slipped {offset_cm} cm; {new_springs} new springs"),
         WeatherEvent::DustStorm { cells } => format!("The wind raised dust off {cells} cells"),
     }
 }
@@ -209,6 +225,11 @@ pub struct ValleyView {
     /// How easily running water cuts rock, percent of normal.
     #[export]
     erodibility_pct: i64,
+    /// What a game pushes on the odds of an ash fall and a quake, permille (as a card would).
+    #[export]
+    ash_push: i64,
+    #[export]
+    quake_push: i64,
     thread: Option<ValleyThread>,
     /// Days asked for but not yet recorded.
     asked: u32,
@@ -229,6 +250,8 @@ impl INode for ValleyView {
             coast_km: -1,
             upstream_ha: -1,
             erodibility_pct: -1,
+            ash_push: 0,
+            quake_push: 0,
             thread: None,
             asked: 0,
             ground: Vec::new(),
@@ -279,7 +302,12 @@ impl ValleyView {
         if self.erodibility_pct >= 0 {
             land.erodibility = self.erodibility_pct as f64 / 100.0;
         }
-        self.thread = Some(ValleyThread::start(self.seed as u64, land));
+        let bias = WeatherBias {
+            ash_fall: self.ash_push.clamp(0, i32::MAX as i64) as i32,
+            quake: self.quake_push.clamp(0, i32::MAX as i64) as i32,
+            ..Default::default()
+        };
+        self.thread = Some(ValleyThread::start(self.seed as u64, land, bias));
     }
 
     #[func]
@@ -517,6 +545,67 @@ impl ValleyView {
             .unwrap_or_default()
     }
 
+    /// 1 per cell on a fault line, else 0.
+    #[func]
+    fn get_faults(&self) -> PackedByteArray {
+        self.scene()
+            .map(|s| s.fault.iter().map(|&b| b as u8).collect())
+            .unwrap_or_default()
+    }
+
+    /// The rock beds under each cell, top down, as 8 pairs per cell: the bed's base (metres,
+    /// as `get_heights`) and its rock (the index `get_rocks` uses). Unused pairs hold the
+    /// basement from far below.
+    #[func]
+    fn get_beds(&self) -> PackedFloat32Array {
+        let Some(s) = self.scene() else {
+            return PackedFloat32Array::new();
+        };
+        let idx = |r: we_world::land::Rock| {
+            we_world::land::Rock::ALL
+                .iter()
+                .position(|x| *x == r)
+                .unwrap_or(0) as f32
+        };
+        let mut out = Vec::with_capacity(s.beds.len() * 16);
+        for b in &s.beds {
+            for k in 0..8 {
+                match b.get(k) {
+                    Some(&(base, r)) => out.extend([base, idx(r)]),
+                    None => out.extend([-1.0e6, idx(s.basement)]),
+                }
+            }
+        }
+        PackedFloat32Array::from(out)
+    }
+
+    /// Volcanic ash lying on each cell on a recorded day, mm (capped at 255).
+    #[func]
+    fn get_ash(&self, day: i64) -> PackedByteArray {
+        self.with_day(day, |_, d| d.ash.iter().collect())
+            .unwrap_or_default()
+    }
+
+    /// The first recorded day from `from` on with an event of this key (e.g. "ash_fall"), or -1.
+    #[func]
+    fn find_event(&self, key: GString, from: i64) -> i64 {
+        let key = key.to_string();
+        self.thread
+            .as_ref()
+            .and_then(|t| {
+                let s = t.shared.lock().ok()?;
+                let start = usize::try_from(from).ok()?;
+                s.history
+                    .days
+                    .iter()
+                    .enumerate()
+                    .skip(start)
+                    .find(|(_, d)| d.events.iter().any(|e| e.key() == key))
+                    .map(|(i, _)| i as i64)
+            })
+            .unwrap_or(-1)
+    }
+
     /// Days recorded so far; any index below this can be shown.
     #[func]
     fn get_days_recorded(&self) -> i64 {
@@ -571,6 +660,23 @@ impl ValleyView {
         .unwrap_or_default()
     }
 
+    /// Salt in the water over each cell on a recorded day, g/L (the land's salinity for that
+    /// month), negative where the salt is soda.
+    #[func]
+    fn get_salinity(&self, day: i64) -> PackedFloat32Array {
+        self.with_day(day, |s, d| {
+            s.salinity
+                .iter()
+                .zip(s.soda.iter())
+                .map(|(l, &soda)| {
+                    let g = l[d.month as usize] as f32 / 10.0;
+                    if soda { -g } else { g }
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+    }
+
     /// What happened on a recorded day.
     #[func]
     fn get_day(&self, day: i64) -> VarDictionary {
@@ -597,6 +703,7 @@ impl ValleyView {
             out.set("dry_days", d.dry_days as i64);
             out.set("flood_cm", d.flood_cm as i64);
             out.set("burning", d.burning as i64);
+            out.set("ash_sky", d.ash_sky as f64 / 1000.0);
             let mut lightning = PackedInt32Array::new();
             let mut quake = 0.0f64;
             let mut texts = PackedStringArray::new();
