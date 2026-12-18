@@ -111,6 +111,11 @@ vec3 stone_face(vec3 rockc, out float gap) {
 
 // A salt flat: a white crust cracked into polygons whose rims push up as ridges, the plates
 // between them a little grey with dust, snapped to 5 cm like the rest.
+// Fire, in the sim's own code (snow_tex B): 255 burning now, else days since it burned.
+uniform vec3 char_black : source_color = vec3(0.13, 0.11, 0.10);
+uniform vec3 ash_grey : source_color = vec3(0.55, 0.53, 0.50);
+uniform vec3 ember : source_color = vec3(1.0, 0.42, 0.08);
+uniform float drought = 0.0;
 uniform vec3 salt_white : source_color = vec3(0.97, 0.96, 0.92);
 uniform vec3 salt_dust : source_color = vec3(0.72, 0.68, 0.62);
 vec3 salt_crust() {
@@ -156,6 +161,13 @@ void fragment() {
 		float n = hash(t);
 		vec3 ground = texture(soil_tex, (wp.xz - origin) / span).rgb;
 		col = mix(ground, vec3(0.82, 0.78, 0.70), 0.45) * (0.78 + 0.4 * n);
+		// In a drought the last pools dry to mud that shrinks into plates with dark cracks.
+		if (drought > 0.5) {
+			vec3 plate = salt_crust();
+			float lum = dot(plate, vec3(0.333));
+			// The crust's bright rims are the cracks here: dark gaps between pale plates.
+			col = mix(vec3(0.62, 0.50, 0.37) * (0.9 + 0.15 * n), vec3(0.24, 0.17, 0.11), step(0.97, lum));
+		}
 	} else if (kind < 0.9) {
 		// Stone ledge face. UV.x is the height of the top it hangs from, UV.y its foot.
 		float gap;
@@ -192,6 +204,26 @@ void fragment() {
 			float below = UV.x - wp.y;
 			float cap = 0.04 + snow_mm / 400.0 + 0.1 * vnoise(vec2((abs(wn.x) > 0.5 ? wp.z : wp.x) * 4.0, 3.0));
 			if (below < cap) col = white;
+		}
+	}
+	// Fire: a burning cell is black stubble with embers; a burnt one goes from char to grey ash,
+	// fading over the 240 days the sim keeps the scar.
+	int burn = int(round(texture(snow_tex, (wp.xz - origin) / span).b * 255.0));
+	if (burn > 0 && kind < 0.9 && !(kind >= 0.25 && kind < 0.45)) {
+		vec2 bt = floor(wp.xz / 0.06);
+		float bn = hash(bt + 13.0);
+		float patch = vnoise(wp.xz * 0.9);
+		if (burn == 255) {
+			vec3 burnt = mix(char_black, char_black * 1.6, bn);
+			col = wn.y > 0.5 ? burnt : mix(col, burnt, 0.6);
+			if (wn.y > 0.5 && bn > 0.86 - 0.25 * patch) EMISSION = ember * (1.5 + 2.0 * bn);
+		} else {
+			float fresh = 1.0 - float(burn) / 240.0;
+			// Char first; within weeks the wind leaves pale ash in patches, then the scar fades.
+			vec3 scar = mix(char_black, ash_grey, smoothstep(0.0, 0.25, 1.0 - fresh) * (0.4 + 0.6 * patch));
+			scar *= 0.9 + 0.2 * bn;
+			float k = wn.y > 0.5 ? fresh : fresh * 0.4;
+			col = mix(col, scar, clamp(k * 1.15, 0.0, 1.0));
 		}
 	}
 	ALBEDO = col;
