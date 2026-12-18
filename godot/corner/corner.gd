@@ -151,14 +151,6 @@ func _process(delta: float) -> void:
 			elif bench_s > 0.0:
 				_bench.call_deferred()
 		return
-	if specimen == "weather:quake" and capture_dir == "":
-		# The shaking itself: a jolt of whole pixels, stronger with the magnitude, in bursts.
-		shake_t += delta
-		var strength := clampf((quake_mag / 10.0 - 3.5) / 2.5, 0.1, 1.0)
-		var burst := 0.5 + 0.5 * sin(shake_t * 2.1)
-		var a := 0.35 * strength * burst
-		cam.h_offset = snappedf(sin(shake_t * 47.0) * a + rng.randf_range(-a, a) * 0.4, 0.06)
-		cam.v_offset = snappedf(sin(shake_t * 39.0 + 1.3) * a * 0.6, 0.06)
 	var mv := Vector2.ZERO
 	if Input.is_key_pressed(KEY_A) or Input.is_key_pressed(KEY_LEFT): mv.x -= 1
 	if Input.is_key_pressed(KEY_D) or Input.is_key_pressed(KEY_RIGHT): mv.x += 1
@@ -1489,40 +1481,143 @@ func _build_fire(root: Node3D) -> void:
 	stats["flame_voxels"] = flames.size()
 
 
-## A quake caught mid-shake: dust shaken off every ledge lip and stones falling from the faces,
-## more the stronger it is (magnitude from the sim, 4 felt, 6 strong).
+## A quake with real physics: the ground itself (the specimen's root, an animatable body)
+## heaves back and forth, harder the bigger the sim's magnitude; loose stones on every ledge lip
+## are rigid bodies that get thrown off and tumble; trees and bushes sway on springs; dust
+## puffs up where a stone lands.
+var quake_body: AnimatableBody3D
+var quake_home := Vector3.ZERO
+var quake_prev := Vector3.ZERO
+var quake_vel := Vector3.ZERO
+var quake_stones: Array = []
+var quake_sway: Array = []   ## [node, angle velocity Vector2, angle Vector2, stiffness]
+var quake_dust: ShaderMaterial
+
+
+func _quake_strength() -> float:
+	return clampf((quake_mag / 10.0 - 3.5) / 2.5, 0.1, 1.0)
+
+
 func _build_quake(root: Node3D) -> void:
-	var strength := clampf((quake_mag / 10.0 - 3.5) / 2.5, 0.1, 1.0)
-	var dust := {}
-	var stones := 0
-	for z in range(0, F, 2):
-		for x in range(0, F, 2):
+	quake_body = root as AnimatableBody3D
+	quake_body.sync_to_physics = false
+	# The ground collides as it is drawn.
+	for ch in root.get_children():
+		if ch is MeshInstance3D and (ch as MeshInstance3D).mesh != null:
+			var cs := CollisionShape3D.new()
+			cs.shape = (ch as MeshInstance3D).mesh.create_trimesh_shape()
+			root.add_child(cs)
+			break
+	var strength := _quake_strength()
+	# Loose stones on ledge lips.
+	for z in range(1, F - 1, 3):
+		for x in range(1, F - 1, 3):
 			var i := z * F + x
-			# A lip: a column with a drop of a ledge beside it.
 			var drop := 0.0
 			for d in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
-				var nx: int = x + d.x * 2
-				var nz: int = z + d.y * 2
+				var nx: int = x + d.x * 3
+				var nz: int = z + d.y * 3
 				if nx >= 0 and nz >= 0 and nx < F and nz < F:
 					drop = maxf(drop, H[i] - H[nz * F + nx])
-			if drop < 1.0 or rng.randf() > 0.35 * strength:
+			if drop < 1.0 or rng.randf() > 0.5:
 				continue
-			var p := _pos(x, z)
-			var col := Color(0.86, 0.80, 0.70) * (0.9 + 0.15 * rng.randf())
-			col.a = 1.0
-			# A thin veil of puffs drifting down the face from the lip.
-			for j in 3:
-				_sphere(dust, Vector3((p.x + rng.randf_range(-0.3, 0.3)) / VOX, (H[i] - drop * (0.2 + 0.3 * j)) / VOX, (p.z + rng.randf_range(-0.3, 0.3)) / VOX), rng.randf_range(1.0, 2.2) * (0.6 + strength), col)
-			if rng.randf() < 0.3 * strength:
-				var y := H[i] - rng.randf_range(0.2, drop)
-				_place_voxels(root, _boulder(rng.randf_range(1.0, 2.0)), Vector3(p.x, y, p.z), rng.randf() * TAU)
-				stones += 1
-	var dm := MeshInstance3D.new()
-	dm.mesh = _voxel_mesh(dust, VOX)
-	dm.material_override = _mat("res://corner/dust.gdshader")
-	dm.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	root.add_child(dm)
-	stats["falling_stones"] = stones
+			var r := rng.randf_range(1.2, 2.6)
+			var body := RigidBody3D.new()
+			var mi := MeshInstance3D.new()
+			mi.mesh = _voxel_mesh(_boulder(r), VOX)
+			mi.material_override = _mat("res://corner/voxel.gdshader")
+			mi.position = Vector3(0, -r * VOX * 0.35, 0)
+			body.add_child(mi)
+			var col := CollisionShape3D.new()
+			var sph := SphereShape3D.new()
+			sph.radius = r * VOX * 0.75
+			col.shape = sph
+			body.add_child(col)
+			body.mass = pow(r * VOX, 3.0) * 2600.0
+			var pm := PhysicsMaterial.new()
+			pm.bounce = 0.25
+			pm.friction = 0.8
+			body.physics_material_override = pm
+			body.position = _pos(x, z) + Vector3(0, H[i] + r * VOX * 0.8, 0)
+			body.rotation.y = rng.randf() * TAU
+			sub.add_child(body)
+			quake_stones.append([body, Vector3.ZERO, false])
+	# Trees and bushes on the knoll, swaying on springs as the ground moves under them.
+	var plants := [[_tree(0.8, LEAVES), Vector3(-2.0, 0, 2.5), 6.0], [_bush(1.0), Vector3(3.0, 0, -2.0), 14.0], [_bush(0.8), Vector3(-4.0, 0, -3.5), 14.0]]
+	for pl in plants:
+		var at: Vector3 = pl[1]
+		var pivot := Node3D.new()
+		pivot.position = Vector3(at.x, _height_at(at), at.z)
+		root.add_child(pivot)
+		_place_voxels(pivot, pl[0], Vector3.ZERO, rng.randf() * TAU)
+		quake_sway.append([pivot, Vector2.ZERO, Vector2.ZERO, pl[2]])
+	quake_dust = _mat("res://corner/dust.gdshader")
+	quake_home = root.position
+	quake_prev = root.position
+	stats["loose_stones"] = quake_stones.size()
+
+
+func _physics_process(delta: float) -> void:
+	if quake_body == null or not built:
+		return
+	shake_t += delta
+	var strength := _quake_strength()
+	# Shaking builds over a second, holds, then dies away: two frequencies so it never settles
+	# into a plain swing, a little vertical.
+	var env := smoothstep(0.3, 1.3, shake_t) * (1.0 - smoothstep(5.0, 8.0, shake_t))
+	var a := 0.09 * strength * env
+	var off := Vector3(sin(shake_t * TAU * 2.3) + 0.5 * sin(shake_t * TAU * 3.7 + 1.0),
+		0.3 * sin(shake_t * TAU * 4.1),
+		0.7 * cos(shake_t * TAU * 1.9) + 0.4 * sin(shake_t * TAU * 3.1)) * a
+	var pos := quake_home + off
+	var vel := (pos - quake_prev) / delta
+	var acc := (vel - quake_vel) / delta
+	quake_prev = pos
+	quake_vel = vel
+	quake_body.position = pos
+	# Plants: a damped spring whose root is dragged by the ground; the crown lags behind.
+	for s in quake_sway:
+		var k: float = s[3]
+		var av: Vector2 = s[1]
+		var ang: Vector2 = s[2]
+		av += (-Vector2(acc.z, -acc.x) * 0.004 - ang * k * k * 0.04 - av * 1.5) * delta * 10.0
+		ang += av * delta
+		ang = ang.clampf(-0.3, 0.3)
+		s[1] = av
+		s[2] = ang
+		(s[0] as Node3D).rotation = Vector3(ang.x, (s[0] as Node3D).rotation.y, ang.y)
+	# Dust where a falling stone lands.
+	for st in quake_stones:
+		var b: RigidBody3D = st[0]
+		if not is_instance_valid(b):
+			continue
+		# Off the edge of the specimen's plinth: gone.
+		if b.global_position.y < -6.0:
+			b.queue_free()
+			continue
+		var was: Vector3 = st[1]
+		if was.y < -2.0 and b.linear_velocity.y > -0.6:
+			_puff(b.global_position)
+		st[1] = b.linear_velocity
+
+
+func _puff(at: Vector3) -> void:
+	var vox := {}
+	for _k in 5:
+		var c := Color(0.86, 0.80, 0.70) * (0.9 + 0.15 * rng.randf())
+		c.a = 1.0
+		_sphere(vox, (at + Vector3(rng.randf_range(-0.3, 0.3), rng.randf_range(0.0, 0.3), rng.randf_range(-0.3, 0.3))) / VOX, rng.randf_range(1.5, 2.8), c)
+	var mi := MeshInstance3D.new()
+	mi.mesh = _voxel_mesh(vox, VOX)
+	var m := quake_dust.duplicate() as ShaderMaterial
+	mi.material_override = m
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	sub.add_child(mi)
+	var tw := create_tween()
+	tw.set_parallel(true)
+	tw.tween_property(mi, "position", Vector3(0, 0.6, 0), 1.6)
+	tw.tween_method(func(v: float): m.set_shader_parameter("opacity", v), 0.6, 0.0, 1.6)
+	tw.chain().tween_callback(mi.queue_free)
 
 
 ## The slid soil: clods of earth and torn turf heaped at the foot, a few stones, a bush on its side.
@@ -1830,7 +1925,7 @@ func _build_specimen() -> void:
 	snow_img.fill(Color(sv, 1.0 if key == "evaporite" else 0.0, burn_code / 255.0 if key == "fire_started" else 0.0))
 	window = Vector2i.ZERO
 	_make_fine_grid(hs, ws, cs, gs, bs, ms)
-	var root := Node3D.new()
+	var root: Node3D = AnimatableBody3D.new() if key == "quake" else Node3D.new()
 	sub.add_child(root)
 	_build_ground(root)
 	if kind == "rock" or key == "snow":
