@@ -109,7 +109,7 @@ func _reset_pair() -> void:
 func _pan_screen(rel: Vector2) -> void:
 	if rel == Vector2.ZERO or not corner.built:
 		return
-	var k: float = corner.ZOOMS[corner.zoom_i] * corner.get_viewport_rect().size.y / corner.LOW_RES.y
+	var k: float = corner._ppu() * corner.get_viewport_rect().size.y / corner.LOW_RES.y
 	corner._pan(-rel / k)
 
 

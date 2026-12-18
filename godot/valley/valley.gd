@@ -24,7 +24,11 @@ const OUTCROP := 0.35
 const ZOOMS := [2.0, 3.0, 4.0, 6.0, 8.0, 12.0]
 const SPEEDS := [1.0, 5.0, 20.0, 60.0]
 const SPEED_NAMES := ["1 day/s", "5 days/s", "20 days/s", "60 days/s"]
-const PITCH_DEG := 30.0
+const PITCH_FAR := 56.0   ## the widest view looks down steeply, like a map
+const PITCH_NEAR := 34.0  ## the closest leans over, so slopes and stands rise up
+const EDGE_U := 1.0       ## the view stops this far inside the patch's cut edges, world units
+const ZOOM_RATE := 14.0   ## how fast the view glides to a new zoom stop, per second
+const Framing := preload("res://shared/framing.gd")
 const WIND_NAMES := ["N", "NE", "E", "SE", "S", "SW", "W", "NW"]
 
 var view: Node
@@ -57,6 +61,15 @@ var live_btn: Button
 
 var yaw_step := 0
 var zoom_i := 1
+## Pixels per world unit at each zoom stop, worked out from the patch's size and relief and the
+## window (see shared/framing.gd), so the screen is always full of land.
+var stops: Array = ZOOMS.duplicate()
+const ZOOM_GAP_MS := 160
+var zoom_acc := 0.0
+var zoom_last_ms := 0
+var ppu_glide := -1.0  ## the zoom shown while gliding to stops[zoom_i]; -1 when there
+var h_lo := 0.0
+var h_hi := 0.0
 var focus := Vector3.ZERO
 var playing := true
 var speed_i := 1
@@ -359,6 +372,8 @@ func _build_terrain() -> void:
 	rain.emission_box_extents = Vector3(half, 2.0, half)
 	focus = Vector3(0, top_h * 0.3, 0)
 	ready_built = true
+	_frame_patch()
+	zoom_i = 0
 	_place_camera()
 
 
@@ -525,16 +540,45 @@ func _fit() -> void:
 	screen.position = Vector2.ZERO
 	screen.size = Vector2(low) * scale_px / dpi
 	screen_mat.set_shader_parameter("low_res", Vector2(low))
+	_frame_patch()
 	_place_camera()
+
+
+func _ppu() -> float:
+	return ppu_glide if ppu_glide > 0.0 else float(stops[zoom_i])
+
+
+func _pitch() -> float:
+	return Framing.pitch_at(_ppu(), stops[0], stops[-1], PITCH_FAR, PITCH_NEAR)
+
+
+## A zoom stop by its place on the old six-stop scale (0 widest, 5 closest).
+func _zi(old: int) -> int:
+	return roundi(old * (stops.size() - 1) / 5.0)
+
+
+## Work out the zoom stops from the patch's size and relief and the low-res screen.
+func _frame_patch() -> void:
+	if ground_h.is_empty() or sub == null:
+		return
+	h_lo = INF
+	h_hi = -INF
+	for h in ground_h:
+		h_lo = minf(h_lo, h)
+		h_hi = maxf(h_hi, h)
+	stops = Framing.stops(n * 0.5, h_hi - h_lo, Vector2(sub.size), 45.0, ZOOMS[-1], PITCH_FAR, EDGE_U)
+	zoom_i = clampi(zoom_i, 0, stops.size() - 1)
 
 
 func _place_camera() -> void:
 	if cam == null or sub == null:
 		return
-	var ppu: float = ZOOMS[zoom_i]
+	var ppu := _ppu()
 	cam.size = sub.size.y / ppu
 	var yaw := deg_to_rad(45.0 + 90.0 * yaw_step)
-	var pitch := deg_to_rad(PITCH_DEG)
+	var pitch := deg_to_rad(_pitch())
+	if not ground_h.is_empty():
+		focus = Framing.clamp_focus(focus, n * 0.5, h_lo, h_hi, Vector2(sub.size), ppu, 45.0 + 90.0 * yaw_step, _pitch(), EDGE_U)
 	var back := Vector3(sin(yaw) * cos(pitch), sin(pitch), cos(yaw) * cos(pitch))
 	var basis := Basis.looking_at(-back, Vector3.UP)
 	# Snap the focus to whole low-res pixels across the screen, so the ground never shimmers.
@@ -553,20 +597,19 @@ func _unhandled_input(e: InputEvent) -> void:
 	if e is InputEventMouseButton:
 		var mb := e as InputEventMouseButton
 		if mb.pressed and mb.button_index == MOUSE_BUTTON_WHEEL_UP:
-			_zoom(1)
+			_zoom_by(maxf(mb.factor, 0.2))
 		elif mb.pressed and mb.button_index == MOUSE_BUTTON_WHEEL_DOWN:
-			_zoom(-1)
+			_zoom_by(-maxf(mb.factor, 0.2))
 		elif mb.button_index == MOUSE_BUTTON_LEFT or mb.button_index == MOUSE_BUTTON_RIGHT:
 			dragging_view = mb.pressed
 	elif e is InputEventMouseMotion and dragging_view:
 		var mm := e as InputEventMouseMotion
-		_pan(-mm.relative / (ZOOMS[zoom_i] * (Vector2(get_window().size).y / maxf(sub.size.y, 1) / (Vector2(get_window().size).y / get_viewport_rect().size.y))))
+		_pan(-mm.relative / (_ppu() * (Vector2(get_window().size).y / maxf(sub.size.y, 1) / (Vector2(get_window().size).y / get_viewport_rect().size.y))))
 	elif e is InputEventMagnifyGesture:
-		var g := e as InputEventMagnifyGesture
-		_zoom(1 if g.factor > 1.0 else -1)
+		_zoom_by(((e as InputEventMagnifyGesture).factor - 1.0) * 6.0)
 	elif e is InputEventPanGesture:
 		var p := e as InputEventPanGesture
-		_pan(p.delta * 4.0 / ZOOMS[zoom_i])
+		_pan(p.delta * 4.0 / _ppu())
 	elif e is InputEventKey and e.pressed and not e.echo:
 		match e.keycode:
 			KEY_SPACE:
@@ -590,8 +633,33 @@ func _unhandled_input(e: InputEvent) -> void:
 				_set_speed(e.keycode - KEY_1)
 
 
+## Wheel and pinch add up; a zoom stop moves once enough has gathered, and not too often, so a
+## trackpad does not race through every stop at once (the same feel as the corner).
+func _zoom_by(amount: float) -> void:
+	zoom_acc += amount
+	var now := Time.get_ticks_msec()
+	if absf(zoom_acc) < 1.0 or now - zoom_last_ms < ZOOM_GAP_MS:
+		return
+	_zoom(1 if zoom_acc > 0.0 else -1)
+	zoom_acc = 0.0
+	zoom_last_ms = now
+
+
 func _zoom(d: int) -> void:
-	zoom_i = clampi(zoom_i + d, 0, ZOOMS.size() - 1)
+	var from := _ppu()
+	zoom_i = clampi(zoom_i + d, 0, stops.size() - 1)
+	# Glide there: a quick ease between stops reads as a smooth zoom and settles on a clean stop.
+	ppu_glide = from if capture_dir == "" else -1.0
+	_place_camera()
+
+
+func _glide(delta: float) -> void:
+	if ppu_glide <= 0.0:
+		return
+	var to: float = stops[zoom_i]
+	ppu_glide = lerpf(ppu_glide, to, 1.0 - exp(-ZOOM_RATE * delta))
+	if absf(ppu_glide - to) < to * 0.004:
+		ppu_glide = -1.0
 	_place_camera()
 
 
@@ -600,7 +668,7 @@ func _pan(d: Vector2) -> void:
 	var yaw := deg_to_rad(45.0 + 90.0 * yaw_step)
 	var right := Vector3(cos(yaw), 0, -sin(yaw))
 	var fwd := Vector3(-sin(yaw), 0, -cos(yaw))
-	var pitch_k := 1.0 / sin(deg_to_rad(PITCH_DEG))
+	var pitch_k := 1.0 / sin(deg_to_rad(_pitch()))
 	focus += right * d.x - fwd * d.y * pitch_k
 	var lim := n * 0.6
 	focus.x = clampf(focus.x, -lim, lim)
@@ -650,6 +718,7 @@ func _process(delta: float) -> void:
 				_capture.call_deferred()
 		return
 	world_time += delta
+	_glide(delta)
 	terrain_mat.set_shader_parameter("time_of_world", world_time)
 
 	var recorded: int = view.get_days_recorded()
@@ -831,7 +900,7 @@ func _capture() -> void:
 		if not picks.has(s[1]):
 			continue
 		view_day = clampf(picks[s[1]], 0, total - 1)
-		zoom_i = s[2]
+		zoom_i = _zi(s[2])
 		yaw_step = s[3]
 		follow_live = false
 		focus = Vector3(0, focus.y, 0)

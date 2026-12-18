@@ -232,8 +232,7 @@ pub fn day(ash: &mut Ash, land: &mut Land, rain_tenths_mm: u32) -> Settled {
                 if ash.lying[i] >= BED_MM * MM {
                     // Ash packs to about half its loose thickness.
                     let cm = ash.lying[i] / MM / 10 / 2;
-                    land.elevation[i] += cm as i32;
-                    land.rock[i] = Rock::Tuff;
+                    land.lay_bed(i, cm as i32, Rock::Tuff);
                     ash.in_soil[i] += ash.lying[i] / 4;
                     ash.lying[i] = 0;
                     out.new_tuff += 1;

@@ -195,6 +195,11 @@ pub struct Land {
     pub reshaped: u32,
     /// Days until the fresh cracks of the last quake seal (0: none open).
     pub cracks_open_days: u32,
+    /// The rock beds under each cell, top down: the height of each bed's base above sea
+    /// level, cm, and its rock. Below the last lies [`Land::basement`]. A scarp or gully wall
+    /// shows them in the order they were laid.
+    pub beds: Vec<Vec<(i32, Rock)>>,
+    pub basement: Rock,
 }
 
 impl Land {
@@ -244,6 +249,12 @@ impl Land {
             deposits: Vec::new(),
             reshaped: 0,
             cracks_open_days: 0,
+            beds: s
+                .beds
+                .iter()
+                .map(|b| b.iter().map(|&(m, r)| (cm(m), r)).collect())
+                .collect(),
+            basement: s.basement,
         };
         land.climate = climate::climate(&land);
         land.water = water::water(&land);
@@ -258,6 +269,48 @@ impl Land {
     pub fn reshaped(&mut self) {
         self.water = water::water(self);
         self.reshaped += 1;
+    }
+
+    /// The rock at height `h_cm` (above sea level) under cell `i`: what a cliff or a gully
+    /// wall shows there. River sediment on top, then the beds, then the basement. Above the
+    /// ground there is none.
+    pub fn rock_at(&self, i: usize, h_cm: i32) -> Option<Rock> {
+        if h_cm > self.elevation[i] {
+            return None;
+        }
+        if self.volcanic(i) {
+            return Some(Rock::Basalt);
+        }
+        if h_cm > self.elevation[i] - self.sediment[i] as i32 && self.rock[i] == Rock::Alluvium {
+            return Some(Rock::Alluvium);
+        }
+        Some(
+            self.beds[i]
+                .iter()
+                .find(|&&(base, _)| h_cm > base)
+                .map_or(self.basement, |&(_, r)| r),
+        )
+    }
+
+    fn volcanic(&self, i: usize) -> bool {
+        self.has(i, flag::VOLCANIC)
+    }
+
+    /// The ground at cell `i` moved up (or down) by `cm`, beds and all.
+    pub fn shift(&mut self, i: usize, cm: i32) {
+        self.elevation[i] += cm;
+        for b in self.beds[i].iter_mut() {
+            b.0 += cm;
+        }
+    }
+
+    /// A new bed `cm` thick of `rock` laid on top of cell `i`: the ground rises by it and it
+    /// becomes the rock at the surface.
+    pub fn lay_bed(&mut self, i: usize, cm: i32, rock: Rock) {
+        let base = self.elevation[i];
+        self.beds[i].insert(0, (base, rock));
+        self.elevation[i] += cm;
+        self.rock[i] = rock;
     }
 
     /// Cells per side.
@@ -326,6 +379,13 @@ impl Land {
         h.write(&self.deposits);
         h.u32(self.reshaped);
         h.u32(self.cracks_open_days);
+        for b in &self.beds {
+            for &(base, r) in b {
+                h.i32(base);
+                h.u8(r as u8);
+            }
+        }
+        h.u8(self.basement as u8);
     }
 }
 
@@ -460,6 +520,36 @@ mod tests {
         assert!(west > east, "{west} {east}");
         // Water gathers in the low ground at the foot of the scarp.
         assert!((0..n * n).any(|i| l.water.is(i, water::kind::POND)));
+    }
+
+    #[test]
+    fn the_rift_scarp_shows_its_lava_and_ash_beds() {
+        let l = Land::generate(LandConfig::rift_floor(), &mut Rng::from_seed(2));
+        let n = l.size();
+        // The surface rock is the top of what lies under it.
+        let same = (0..n * n)
+            .filter(|&i| l.rock_at(i, l.elevation[i]) == Some(l.rock[i]))
+            .count();
+        assert!(same * 10 > n * n * 9, "{same} of {}", n * n);
+        assert_eq!(l.rock_at(0, l.elevation[0] + 1), None);
+        // Down the shoulder's face at the fault: lava and ash in bands: two flows with an ash bed between.
+        let i = (0..n * n)
+            .filter(|&i| l.has(i, flag::FAULT))
+            .max_by_key(|&i| l.elevation[i])
+            .unwrap();
+        let mut bands = vec![];
+        for k in 0..400 {
+            let h = l.elevation[i] - k * 10;
+            let r = l.rock_at(i, h).unwrap();
+            if bands.last() != Some(&r) {
+                bands.push(r);
+            }
+        }
+        let count = |r: Rock| bands.iter().filter(|&&b| b == r).count();
+        assert!(
+            count(Rock::Basalt) >= 2 && count(Rock::Tuff) >= 1,
+            "{bands:?}"
+        );
     }
 
     #[test]
