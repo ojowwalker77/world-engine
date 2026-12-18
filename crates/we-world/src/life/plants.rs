@@ -828,13 +828,9 @@ mod tests {
         let land = s.world().resource::<Land>();
         for k in [Kind::Reed, Kind::Willow] {
             let t = k.traits();
-            for i in 0..p.water.len() {
+            for (i, &table) in land.water.table.iter().enumerate() {
                 if p.get(k, i) > FULL / 5 {
-                    assert!(
-                        land.water.table[i] <= t.needs_table_cm,
-                        "{} on dry ground at {i}",
-                        t.name
-                    );
+                    assert!(table <= t.needs_table_cm, "{} on dry ground at {i}", t.name);
                 }
             }
         }
