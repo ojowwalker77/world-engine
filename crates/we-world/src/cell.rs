@@ -11,6 +11,7 @@
 
 use crate::land::Land;
 use crate::land::rock::Rock;
+use crate::land::soil::SoilKind;
 use crate::land::water::kind;
 use crate::life::plants::{self, Layer, Plants};
 use crate::weather::Weather;
@@ -47,6 +48,8 @@ pub fn stream_depth_cm(flow_l_s: u32) -> f64 {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Cell {
     pub rock: Rock,
+    /// What kind of soil it is (red earth, black clay, river silt, a salt crust...).
+    pub soil: SoilKind,
     /// Soil over the rock, cm.
     pub soil_cm: f64,
     /// Sand and clay shares of the soil, percent.
@@ -91,6 +94,7 @@ impl Cell {
         let month = weather.map_or(6, |w| w.month as usize % 12);
         Cell {
             rock: land.rock[i],
+            soil: soil.kind[i],
             soil_cm: soil.depth[i] as f64,
             sand: soil.sand[i] as f64,
             clay: soil.clay[i] as f64,

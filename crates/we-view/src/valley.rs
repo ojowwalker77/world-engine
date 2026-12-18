@@ -484,6 +484,15 @@ impl ValleyView {
             .unwrap_or_default()
     }
 
+    /// Kind of soil per cell: 0 thin, 1 loam, 2 peat, 3 red earth, 4 black clay, 5 river silt,
+    /// 6 salt crust, 7 soda crust, 8 calcrete.
+    #[func]
+    fn get_soil_kinds(&self) -> PackedByteArray {
+        self.scene()
+            .map(|s| s.soil.iter().copied().collect())
+            .unwrap_or_default()
+    }
+
     /// RGB per cell: the rock on the sides.
     #[func]
     fn get_side_colors(&self) -> PackedByteArray {

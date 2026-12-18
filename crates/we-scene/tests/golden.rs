@@ -48,6 +48,7 @@ fn hash(scene: &Scene, h: &History) -> String {
         s.write(c);
     }
     s.write(&scene.cover);
+    s.write(&scene.soil);
     for (&o, &w) in scene.outcrop.iter().zip(&scene.wet) {
         s.u8(o as u8 | (w as u8) << 1);
     }
@@ -94,6 +95,8 @@ fn golden_look() {
 
 // Moved when the land's water got a level per month, springs were drawn, and snow, ice and
 // meltwater came (merged with floods per cell), and when fire began to spread by the wind on
-// its own cell (the lee and crests change where it runs), and when each day began to carry
-// the dust the wind lifts per cell and the haze it leaves.
-const GOLDEN_LOOK: &str = "df19845d32bb0d35";
+// its own cell (the lee and crests change where it runs), when soils got kinds: the ground
+// takes its colour from its kind, the scene hands each cell's kind to the view, and the plants
+// drawn follow how each kind drains, and when each day began to carry the dust the wind lifts
+// per cell and the haze it leaves.
+const GOLDEN_LOOK: &str = "d0e7bf09431448f4";
