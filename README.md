@@ -186,6 +186,15 @@ Keys: Q/E turn, wheel or +/- zoom, drag or WASD pan, G toggle the grade and blur
 readout. After `--`: `--capture DIR` saves stills and quits, `--bench SECONDS` pans the camera
 with vsync off and prints frame times, `--day N` picks the day, `--seed N` the world.
 
+The land's real inputs can be changed too, and everything else follows from the land rules:
+`--relief M` (metres of rise the land is lifted to), `--rain MM` (a year's rain from the west),
+`--latitude DEG`, `--coast KM` (distance to the sea), `--upstream HA` (land draining into the
+patch from above; 0 for none), `--erodibility PCT` (how easily water cuts rock, percent of
+normal). Rock and soil colours, stream beds wet or dry, marsh and plant cover all come from the
+sim. Gentle corners are drawn up to 2x their height so ledges read; steep ones are drawn true to
+height with taller ledges. With `--capture`, `emerged.json` records the inputs and what came out
+(climate, rock shares, water, cover).
+
 The older `WorldView` node (placeholder walkers) is still there: read `get_tick()`,
 `get_state_hash()` and `get_cells()` from GDScript.
 

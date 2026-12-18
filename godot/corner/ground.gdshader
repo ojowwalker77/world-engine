@@ -14,6 +14,16 @@ uniform vec3 stone_dark : source_color = vec3(0.74, 0.65, 0.60);
 uniform vec3 moss : source_color = vec3(0.56, 0.64, 0.16);
 uniform vec3 bed : source_color = vec3(0.50, 0.55, 0.42);
 uniform vec3 soil : source_color = vec3(0.40, 0.27, 0.18);
+// The sim's bare-ground colour per cell (soil, or rock where it is thin), over the window.
+uniform sampler2D soil_tex : source_color, filter_linear, repeat_disable;
+uniform vec2 origin = vec2(-28.0);
+uniform float span = 56.0;
+// 0 draws stone faces bare, for looking at a rock on its own.
+uniform float moss_on = 1.0;
+// Snow lying per sim cell (R, mm of water / 255), over the same window as soil_tex.
+uniform sampler2D snow_tex : filter_linear, repeat_disable;
+uniform vec3 snow_lit : source_color = vec3(0.95, 0.96, 1.0);
+uniform vec3 snow_shade : source_color = vec3(0.70, 0.76, 0.92);
 
 varying vec3 wp;
 varying vec3 wn;
@@ -45,9 +55,10 @@ vec3 grass_top(vec3 c) {
 	base = mix(base, gold, smoothstep(0.55, 0.8, patch) * 0.55);
 	base = mix(base, deep_grass, smoothstep(0.42, 0.2, patch) * 0.5 + c.b * 0.35);
 	vec3 col = base * (n < 0.33 ? 0.86 : (n < 0.8 ? 1.0 : 1.12));
-	// Bare earth where the grass is thin.
+	// Bare ground where the grass is thin: the sim's soil, or its rock where soil is thin.
+	vec3 ground = texture(soil_tex, (wp.xz - origin) / span).rgb;
 	float bare = smoothstep(0.35, 0.05, c.r + (n - 0.5) * 0.15);
-	col = mix(col, dirt * (0.9 + 0.2 * n), bare);
+	col = mix(col, ground * (0.88 + 0.24 * n), bare);
 	return col;
 }
 
@@ -58,7 +69,7 @@ vec2 hash2(vec2 p) {
 // Dry-stacked stones: a cellular pattern on the face, stretched so stones lie flat, each stone
 // its own tone and size, rounded (lit along its top, shaded along its foot), with dark gaps
 // between stones where moss creeps in. Snapped to 5 cm so it stays pixel art.
-vec3 stone_face(out float gap) {
+vec3 stone_face(vec3 rockc, out float gap) {
 	float along = abs(wn.x) > 0.5 ? wp.z : wp.x;
 	vec2 q = floor(vec2(along, wp.y) / 0.05) * 0.05 + 0.025;
 	vec2 p = q / vec2(0.62, 0.38);
@@ -85,8 +96,9 @@ vec3 stone_face(out float gap) {
 	float edge = f2 - f1;
 	gap = 1.0 - smoothstep(0.05, 0.12, edge);
 	float h = hash(id);
-	vec3 col = mix(stone, stone_dark, h * 0.9);
-	col = mix(col, vec3(0.80, 0.66, 0.58), step(0.8, hash(id + 3.1)) * 0.6);
+	// Tones of the sim's rock here: lighter and darker stones of the same kind.
+	vec3 col = mix(rockc * 1.1, rockc * 0.78, h * 0.9);
+	col = mix(col, rockc * vec3(1.05, 0.95, 0.9), step(0.8, hash(id + 3.1)) * 0.6);
 	// Rounded: brighter toward the stone's top, darker toward its foot and in toward the gaps.
 	float up = clamp((p.y - centre.y) * 1.6, -1.0, 1.0);
 	col *= 1.0 + 0.16 * up;
@@ -97,27 +109,64 @@ vec3 stone_face(out float gap) {
 	return col;
 }
 
+// A salt flat: a white crust cracked into polygons whose rims push up as ridges, the plates
+// between them a little grey with dust, snapped to 5 cm like the rest.
+uniform vec3 salt_white : source_color = vec3(0.97, 0.96, 0.92);
+uniform vec3 salt_dust : source_color = vec3(0.72, 0.68, 0.62);
+vec3 salt_crust() {
+	vec2 q = floor(wp.xz / 0.05) * 0.05 + 0.025;
+	vec2 p = q / 0.9;
+	vec2 cell = floor(p);
+	float f1 = 9.0;
+	float f2 = 9.0;
+	vec2 id = vec2(0.0);
+	for (int j = -1; j <= 1; j++) {
+		for (int i = -1; i <= 1; i++) {
+			vec2 cc = cell + vec2(float(i), float(j));
+			vec2 o = cc + 0.2 + 0.6 * hash2(cc);
+			float d = length(p - o);
+			if (d < f1) { f2 = f1; f1 = d; id = cc; }
+			else if (d < f2) { f2 = d; }
+		}
+	}
+	float rim = 1.0 - smoothstep(0.04, 0.11, f2 - f1);
+	float foot = smoothstep(0.11, 0.16, f2 - f1) * (1.0 - smoothstep(0.16, 0.24, f2 - f1));
+	vec3 plate = mix(salt_dust, salt_white, 0.25 + 0.35 * hash(id) + 0.25 * f1);
+	plate *= 0.95 + 0.08 * hash(floor(q / 0.1));
+	plate *= 1.0 - 0.12 * foot;
+	return mix(plate, salt_white * 1.06, rim);
+}
+
 void fragment() {
 	vec3 c = COLOR.rgb;
 	vec3 col;
-	if (kind < 0.25) {
+	float salt = texture(snow_tex, (wp.xz - origin) / span).g;
+	if (kind < 0.25 && salt > 0.5) {
+		col = salt_crust();
+	} else if (kind < 0.25) {
 		col = grass_top(c);
-	} else if (kind < 0.6) {
+	} else if (kind < 0.45) {
 		// Brook bed: pebbles under the water.
 		vec2 t = floor(wp.xz / 0.12);
 		float n = hash(t);
 		col = bed * (0.8 + 0.4 * n);
+	} else if (kind < 0.6) {
+		// A dry stream bed: pale gravel and cobbles of the ground around.
+		vec2 t = floor(wp.xz / 0.1);
+		float n = hash(t);
+		vec3 ground = texture(soil_tex, (wp.xz - origin) / span).rgb;
+		col = mix(ground, vec3(0.82, 0.78, 0.70), 0.45) * (0.78 + 0.4 * n);
 	} else if (kind < 0.9) {
 		// Stone ledge face. UV.x is the height of the top it hangs from, UV.y its foot.
 		float gap;
-		col = stone_face(gap);
+		col = stone_face(c, gap);
 		float run = abs(wn.x) > 0.5 ? wp.z : wp.x;
 		float below_top = UV.x - wp.y;
 		float lip = 0.08 + 0.25 * vnoise(vec2(run * 3.0, 1.0));
 		float spot = hash(floor(vec2(run, wp.y) / 0.1));
 		// Moss: a ragged lip hanging from the top, and in the gaps near it.
-		if (below_top < lip) col = moss * (0.85 + 0.3 * spot);
-		else if (gap > 0.5 && below_top < lip + 0.7 && spot > 0.45) col = moss * 0.7;
+		if (moss_on > 0.5 && below_top < lip) col = moss * (0.85 + 0.3 * spot);
+		else if (moss_on > 0.5 && gap > 0.5 && below_top < lip + 0.7 && spot > 0.45) col = moss * 0.7;
 		// Darker toward the foot.
 		col *= mix(0.72, 1.0, smoothstep(0.0, 0.5, wp.y - UV.y));
 	} else {
@@ -126,6 +175,24 @@ void fragment() {
 		float n = hash(floor(vec2((abs(wn.x) > 0.5 ? wp.z : wp.x), wp.y) / 0.12));
 		col = below_top < 0.12 ? lush_grass : (below_top < 1.0 ? soil : stone_dark * 0.8);
 		col *= 0.85 + 0.2 * n;
+	}
+	// Snow: on level ground it covers once a few mm lie and hides everything past ~30 mm; on a
+	// ledge face it only caps the lip and fills the gaps near the top.
+	float snow_mm = texture(snow_tex, (wp.xz - origin) / span).r * 255.0;
+	if (snow_mm > 1.0 && kind < 0.9) {
+		vec2 st = floor(wp.xz / 0.05);
+		float sn = hash(st + 7.0);
+		vec3 white = mix(snow_shade, snow_lit, 0.55 + 0.45 * sn);
+		if (wn.y > 0.5 && kind < 0.45 && kind >= 0.25) {
+			// Under water: no snow on the brook bed.
+		} else if (wn.y > 0.5) {
+			float cover_s = smoothstep(0.0, 14.0, snow_mm + (sn - 0.5) * 8.0 + (vnoise(wp.xz * 0.8) - 0.5) * 10.0);
+			col = mix(col, white, cover_s);
+		} else {
+			float below = UV.x - wp.y;
+			float cap = 0.04 + snow_mm / 400.0 + 0.1 * vnoise(vec2((abs(wn.x) > 0.5 ? wp.z : wp.x) * 4.0, 3.0));
+			if (below < cap) col = white;
+		}
 	}
 	ALBEDO = col;
 	ROUGHNESS = 1.0;

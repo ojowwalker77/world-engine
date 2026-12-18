@@ -8,8 +8,8 @@ use std::thread::JoinHandle;
 use godot::prelude::*;
 use we_core::prelude::*;
 use we_scene::{Day, History, Scene};
-use we_world::land::LandPlugin;
 use we_world::land::climate::MONTH_NAMES;
+use we_world::land::{Land, LandConfig, LandPlugin};
 use we_world::life::plants::{Kind, Plants, PlantsPlugin};
 use we_world::weather::{Calendar, DAYS_PER_YEAR, Weather, WeatherEvent, WeatherPlugin};
 
@@ -20,6 +20,9 @@ enum Control {
 
 struct Shared {
     scene: Option<Arc<Scene>>,
+    /// What the land rules made from the inputs, for labelling a view.
+    summary: Vec<(String, f64)>,
+    rocks: Vec<u8>,
     history: History,
     hash: u64,
 }
@@ -31,17 +34,19 @@ struct ValleyThread {
 }
 
 impl ValleyThread {
-    fn start(seed: u64) -> Self {
+    fn start(seed: u64, land: LandConfig) -> Self {
         let (tx, rx) = mpsc::channel();
         let shared = Arc::new(Mutex::new(Shared {
             scene: None,
+            summary: Vec::new(),
+            rocks: Vec::new(),
             history: History::default(),
             hash: 0,
         }));
         let out = shared.clone();
         let handle = std::thread::Builder::new()
             .name("we-valley".into())
-            .spawn(move || run(seed, rx, out))
+            .spawn(move || run(seed, land, rx, out))
             .expect("could not start sim thread");
         Self {
             tx,
@@ -60,14 +65,27 @@ impl Drop for ValleyThread {
     }
 }
 
-fn run(seed: u64, rx: Receiver<Control>, out: Arc<Mutex<Shared>>) {
+fn run(seed: u64, land: LandConfig, rx: Receiver<Control>, out: Arc<Mutex<Shared>>) {
     let mut sim: Sim<NoGame> = SimBuilder::new(seed)
-        .add_plugin(LandPlugin::default())
+        .add_plugin(LandPlugin { config: land })
         .add_plugin(WeatherPlugin::default())
         .add_plugin(PlantsPlugin::default())
         .build();
     let per_day = sim.world().resource::<Calendar>().ticks_per_day.max(1) as u64;
-    let scene = Arc::new(Scene::new(sim.world().resource::<we_world::land::Land>()));
+    let scene = Arc::new(Scene::new(sim.world().resource::<Land>()));
+    let summary = summarise(sim.world().resource::<Land>());
+    let rocks: Vec<u8> = sim
+        .world()
+        .resource::<Land>()
+        .rock
+        .iter()
+        .map(|r| {
+            we_world::land::Rock::ALL
+                .iter()
+                .position(|x| x == r)
+                .unwrap_or(0) as u8
+        })
+        .collect();
     // Day 0. The thread keeps the full history and copies new days out.
     sim.run(1);
     let mut hist = History::default();
@@ -77,6 +95,8 @@ fn run(seed: u64, rx: Receiver<Control>, out: Arc<Mutex<Shared>>) {
     );
     if let Ok(mut s) = out.lock() {
         s.scene = Some(scene);
+        s.summary = summary;
+        s.rocks = rocks;
         s.history = hist.clone();
         s.hash = sim.state_hash();
     }
@@ -102,6 +122,51 @@ fn run(seed: u64, rx: Receiver<Control>, out: Arc<Mutex<Shared>>) {
     }
 }
 
+/// Map-wide figures of what emerged: climate means and the share of each surface rock.
+fn summarise(land: &Land) -> Vec<(String, f64)> {
+    let c = &land.climate;
+    let n = land.rock.len().max(1) as f64;
+    let mean = |f: &dyn Fn(usize) -> f64| (0..land.rock.len()).map(f).sum::<f64>() / n;
+    let mut out = vec![
+        (
+            "mean_temp_c".to_string(),
+            mean(&|i| c.temp[i] as f64 / 10.0),
+        ),
+        (
+            "coldest_month_c".to_string(),
+            mean(&|i| (0..12).map(|m| c.month_temp(i, m)).min().unwrap_or(0) as f64 / 10.0),
+        ),
+        (
+            "warmest_month_c".to_string(),
+            mean(&|i| (0..12).map(|m| c.month_temp(i, m)).max().unwrap_or(0) as f64 / 10.0),
+        ),
+        ("rain_mm".to_string(), mean(&|i| c.rain[i] as f64)),
+        (
+            "aridity".to_string(),
+            mean(&|i| c.aridity(i) as f64 / 1000.0),
+        ),
+        (
+            "frost_months".to_string(),
+            mean(&|i| c.frost_months(i) as f64),
+        ),
+        ("dry_months".to_string(), mean(&|i| c.dry_months(i) as f64)),
+        ("relief_m".to_string(), {
+            let lo = land.elevation.iter().min().copied().unwrap_or(0);
+            let hi = land.elevation.iter().max().copied().unwrap_or(0);
+            (hi - lo) as f64 / 100.0
+        }),
+        (
+            "soil_depth_cm".to_string(),
+            mean(&|i| land.soil.depth[i] as f64),
+        ),
+    ];
+    for r in we_world::land::Rock::ALL {
+        let share = land.rock.iter().filter(|&&x| x == r).count() as f64 / n;
+        out.push((format!("rock_{}", r.key()), share));
+    }
+    out
+}
+
 fn event_text(e: &WeatherEvent, size: u32) -> String {
     let at = |c: u32| format!("({}, {})", c % size, c / size);
     match *e {
@@ -125,6 +190,20 @@ fn event_text(e: &WeatherEvent, size: u32) -> String {
 pub struct ValleyView {
     #[export]
     seed: i64,
+    /// Land inputs; below zero keeps the default patch's value.
+    #[export]
+    relief_m: i64,
+    #[export]
+    rain_mm: i64,
+    #[export]
+    latitude: i64,
+    #[export]
+    coast_km: i64,
+    #[export]
+    upstream_ha: i64,
+    /// How easily running water cuts rock, percent of normal.
+    #[export]
+    erodibility_pct: i64,
     thread: Option<ValleyThread>,
     /// Days asked for but not yet recorded.
     asked: u32,
@@ -138,6 +217,12 @@ impl INode for ValleyView {
     fn init(base: Base<Node>) -> Self {
         Self {
             seed: 3,
+            relief_m: -1,
+            rain_mm: -1,
+            latitude: -1,
+            coast_km: -1,
+            upstream_ha: -1,
+            erodibility_pct: -1,
             thread: None,
             asked: 0,
             ground: Vec::new(),
@@ -168,12 +253,84 @@ impl ValleyView {
     fn start_valley(&mut self) {
         self.thread = None;
         self.asked = 0;
-        self.thread = Some(ValleyThread::start(self.seed as u64));
+        let mut land = LandConfig::patch();
+        let set = |v: i64, f: &mut u32| {
+            if v >= 0 {
+                *f = v as u32;
+            }
+        };
+        set(self.relief_m, &mut land.relief_m);
+        set(self.rain_mm, &mut land.rain_mm);
+        set(self.coast_km, &mut land.coast_km);
+        set(self.upstream_ha, &mut land.upstream_ha);
+        if self.latitude >= 0 {
+            land.latitude = self.latitude as i32;
+        }
+        if self.erodibility_pct >= 0 {
+            land.erodibility = self.erodibility_pct as f64 / 100.0;
+        }
+        self.thread = Some(ValleyThread::start(self.seed as u64, land));
     }
 
     #[func]
     fn is_ready(&self) -> bool {
         self.scene().is_some()
+    }
+
+    /// What the land rules made from the inputs: climate means and surface rock shares.
+    #[func]
+    fn get_summary(&self) -> VarDictionary {
+        let mut d = VarDictionary::new();
+        if let Some(t) = &self.thread
+            && let Ok(s) = t.shared.lock()
+        {
+            for (k, v) in &s.summary {
+                d.set(k.as_str(), *v);
+            }
+        }
+        d
+    }
+
+    /// Surface rock per cell, as an index into granite, sandstone, shale, limestone, basalt,
+    /// alluvium, evaporite.
+    #[func]
+    fn get_rocks(&self) -> PackedByteArray {
+        let Some(t) = &self.thread else {
+            return PackedByteArray::new();
+        };
+        let Ok(s) = t.shared.lock() else {
+            return PackedByteArray::new();
+        };
+        s.rocks.iter().copied().collect()
+    }
+
+    /// Each rock the land knows, by key, with the colour its faces are drawn in. Needs no world:
+    /// it is how a rock is drawn, for looking at one rock on its own.
+    #[func]
+    fn get_rock_colours(&self) -> VarDictionary {
+        let mut d = VarDictionary::new();
+        for r in we_world::land::Rock::ALL {
+            let [cr, cg, cb] = we_scene::rock_colour(r);
+            d.set(r.key(), Color::from_rgba8(cr, cg, cb, 255));
+        }
+        d
+    }
+
+    /// Each rock by key, with the steepest slope it holds before it slumps (rise over run).
+    #[func]
+    fn get_rock_talus(&self) -> VarDictionary {
+        let mut d = VarDictionary::new();
+        for r in we_world::land::Rock::ALL {
+            d.set(r.key(), r.talus());
+        }
+        d
+    }
+
+    /// Snow lying on each cell on a recorded day, mm of water (capped at 255).
+    #[func]
+    fn get_snow(&self, day: i64) -> PackedByteArray {
+        self.with_day(day, |_, d| d.snow.iter().collect::<PackedByteArray>())
+            .unwrap_or_default()
     }
 
     /// Cells per side.

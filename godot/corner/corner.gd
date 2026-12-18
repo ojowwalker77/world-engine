@@ -15,10 +15,12 @@ extends Control
 ## Command line (after `--`): `--seed N`, `--day N`, `--capture DIR` saves stills and quits,
 ## `--bench SECONDS` pans the camera for that long with vsync off and prints frame times.
 
-const CELLS := 12          ## corner side, in sim cells (4 m)
+var CELLS := 12            ## corner side, in sim cells (4 m); a specimen uses a smaller block
 const SUB := 16            ## fine columns per sim cell: 0.25 m columns
-const LEDGE := 1.9         ## metres of fall per ledge
-const EXAG := 2.0          ## relief drawn this many times its true height, so ledges read
+const LEDGE_MIN := 1.9     ## metres of fall per ledge, at least
+const EXAG_MAX := 2.0      ## gentle relief is drawn up to this many times its true height, so ledges read
+const DRAWN_MAX := 12.0    ## exaggeration stops once the corner's drawn relief reaches this, metres
+const LEDGES_MAX := 6      ## steeper corners get taller ledges rather than more of them
 const BLOCK := 4           ## ledge outlines step in blocks of this many fine columns (1 m)
 const BANK := 0.45         ## how far the brook bed sits below its banks
 const WATER_DEPTH := 0.3   ## water surface above the bed
@@ -35,6 +37,23 @@ var day := 540
 var capture_dir := ""
 var bench_s := 0.0
 var bare := false  ## debug: ground only, no scatter
+## "rock:sandstone", "plant:oak"...: draw one element alone on a small plinth, with the same
+## code that draws it in the corner, and nothing else from the world.
+var specimen := ""
+var feet_max := 30
+var mound_m := 3.0  ## a rock specimen's height before drawing, metres
+var moss := false   ## a rock specimen weathered as it stands in the world
+var flat_plinth := false  ## a specimen on level ground: no ledges that are not its own
+var env: Environment
+## Land inputs passed to the sim (see ValleyView); missing ones keep the default patch's.
+var land_inputs := {}
+var chan := PackedByteArray()          ## 1 where a stream bed runs, wet or dry
+var marsh := PackedFloat32Array()
+var rock_img: Image
+var emerged := {}
+var soil_img: Image
+var snow_img: Image  ## snow lying per sim cell, R = mm of water / 255
+var snow_mm := 40.0  ## a snow specimen's depth, mm of water
 
 var F := CELLS * SUB
 var C := 4.0 / SUB
@@ -47,6 +66,8 @@ var bank_d := PackedFloat32Array()    ## distance from the bank for water column
 var churn := PackedFloat32Array()
 var falls: Array = []                 ## [position, normal] at the foot of each fall face
 var window := Vector2i.ZERO
+var EXAG := EXAG_MAX
+var LEDGE := LEDGE_MIN
 var uphill := Vector2.ZERO
 
 var sub: SubViewport
@@ -69,10 +90,20 @@ func _ready() -> void:
 	for i in args.size():
 		match args[i]:
 			"--seed": seed = int(args[i + 1])
+			"--relief": land_inputs["relief_m"] = int(args[i + 1])
+			"--rain": land_inputs["rain_mm"] = int(args[i + 1])
+			"--latitude": land_inputs["latitude"] = int(args[i + 1])
+			"--coast": land_inputs["coast_km"] = int(args[i + 1])
+			"--upstream": land_inputs["upstream_ha"] = int(args[i + 1])
+			"--erodibility": land_inputs["erodibility_pct"] = int(args[i + 1])
 			"--day": day = int(args[i + 1])
 			"--capture": capture_dir = args[i + 1]
 			"--bench": bench_s = float(args[i + 1])
 			"--bare": bare = true
+			"--specimen": specimen = args[i + 1]
+			"--mound": mound_m = float(args[i + 1])
+			"--moss": moss = true
+			"--snow": snow_mm = float(args[i + 1])
 	if not ClassDB.class_exists("ValleyView"):
 		var l := Label.new()
 		l.text = "The world-engine library is not built yet.\n\nFrom the repo root run:\n  ./scripts/valley.sh\n\nthen open this project again."
@@ -80,7 +111,19 @@ func _ready() -> void:
 		add_child(l)
 		return
 	view = ClassDB.instantiate("ValleyView")
+	if specimen != "":
+		CELLS = 4
+		F = CELLS * SUB
+		L = CELLS * 4.0
+		feet_max = 6
+		add_child(view)
+		_build_render()
+		get_viewport().size_changed.connect(_fit)
+		_build_specimen.call_deferred()
+		return
 	view.set("seed", seed)
+	for k in land_inputs:
+		view.set(k, land_inputs[k])
 	add_child(view)
 	view.start_valley()
 	_build_render()
@@ -89,6 +132,8 @@ func _ready() -> void:
 
 func _process(delta: float) -> void:
 	if view == null:
+		return
+	if not built and specimen != "":
 		return
 	if not built:
 		if view.is_ready():
@@ -136,7 +181,7 @@ func _build_render() -> void:
 	screen.material = post
 	add_child(screen)
 
-	var env := Environment.new()
+	env = Environment.new()
 	env.background_mode = Environment.BG_COLOR
 	env.background_color = Color(0.93, 0.80, 0.55)
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
@@ -282,10 +327,25 @@ func _build_corner() -> void:
 	# Sample the sim fields over the window, one sim cell of margin for the fine grid's blending.
 	var hs := _sample(n, func(i): return heights[i])
 	var ws := _sample(n, func(i): return 1.0 if frame[i * 4 + 1] >= 128 else 0.0)
+	# Stream beds, wet or dry this month (salt flats excluded), and marsh.
+	var bs := _sample(n, func(i): var w: int = frame[i * 4 + 1]; return 1.0 if (w >= 128 or (w >= 16 and w < 48)) else 0.0)
+	var ms := _sample(n, func(i): return 1.0 if frame[i * 4 + 1] == 48 else 0.0)
+	rock_img = _colour_image(n, view.get_side_colors())
+	soil_img = _colour_image(n, view.get_top_colors())
+	var snow_cells: PackedByteArray = view.get_snow(day)
+	var m := CELLS + 2
+	snow_img = Image.create(m, m, false, Image.FORMAT_RGB8)
+	for z in m:
+		for x in m:
+			var si := clampi(window.y - 1 + z, 0, n - 1) * n + clampi(window.x - 1 + x, 0, n - 1)
+			var v := snow_cells[si] / 255.0 if si < snow_cells.size() else 0.0
+			# G: a salt flat (the sim's salt water class).
+			var salt := 1.0 if frame[si * 4 + 1] == 80 else 0.0
+			snow_img.set_pixel(x, z, Color(v, salt, 0.0))
 	var cs := _sample(n, func(i): return frame[i * 4] / 255.0)
 	var gs := _sample(n, func(i): return frame[i * 4 + 3] / 255.0)
 	var t1 := Time.get_ticks_msec()
-	_make_fine_grid(hs, ws, cs, gs)
+	_make_fine_grid(hs, ws, cs, gs, bs, ms)
 	var t2 := Time.get_ticks_msec()
 
 	var root := Node3D.new()
@@ -300,7 +360,32 @@ func _build_corner() -> void:
 		_build_scatter(root)
 	var t4 := Time.get_ticks_msec()
 	print("corner: sim %d ms, fields %d ms, ground+water %d ms, plants+scatter %d ms" % [t_sim, t2 - t1, t3 - t2, t4 - t3])
+	# What emerged, map-wide and in this corner, for labelling stills.
+	var rock_names := ["granite", "sandstone", "shale", "limestone", "basalt", "alluvium", "evaporite"]
+	var rocks: PackedByteArray = view.get_rocks()
+	var here := {}
+	var water_here := {"open": 0, "dry_bed": 0, "marsh": 0, "salt": 0}
+	for z in CELLS:
+		for x in CELLS:
+			var i := (window.y + z) * n + window.x + x
+			var r: String = rock_names[rocks[i]]
+			here[r] = here.get(r, 0.0) + 1.0 / (CELLS * CELLS)
+			var w: int = frame[i * 4 + 1]
+			if w >= 128: water_here["open"] += 1
+			elif w == 80: water_here["salt"] += 1
+			elif w == 48: water_here["marsh"] += 1
+			elif w >= 16: water_here["dry_bed"] += 1
+	var cov := 0.0
+	for z in CELLS:
+		for x in CELLS:
+			cov += frame[((window.y + z) * n + window.x + x) * 4] / 255.0
+	emerged = {
+		"inputs": land_inputs, "seed": seed, "day": day,
+		"map": view.get_summary(), "corner_rock": here, "corner_water_cells": water_here,
+		"corner_ground_cover": cov / (CELLS * CELLS), "drawn": stats.duplicate(),
+	}
 	print("corner: ", stats)
+	print("corner emerged: ", JSON.stringify(emerged))
 
 	# Look up the slope: the camera stands downhill, so ledge faces turn toward it.
 	var a := rad_to_deg(atan2(uphill.x, uphill.y))
@@ -331,6 +416,9 @@ func _stand_cover(n: int, kind: String) -> PackedFloat32Array:
 func _choose_window(n: int, h: PackedFloat32Array, f: PackedByteArray, trees: PackedFloat32Array) -> Vector2i:
 	var best := Vector2i(n / 2 - CELLS / 2, n / 2 - CELLS / 2)
 	var best_score := -1e9
+	# If no window holds a stream (a dry land), fall back to the one with the most fall.
+	var fallback := best
+	var fallback_score := -1e9
 	for z0 in range(1, n - CELLS - 1):
 		for x0 in range(1, n - CELLS - 1):
 			var wat := 0
@@ -340,7 +428,8 @@ func _choose_window(n: int, h: PackedFloat32Array, f: PackedByteArray, trees: Pa
 			for z in range(z0, z0 + CELLS):
 				for x in range(x0, x0 + CELLS):
 					var i := z * n + x
-					if f[i * 4 + 1] >= 128:
+					var wc: int = f[i * 4 + 1]
+					if wc >= 128 or (wc >= 16 and wc < 48):
 						wat += 1
 					lo = minf(lo, h[i])
 					hi = maxf(hi, h[i])
@@ -349,8 +438,12 @@ func _choose_window(n: int, h: PackedFloat32Array, f: PackedByteArray, trees: Pa
 			var mid := 0
 			for z in range(z0 + 3, z0 + CELLS - 3):
 				for x in range(x0 + 3, x0 + CELLS - 3):
-					if f[(z * n + x) * 4 + 1] >= 128:
+					var wm: int = f[(z * n + x) * 4 + 1]
+					if wm >= 128 or (wm >= 16 and wm < 48):
 						mid += 1
+			if hi - lo > fallback_score:
+				fallback_score = hi - lo
+				fallback = Vector2i(x0, z0)
 			if wat < 8 or wat > CELLS * 4 or mid < 4:
 				continue
 			# Most fall, but open ground with a few trees reads better than closed wood.
@@ -358,7 +451,7 @@ func _choose_window(n: int, h: PackedFloat32Array, f: PackedByteArray, trees: Pa
 			if score > best_score:
 				best_score = score
 				best = Vector2i(x0, z0)
-	return best
+	return best if best_score > -1e9 else fallback
 
 
 ## A field over the window plus one cell of margin, (CELLS + 2)^2 values, clamped at the map edge.
@@ -393,19 +486,60 @@ func _bilerp(f: PackedFloat32Array, fx: float, fz: float) -> float:
 # The fine grid: ledges, the brook, pools under the falls
 
 
-func _make_fine_grid(hs: PackedFloat32Array, ws: PackedFloat32Array, cs: PackedFloat32Array, gs: PackedFloat32Array) -> void:
+## The window's colours (plus margin) as a small image, one texel per sim cell.
+func _colour_image(n: int, rgb: PackedByteArray) -> Image:
+	var m := CELLS + 2
+	var img := Image.create(m, m, false, Image.FORMAT_RGB8)
+	for z in m:
+		for x in m:
+			var i := clampi(window.y - 1 + z, 0, n - 1) * n + clampi(window.x - 1 + x, 0, n - 1)
+			img.set_pixel(x, z, Color8(rgb[i * 3], rgb[i * 3 + 1], rgb[i * 3 + 2]))
+	return img
+
+
+## Snow lying at a world position, mm of water.
+func _snow_at(p: Vector3) -> float:
+	return _img_at(snow_img, p).r * 255.0 if snow_img != null else 0.0
+
+
+## The sim's colour at a world position (bilinear over cells).
+func _img_at(img: Image, p: Vector3) -> Color:
+	var u := (p.x + L * 0.5) / 4.0 + 1.0 - 0.5
+	var v := (p.z + L * 0.5) / 4.0 + 1.0 - 0.5
+	var x0 := clampi(int(floor(u)), 0, CELLS)
+	var z0 := clampi(int(floor(v)), 0, CELLS)
+	var tx := clampf(u - x0, 0.0, 1.0)
+	var tz := clampf(v - z0, 0.0, 1.0)
+	var a := img.get_pixel(x0, z0).lerp(img.get_pixel(x0 + 1, z0), tx)
+	var b := img.get_pixel(x0, z0 + 1).lerp(img.get_pixel(x0 + 1, z0 + 1), tx)
+	return a.lerp(b, tz)
+
+
+func _make_fine_grid(hs: PackedFloat32Array, ws: PackedFloat32Array, cs: PackedFloat32Array, gs: PackedFloat32Array, bs: PackedFloat32Array, ms: PackedFloat32Array) -> void:
 	var noise := FastNoiseLite.new()
 	noise.seed = seed
 	noise.frequency = 0.06
 	noise.fractal_octaves = 3
 	var lo := 1e9
+	var hi := -1e9
 	for v in hs:
 		lo = minf(lo, v)
+		hi = maxf(hi, v)
+	# Gentle ground is drawn taller so its ledges read; steep ground is drawn true to height,
+	# with ledges as tall as it takes to keep their number small.
+	var relief := hi - lo
+	EXAG = clampf(DRAWN_MAX / maxf(relief, 0.1), 1.0, EXAG_MAX)
+	LEDGE = maxf(LEDGE_MIN, relief * EXAG / LEDGES_MAX)
+	stats["corner_relief_m"] = snappedf(relief, 0.1)
+	stats["drawn_x"] = snappedf(EXAG, 0.01)
+	stats["ledge_m"] = snappedf(LEDGE, 0.01)
 	var raw := PackedFloat32Array()
 	var tier := PackedInt32Array()
 	raw.resize(F * F)
 	tier.resize(F * F)
 	wet.resize(F * F)
+	chan.resize(F * F)
+	marsh.resize(F * F)
 	cover.resize(F * F)
 	green.resize(F * F)
 	var gx := 0.0
@@ -416,8 +550,10 @@ func _make_fine_grid(hs: PackedFloat32Array, ws: PackedFloat32Array, cs: PackedF
 			var p := _pos(x, z)
 			var h := (_bilerp(hs, x, z) - lo) * EXAG
 			raw[i] = h
-			var w := _bilerp(ws, x, z) + noise.get_noise_2d(p.x * 2.3 + 40.0, p.z * 2.3) * 0.22
-			wet[i] = 1 if w > 0.42 else 0
+			var wn := noise.get_noise_2d(p.x * 2.3 + 40.0, p.z * 2.3) * 0.22
+			wet[i] = 1 if _bilerp(ws, x, z) + wn > 0.42 else 0
+			chan[i] = 1 if _bilerp(bs, x, z) + wn > 0.42 else 0
+			marsh[i] = clampf(_bilerp(ms, x, z) * 1.5 + wn, 0.0, 1.0)
 			cover[i] = clampf(_bilerp(cs, x, z) + noise.get_noise_2d(p.x * 3.0, p.z * 3.0 + 9.0) * 0.25, 0.0, 1.0)
 			green[i] = clampf(_bilerp(gs, x, z), 0.0, 1.0)
 			if x > 0:
@@ -438,7 +574,9 @@ func _make_fine_grid(hs: PackedFloat32Array, ws: PackedFloat32Array, cs: PackedF
 			var cz := bz * BLOCK + BLOCK / 2
 			var bp := _pos(cx, cz)
 			var bh := (_bilerp(hs, cx, cz) - lo) * EXAG
-			bt[bz * nb + bx] = int(floor((bh + noise.get_noise_2d(bp.x, bp.z) * 1.2) / LEDGE))
+			# A plant's plinth stays flat: no ledges that are not the plant's.
+			var wander := 0.0 if flat_plinth else noise.get_noise_2d(bp.x, bp.z) * 1.2
+			bt[bz * nb + bx] = int(floor((bh + wander) / LEDGE))
 	for _pass in 2:
 		var nt := bt.duplicate()
 		for bz in range(1, nb - 1):
@@ -467,10 +605,20 @@ func _make_fine_grid(hs: PackedFloat32Array, ws: PackedFloat32Array, cs: PackedF
 					s += wet[(z + dz) * F + x + dx]
 			nw[z * F + x] = 1 if s >= 5 else 0
 	wet = nw
+	var nc := chan.duplicate()
+	for z in range(1, F - 1):
+		for x in range(1, F - 1):
+			var s := 0
+			for dz in [-1, 0, 1]:
+				for dx in [-1, 0, 1]:
+					s += chan[(z + dz) * F + x + dx]
+			nc[z * F + x] = 1 if s >= 5 or wet[z * F + x] == 1 else 0
+	chan = nc
 
 	H.resize(F * F)
 	for i in F * F:
-		H[i] = tier[i] * LEDGE - (BANK if wet[i] == 1 else 0.0)
+		# Stream beds are cut below their banks whether or not water runs in them this month.
+		H[i] = tier[i] * LEDGE - (BANK if chan[i] == 1 else 0.0)
 
 	# Falls: where the brook steps down a ledge, widen it into a plunge pool below.
 	var feet: Array[Vector2i] = []
@@ -562,6 +710,12 @@ func _height_at(p: Vector3) -> float:
 	return H[z * F + x]
 
 
+func _chan_at(p: Vector3) -> bool:
+	var x := clampi(int((p.x + L * 0.5) / C), 0, F - 1)
+	var z := clampi(int((p.z + L * 0.5) / C), 0, F - 1)
+	return chan[z * F + x] == 1
+
+
 func _wet_at(p: Vector3) -> bool:
 	var x := clampi(int((p.x + L * 0.5) / C), 0, F - 1)
 	var z := clampi(int((p.z + L * 0.5) / C), 0, F - 1)
@@ -615,7 +769,7 @@ func _mat(path: String) -> ShaderMaterial:
 func _build_ground(root: Node3D) -> void:
 	var q := Quads.new()
 	var falls_q := Quads.new()
-	var base := -LEDGE * 2.0
+	var base := -LEDGE * 2.0 if not flat_plinth else -0.6
 	var dirs := [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]
 	var hc := C * 0.5
 	var stone_xf: Array = []
@@ -634,9 +788,11 @@ func _build_ground(root: Node3D) -> void:
 					var nz: int = z + d.y * 2
 					if nx >= 0 and nz >= 0 and nx < F and nz < F and wet[nz * F + nx] == 1:
 						near_water = 1.0
-			var top_kind := 0.4 if wet[i] == 1 else 0.0
+			# 0.4: bed under water; 0.5: a dry stream bed.
+			var top_kind := 0.4 if wet[i] == 1 else (0.5 if chan[i] == 1 else 0.0)
+			var damp := maxf(near_water, marsh[i])
 			q.add(Vector3(p.x - hc, h, p.z - hc), Vector3(p.x + hc, h, p.z - hc), Vector3(p.x + hc, h, p.z + hc), Vector3(p.x - hc, h, p.z + hc),
-				Vector3.UP, Color(cover[i], green[i], near_water, top_kind))
+				Vector3.UP, Color(cover[i], green[i], damp, top_kind))
 			for d in dirs:
 				var nx: int = x + d.x
 				var nz: int = z + d.y
@@ -650,7 +806,9 @@ func _build_ground(root: Node3D) -> void:
 				var side := Vector3(-d.y, 0, d.x) * hc
 				var a := Vector3(cx, h, cz) - side
 				var b := Vector3(cx, h, cz) + side
-				var k := Color(0, 0, 0, 0.95 if edge else 0.75)
+				# The face shows the sim's rock for this spot.
+				var rc := _img_at(rock_img, p)
+				var k := Color(rc.r, rc.g, rc.b, 0.95 if edge and specimen == "" else 0.75)
 				q.add(a, b, Vector3(b.x, hn, b.z), Vector3(a.x, hn, a.z), nrm, k, Vector2(h, hn))
 				# Stones standing proud of the face, so a ledge reads as stacked rock with a
 				# ragged outline rather than a flat built wall.
@@ -665,9 +823,11 @@ func _build_ground(root: Node3D) -> void:
 						var along := Vector3(-d.y, 0, d.x) * srng.randf_range(-hc, hc)
 						var c := Vector3(cx, y, cz) + along + nrm * (sd * 0.5 - 0.06)
 						stone_xf.append(Transform3D(Basis(Vector3(-d.y, 0, d.x) * sw, Vector3(0, sh, 0), Vector3(d.x, 0, d.y) * sd), c))
-						var col: Color = STONES[srng.randi() % 3] * (0.9 + 0.2 * srng.randf())
-						if y > h - 0.35 and srng.randf() < 0.55:
+						var col: Color = rc * (0.85 + 0.3 * srng.randf())
+						if y > h - 0.35 and srng.randf() < 0.55 and (specimen == "" or moss):
 							col = MOSS * (0.85 + 0.3 * srng.randf())
+						if y > h - 0.3 and srng.randf() < clampf(_snow_at(p) / 20.0, 0.0, 0.9):
+							col = SNOW * (0.92 + 0.08 * srng.randf())
 						col.a = 1.0
 						stone_c.append(col)
 				if not edge and wet[i] == 1 and wet[nz * F + nx] == 1:
@@ -680,7 +840,14 @@ func _build_ground(root: Node3D) -> void:
 					falls.append([Vector3(cx, bot, cz), nrm])
 	var mi := MeshInstance3D.new()
 	mi.mesh = q.mesh()
-	mi.material_override = _mat("res://corner/ground.gdshader")
+	var gm := _mat("res://corner/ground.gdshader")
+	gm.set_shader_parameter("soil_tex", ImageTexture.create_from_image(soil_img))
+	gm.set_shader_parameter("origin", Vector2(-L * 0.5 - 4.0, -L * 0.5 - 4.0))
+	gm.set_shader_parameter("span", 4.0 * (CELLS + 2))
+	gm.set_shader_parameter("snow_tex", ImageTexture.create_from_image(snow_img))
+	if specimen != "" and not moss:
+		gm.set_shader_parameter("moss_on", 0.0)
+	mi.material_override = gm
 	root.add_child(mi)
 	var box := BoxMesh.new()
 	box.size = Vector3.ONE
@@ -884,9 +1051,10 @@ func _bush(scale: float) -> Dictionary:
 
 const STONES := [Color(0.96, 0.86, 0.74), Color(0.86, 0.76, 0.66), Color(0.74, 0.67, 0.61)]
 const MOSS := Color(0.58, 0.64, 0.18)
+const SNOW := Color(0.93, 0.95, 1.0)
 
 
-func _boulder(r: float) -> Dictionary:
+func _boulder(r: float, tint := Color(-1, 0, 0), snow := 0.0) -> Dictionary:
 	var vox := {}
 	var ri := int(ceil(r))
 	var squash := rng.randf_range(0.55, 0.8)
@@ -902,8 +1070,13 @@ func _boulder(r: float) -> Dictionary:
 				if best > 0.92 + rng.randf() * 0.12:
 					continue
 				var col: Color = STONES[rng.randi() % 3] * (0.95 + 0.1 * rng.randf())
-				if dy / (r * squash) > 0.55 and rng.randf() < 0.6:
+				if tint.r >= 0.0:
+					col = tint * ([1.08, 0.95, 0.82][rng.randi() % 3] * (0.95 + 0.1 * rng.randf()))
+				if dy / (r * squash) > 0.55 and rng.randf() < 0.6 and (specimen == "" or moss):
 					col = MOSS * (0.85 + 0.3 * rng.randf())
+				# Snow settles on the top, more of the stone the deeper it lies.
+				if snow > 2.0 and dy / (r * squash) > 0.75 - clampf(snow / 60.0, 0.0, 0.45):
+					col = SNOW * (0.92 + 0.08 * rng.randf())
 				col.a = 1.0
 				vox[Vector3i(dx, dy, dz)] = col
 	return vox
@@ -945,7 +1118,7 @@ func _build_trees(root: Node3D, n: int, oak: PackedFloat32Array, willow: PackedF
 			if rng.randf() > pick[2]:
 				continue
 			var p := Vector3((pick[0] + rng.randf()) * 4.0 - L * 0.5, 0, (pick[1] + rng.randf()) * 4.0 - L * 0.5)
-			if absf(p.x) > L * 0.5 - 1.0 or absf(p.z) > L * 0.5 - 1.0 or _wet_at(p):
+			if absf(p.x) > L * 0.5 - 1.0 or absf(p.z) > L * 0.5 - 1.0 or _wet_at(p) or _chan_at(p):
 				continue
 			# Keep off the very edge of a ledge, and apart from other trees.
 			var ok := true
@@ -979,7 +1152,7 @@ func _build_boulders(root: Node3D, n: int, outcrop: PackedByteArray) -> void:
 				spots.append(Vector3((x + 0.5) * 4.0 - L * 0.5, 0, (z + 0.5) * 4.0 - L * 0.5))
 	var feet := 0
 	var tries := 0
-	while feet < 30 and tries < 6000:
+	while feet < feet_max and tries < 6000:
 		tries += 1
 		var x := rng.randi_range(2, F - 3)
 		var z := rng.randi_range(2, F - 3)
@@ -1001,12 +1174,12 @@ func _build_boulders(root: Node3D, n: int, outcrop: PackedByteArray) -> void:
 		if wet[z * F + x] == 1 and bank_d[z * F + x] > 0.2 and churn[z * F + x] < 0.3:
 			var p := _pos(x, z)
 			p.y = H[z * F + x] - 0.05
-			var mi := _boulder(rng.randf_range(2.0, 3.0))
+			var mi := _boulder(rng.randf_range(2.0, 3.0), _img_at(rock_img, p), _snow_at(p))
 			_place_voxels(root, mi, p, 0.0)
 			stones += 1
 	for s in spots:
 		s.y = _height_at(s) - 0.05
-		_place_voxels(root, _boulder(rng.randf_range(3.0, 6.0)), s, 0.0)
+		_place_voxels(root, _boulder(rng.randf_range(3.0, 6.0), _img_at(rock_img, s), _snow_at(s)), s, 0.0)
 	stats["boulders"] = spots.size() + stones
 
 
@@ -1061,20 +1234,23 @@ func _build_scatter(root: Node3D) -> void:
 				var nz: int = z + d.y
 				if nx >= 0 and nz >= 0 and nx < F and nz < F and (H[nz * F + nx] > h + 0.3 or wet[nz * F + nx] == 1):
 					by_drop = true
-			if by_drop and rng.randf() < 0.35:
+			if by_drop and rng.randf() < 0.35 and specimen == "":
 				var s := rng.randf_range(0.07, 0.16)
 				pebble_xf.append(Transform3D(Basis.from_scale(Vector3(s, s * 0.6, s * rng.randf_range(0.8, 1.3))), p + Vector3(rng.randf_range(-0.1, 0.1), h + s * 0.25, rng.randf_range(-0.1, 0.1))))
 				var c: Color = STONES[rng.randi() % 3]
 				pebble_c.append(c)
 			var cv := cover[i]
 			var patch := noise.get_noise_2d(p.x, p.z)
-			var per := int(round(cv * 2.4 + rng.randf() * 0.6))
+			# Grass sinks under the snow: shorter tufts in thin snow, none once it lies deep.
+			var sn := _snow_at(p)
+			var per := int(round(cv * 2.4 * clampf(1.0 - sn / 25.0, 0.0, 1.0) + rng.randf() * 0.6)) if sn < 25.0 else 0
 			for _k in per:
 				var w := rng.randf_range(0.09, 0.15)
 				var tall := rng.randf_range(0.10, 0.26) * (0.7 + cv * 0.6)
 				var q := p + Vector3(rng.randf_range(-0.12, 0.12), h + tall * 0.5, rng.randf_range(-0.12, 0.12))
 				tuft_xf.append(Transform3D(Basis.from_scale(Vector3(w, tall, w)), q))
 				var c := dry.lerp(lush, clampf(green[i], 0.0, 1.0))
+				c = c.lerp(SNOW, clampf(sn / 25.0, 0.0, 0.8))
 				if patch > 0.25:
 					c = c.lerp(gold, 0.6)
 				elif patch < -0.3:
@@ -1085,7 +1261,7 @@ func _build_scatter(root: Node3D) -> void:
 				tuft_c.append(c)
 			# Flowers in drifts.
 			var drift := noise.get_noise_2d(p.x * 1.7 + 100.0, p.z * 1.7)
-			if drift > 0.18 and rng.randf() < (drift - 0.18) * 3.0 and cv > 0.2:
+			if drift > 0.18 and rng.randf() < (drift - 0.18) * 3.0 and cv > 0.2 and specimen == "" and sn < 2.0:
 				var s := rng.randf_range(0.07, 0.11)
 				var kind := 0 if drift > 0.42 else (2 if drift < 0.28 else 1)
 				if noise.get_noise_2d(p.x * 0.6, p.z * 0.6 + 50.0) > 0.25:
@@ -1112,6 +1288,8 @@ func _capture() -> void:
 		["close", 5, 0.0, Vector2.ZERO],
 		["whole", 1, 0.0, Vector2.ZERO],
 	]
+	if specimen != "":
+		shots = [["specimen", zoom_i, 0.0, Vector2.ZERO], ["turned", zoom_i, 90.0, Vector2.ZERO], ["close", 5, 0.0, Vector2.ZERO]]
 	# Close-up on a fall if there is one.
 	var fall_at := Vector3.ZERO
 	if not falls.is_empty():
@@ -1133,10 +1311,13 @@ func _capture() -> void:
 		post.set_shader_parameter("blur_px", 0.0)
 		for _f in 3:
 			await RenderingServer.frame_post_draw
-		if s[0] == "corner":
+		if s[0] == "corner" or s[0] == "specimen":
 			get_viewport().get_texture().get_image().save_png(capture_dir.path_join("corner-raw.png"))
 		post.set_shader_parameter("grade", true)
-		post.set_shader_parameter("blur_px", 4.0)
+		post.set_shader_parameter("blur_px", 4.0 if specimen == "" else 0.0)
+	var fj := FileAccess.open(capture_dir.path_join("specimen.json" if specimen != "" else "emerged.json"), FileAccess.WRITE)
+	fj.store_string(JSON.stringify(emerged, "  "))
+	fj.close()
 	print("corner: stills saved to ", capture_dir)
 	get_tree().quit()
 
@@ -1176,3 +1357,126 @@ func _bench() -> void:
 	print("corner bench: video memory %.0f MB, engine memory %.0f MB" % [Performance.get_monitor(Performance.RENDER_VIDEO_MEM_USED) / 1048576.0, Performance.get_monitor(Performance.MEMORY_STATIC) / 1048576.0])
 	print("corner bench: video adapter ", RenderingServer.get_video_adapter_name(), " / ", RenderingServer.get_video_adapter_vendor())
 	get_tree().quit()
+
+
+# ---------------------------------------------------------------------------------------------
+# Specimens: one element alone
+
+
+## One rock or plant on a small plinth, nothing else from the world. Drawn by the same code
+## the corner uses, so what shows here is all the art the code has for it.
+func _build_specimen() -> void:
+	var parts := specimen.split(":")
+	var kind := parts[0]
+	var key := parts[1] if parts.size() > 1 else ""
+	env.background_color = Color(0.56, 0.56, 0.57)
+	# No tilt-shift: a specimen is looked at whole, in focus.
+	post.set_shader_parameter("blur_px", 0.0)
+	rng.seed = seed
+	var m := CELLS + 2
+	var zero := PackedFloat32Array()
+	zero.resize(m * m)
+	var hs := zero.duplicate()
+	var cs := zero.duplicate()
+	var gs := zero.duplicate()
+	var plinth := Color(0.62, 0.62, 0.62)
+	var plants := {"oak": [0.85, 1.0, 1.15], "willow": [0.7, 0.8, 0.9], "shrub": [0.8, 1.0, 1.2]}
+	var ws := zero.duplicate()
+	var bs := zero.duplicate()
+	var ms := zero.duplicate()
+	var c := (m - 1) * 0.5
+	flat_plinth = kind == "plant" or (kind == "water" and (key == "pond" or key == "marsh"))
+	if kind == "rock":
+		var cols: Dictionary = view.get_rock_colours()
+		if not cols.has(key):
+			push_error("specimen: no rock called %s; rocks are %s" % [key, cols.keys()])
+			get_tree().quit(1)
+			return
+		plinth = cols[key]
+		# A rock holds no steeper than its talus slope: soft salt or silt lies flat.
+		var talus: float = view.get_rock_talus()[key]
+		mound_m = minf(mound_m, talus * m * 4.0 * 0.5)
+		# Too soft to stand in a face at all: it lies as a flat bed, no ledges.
+		if talus < 0.2:
+			mound_m = 0.0
+			flat_plinth = true
+		# A plain mound, so the ledges and boulders the corner code makes stand on their own.
+		for z in m:
+			for x in m:
+				hs[z * m + x] = clampf(1.0 - Vector2(x - c, z - c).length() / (m * 0.5), 0.0, 1.0) * mound_m
+	elif kind == "plant" and key == "grass":
+		# Tufts at the sim's full cover, from dry (left) to lush (right).
+		for z in m:
+			for x in m:
+				cs[z * m + x] = 1.0
+				gs[z * m + x] = clampf(float(x - 1) / (m - 3), 0.0, 1.0)
+	elif kind == "plant" and plants.has(key):
+		pass
+	elif kind == "water" and (key == "stream" or key == "seasonal"):
+		# A slope down the plinth with a stream bed in the middle: running, or dry this month.
+		for z in m:
+			for x in m:
+				hs[z * m + x] = float(m - 1 - z) / (m - 1) * mound_m
+				var bed := clampf(1.0 - absf(x - c) / 1.2, 0.0, 1.0)
+				bs[z * m + x] = bed
+				ws[z * m + x] = bed if key == "stream" else 0.0
+	elif kind == "water" and key == "pond":
+		for z in m:
+			for x in m:
+				var w := 1.0 if Vector2(x - c, z - c).length() < 1.3 else 0.0
+				ws[z * m + x] = w
+				bs[z * m + x] = w
+	elif kind == "water" and key == "snow":
+		# Snow lying on a plain mound, as deep as --snow says.
+		for z in m:
+			for x in m:
+				hs[z * m + x] = clampf(1.0 - Vector2(x - c, z - c).length() / (m * 0.5), 0.0, 1.0) * mound_m
+	elif kind == "water" and key == "marsh":
+		# Waterlogged ground at the sim's marsh: half cover, green.
+		for z in m:
+			for x in m:
+				ms[z * m + x] = 1.0
+				cs[z * m + x] = 0.6
+				gs[z * m + x] = 0.8
+	else:
+		push_error("specimen: nothing draws %s yet" % specimen)
+		emerged = {"specimen": specimen, "drawn": false}
+		get_tree().quit(1)
+		return
+	rock_img = Image.create(m, m, false, Image.FORMAT_RGB8)
+	rock_img.fill(plinth)
+	soil_img = rock_img
+	snow_img = Image.create(m, m, false, Image.FORMAT_RGB8)
+	var sv := snow_mm / 255.0 if key == "snow" else 0.0
+	snow_img.fill(Color(sv, 1.0 if key == "evaporite" else 0.0, 0.0))
+	window = Vector2i.ZERO
+	_make_fine_grid(hs, ws, cs, gs, bs, ms)
+	var root := Node3D.new()
+	sub.add_child(root)
+	_build_ground(root)
+	if kind == "rock" or key == "snow":
+		var none := PackedByteArray()
+		none.resize(CELLS * CELLS)
+		_build_boulders(root, CELLS, none)
+	elif key == "grass" or key == "marsh":
+		_build_scatter(root)
+	if kind == "water":
+		_build_water(root)
+	elif kind == "plant":
+		var scales: Array = plants[key]
+		for k in scales.size():
+			var vox: Dictionary
+			match key:
+				"oak": vox = _tree(scales[k], LEAVES)
+				"willow": vox = _tree(scales[k], WILLOW_LEAVES)
+				_: vox = _bush(scales[k])
+			_place_voxels(root, vox, Vector3((k - 1) * 5.0, 0.0, (k - 1) * -1.0), rng.randf() * TAU)
+	emerged = {"specimen": specimen, "seed": seed, "mound_m": mound_m, "moss": moss, "snow_mm": snow_mm if key == "snow" else 0.0, "drawn": stats.duplicate()}
+	print("specimen: ", JSON.stringify(emerged))
+	yaw_deg = 45.0
+	zoom_i = 2 if mound_m > 5.0 else 3
+	focus = Vector3(0, LEDGE if (kind == "rock" or key == "snow") else 1.5, 0)
+	_place_camera()
+	built = true
+	if capture_dir != "":
+		_capture.call_deferred()
