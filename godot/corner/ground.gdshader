@@ -9,8 +9,8 @@ uniform vec3 lush_grass : source_color = vec3(0.48, 0.54, 0.17);
 uniform vec3 deep_grass : source_color = vec3(0.30, 0.44, 0.13);
 uniform vec3 gold : source_color = vec3(0.88, 0.76, 0.26);
 uniform vec3 dirt : source_color = vec3(0.62, 0.40, 0.22);
-uniform vec3 stone : source_color = vec3(0.92, 0.78, 0.66);
-uniform vec3 stone_dark : source_color = vec3(0.62, 0.53, 0.50);
+uniform vec3 stone : source_color = vec3(0.98, 0.86, 0.74);
+uniform vec3 stone_dark : source_color = vec3(0.74, 0.65, 0.60);
 uniform vec3 moss : source_color = vec3(0.56, 0.64, 0.16);
 uniform vec3 bed : source_color = vec3(0.50, 0.55, 0.42);
 uniform vec3 soil : source_color = vec3(0.40, 0.27, 0.18);
@@ -51,26 +51,49 @@ vec3 grass_top(vec3 c) {
 	return col;
 }
 
-vec3 stone_face() {
-	// Coursed blocks along the face; which horizontal axis runs along it depends on the normal.
+vec2 hash2(vec2 p) {
+	return vec2(hash(p), hash(p + vec2(17.3, 41.9)));
+}
+
+// Dry-stacked stones: a cellular pattern on the face, stretched so stones lie flat, each stone
+// its own tone and size, rounded (lit along its top, shaded along its foot), with dark gaps
+// between stones where moss creeps in. Snapped to 5 cm so it stays pixel art.
+vec3 stone_face(out float gap) {
 	float along = abs(wn.x) > 0.5 ? wp.z : wp.x;
-	float course = 0.5;
-	float row = floor(wp.y / course);
-	float y = fract(wp.y / course);
-	float len = 0.85;
-	float a = along / len + hash(vec2(row, 7.0)) * 3.0;
-	float idx = floor(a);
-	float x = fract(a);
-	float h = hash(vec2(row, idx));
-	vec3 col = mix(stone, stone_dark, h * h * 0.8);
-	col *= 0.92 + 0.12 * hash(vec2(idx, row) + floor(vec2(x * 6.0, y * 4.0)));
-	// Bevel: lit top edge, dark bottom, dark mortar gaps.
-	// Each block is a little rounded: lit top and left, shaded foot and right, dark joints.
-	if (y > 0.82) col *= 1.12;
-	if (x < 0.12) col *= 1.06;
-	if (y < 0.22) col *= 0.84;
-	if (x > 0.9) col *= 0.88;
-	if (x < 0.04 || y < 0.06) col *= 0.5;
+	vec2 q = floor(vec2(along, wp.y) / 0.05) * 0.05 + 0.025;
+	vec2 p = q / vec2(0.62, 0.38);
+	vec2 cell = floor(p);
+	float f1 = 9.0;
+	float f2 = 9.0;
+	vec2 id = vec2(0.0);
+	vec2 centre = vec2(0.0);
+	for (int j = -1; j <= 1; j++) {
+		for (int i = -1; i <= 1; i++) {
+			vec2 c = cell + vec2(float(i), float(j));
+			vec2 o = c + 0.15 + 0.7 * hash2(c);
+			float d = length((p - o) * vec2(1.0, 1.25));
+			if (d < f1) {
+				f2 = f1;
+				f1 = d;
+				id = c;
+				centre = o;
+			} else if (d < f2) {
+				f2 = d;
+			}
+		}
+	}
+	float edge = f2 - f1;
+	gap = 1.0 - smoothstep(0.05, 0.12, edge);
+	float h = hash(id);
+	vec3 col = mix(stone, stone_dark, h * 0.9);
+	col = mix(col, vec3(0.80, 0.66, 0.58), step(0.8, hash(id + 3.1)) * 0.6);
+	// Rounded: brighter toward the stone's top, darker toward its foot and in toward the gaps.
+	float up = clamp((p.y - centre.y) * 1.6, -1.0, 1.0);
+	col *= 1.0 + 0.16 * up;
+	col *= mix(0.78, 1.0, smoothstep(0.08, 0.3, edge));
+	// A few pits and cracks inside each stone.
+	col *= hash(floor(q / 0.1)) > 0.9 ? 0.85 : 1.0;
+	col = mix(col, col * 0.5, gap);
 	return col;
 }
 
@@ -86,12 +109,15 @@ void fragment() {
 		col = bed * (0.8 + 0.4 * n);
 	} else if (kind < 0.9) {
 		// Stone ledge face. UV.x is the height of the top it hangs from, UV.y its foot.
-		col = stone_face();
+		float gap;
+		col = stone_face(gap);
+		float run = abs(wn.x) > 0.5 ? wp.z : wp.x;
 		float below_top = UV.x - wp.y;
-		float lip = 0.1 + 0.22 * vnoise(vec2((abs(wn.x) > 0.5 ? wp.z : wp.x) * 3.0, 1.0));
-		float spot = hash(floor(vec2((abs(wn.x) > 0.5 ? wp.z : wp.x), wp.y) / 0.1));
+		float lip = 0.08 + 0.25 * vnoise(vec2(run * 3.0, 1.0));
+		float spot = hash(floor(vec2(run, wp.y) / 0.1));
+		// Moss: a ragged lip hanging from the top, and in the gaps near it.
 		if (below_top < lip) col = moss * (0.85 + 0.3 * spot);
-		else if (below_top < lip + 0.4 && spot > 0.7) col = mix(col, moss, 0.7);
+		else if (gap > 0.5 && below_top < lip + 0.7 && spot > 0.45) col = moss * 0.7;
 		// Darker toward the foot.
 		col *= mix(0.72, 1.0, smoothstep(0.0, 0.5, wp.y - UV.y));
 	} else {
