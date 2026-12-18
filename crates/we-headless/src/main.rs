@@ -1,12 +1,13 @@
 //! Zero-player run: world-engine alone, headless, no game loaded.
 //!
 //!   we-headless [--seed N] [--ticks N] [--drifters N] [--land N] [--valley | --rift] [--map DIR]
-//!               [--record FILE] [--replay FILE]
+//!               [--plants YEARS] [--record FILE] [--replay FILE]
 //!
 //! `--land N` makes an N x N cell land (0 for none): a patch about 500 m across (4 m cells), or
 //! with `--valley` a valley 2.5 km across (20 m cells), or with `--rift` a region with sea,
 //! upland, fault and rift, with day-by-day weather on it (24 ticks a day). `--map DIR`
-//! writes pictures of it.
+//! writes pictures of it. Plants grow on it, first for `--plants YEARS` (default 60) on the
+//! average year from bare ground, then day by day under the weather (`--plants 0`: start bare).
 //!
 //! Prints the final tick, the world hash and one hash per plugin. Two runs with the same seed
 //! (or a run and the replay of its log) must print the same hashes on every machine.
@@ -17,6 +18,7 @@ use std::time::Instant;
 use we_core::prelude::*;
 use we_world::drift::Drift;
 use we_world::land::{Land, LandConfig, LandPlugin};
+use we_world::life::plants::{self, Plants, PlantsConfig, PlantsPlugin};
 use we_world::weather::{Weather, WeatherPlugin};
 
 mod map;
@@ -28,6 +30,7 @@ struct Args {
     land: u32,
     rift: bool,
     valley: bool,
+    plants: u32,
     map: Option<String>,
     record: Option<String>,
     replay: Option<String>,
@@ -41,6 +44,7 @@ fn parse() -> Result<Args, String> {
         land: 128,
         rift: false,
         valley: false,
+        plants: PlantsConfig::default().spin_up_years,
         map: None,
         record: None,
         replay: None,
@@ -55,12 +59,13 @@ fn parse() -> Result<Args, String> {
             "--land" => a.land = val()?.parse().map_err(|e| format!("--land: {e}"))?,
             "--rift" => a.rift = true,
             "--valley" => a.valley = true,
+            "--plants" => a.plants = val()?.parse().map_err(|e| format!("--plants: {e}"))?,
             "--map" => a.map = Some(val()?),
             "--record" => a.record = Some(val()?),
             "--replay" => a.replay = Some(val()?),
             "-h" | "--help" => {
                 return Err("usage: we-headless [--seed N] [--ticks N] [--drifters N] \
-                            [--land N] [--valley] [--rift] [--map DIR] [--record FILE] [--replay FILE]"
+                            [--land N] [--valley] [--rift] [--plants YEARS] [--map DIR] [--record FILE] [--replay FILE]"
                     .into());
             }
             other => return Err(format!("unknown argument {other}")),
@@ -85,7 +90,12 @@ fn build(seed: u64, a: &Args) -> Sim<NoGame> {
                     }
                 },
             })
-            .add_plugin(WeatherPlugin::default());
+            .add_plugin(WeatherPlugin::default())
+            .add_plugin(PlantsPlugin {
+                config: PlantsConfig {
+                    spin_up_years: a.plants,
+                },
+            });
     }
     b.add_plugin(Drift {
         initial: a.drifters,
@@ -149,6 +159,11 @@ fn main() -> ExitCode {
             ("water.png", map::water(land)),
             ("soil.png", map::soil(land)),
         ];
+        let mut all = all.to_vec();
+        if let Some(p) = sim.world().get_resource::<Plants>() {
+            let burn = sim.world().get_resource::<Weather>().map(|w| &w.burn[..]);
+            all.push(("plants.png", map::plants(land, p, burn)));
+        }
         if let Err(e) = all.into_iter().try_for_each(|(name, png)| write(name, png)) {
             eprintln!("{dir}: {e}");
             return ExitCode::FAILURE;
@@ -171,6 +186,18 @@ fn main() -> ExitCode {
             if w.storm { ", storm" } else { "" },
             if w.drought { ", drought" } else { "" },
         );
+    }
+    if let Some(p) = sim.world().get_resource::<Plants>() {
+        let n = p.water.len();
+        let line: Vec<String> = plants::ALL
+            .iter()
+            .map(|&k| {
+                let mean = (0..n).map(|i| p.get(k, i) as u64).sum::<u64>() as f64
+                    / (n as f64 * plants::FULL as f64);
+                format!("{} {:.0}%", k.traits().name, mean * 100.0)
+            })
+            .collect();
+        println!("plants    {}", line.join(", "));
     }
     for (name, h) in sim.plugin_hashes() {
         println!("  {name:<12} {h:016x}");

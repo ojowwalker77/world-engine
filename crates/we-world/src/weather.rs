@@ -10,7 +10,8 @@
 //!
 //! The valley is small enough to share one sky: the day's weather is one value for the whole
 //! map, scaled per cell by the climate (wetter ridges get more of the same storm). Fire burns
-//! the land's standing cover, which until plants exist is what the soil and climate could carry.
+//! the [`Fuel`] on each cell: what grows there, written by the plants when they are loaded, or
+//! else the land's standing cover (what the soil and climate could carry).
 //!
 //! A year is 12 months of 30 days. Same determinism rule as the land: `+ - * / sqrt`, one seeded
 //! stream, fixed order, integers stored.
@@ -161,8 +162,9 @@ pub struct Weather {
     anomaly: i32,
     wet: bool,
     recent: Vec<u32>,
-    /// Per cell: 0 unburnt, 255 burning now, otherwise days since it burned (back to 0 when it
-    /// has grown back, after 240 days).
+    /// Per cell: 0 unburnt, 255 burning now, otherwise days since it burned, counting from 1
+    /// on the day it burned (back to 0 after 240 days). A scar can burn again once something
+    /// has grown back on it.
     pub burn: Vec<u8>,
     /// What happened today.
     pub events: Vec<WeatherEvent>,
@@ -198,7 +200,12 @@ impl Weather {
     }
 }
 
-/// What fire has to burn on each cell, 0..=255: the cover the soil and climate could carry
+/// What there is to burn on each cell, 0..=255. Starts as the land's [`standing_cover`];
+/// whatever grows on the land overwrites it as it grows, dries out and burns.
+#[derive(Resource, Clone, Debug)]
+pub struct Fuel(pub Vec<u8>);
+
+/// What fire has to burn on each cell with nothing growing yet, 0..=255: the cover the soil and climate could carry
 /// (grass and scrub burn best where it is neither wet nor desert).
 pub fn standing_cover(land: &Land, i: usize) -> u32 {
     if land.is_sea(i) || land.water.is(i, kind::STREAM | kind::POND | kind::MARSH) {
@@ -231,7 +238,6 @@ struct ValleyClimate {
     temp: [f64; 12],
     /// Each cell's rain against the valley mean.
     share: Vec<f64>,
-    cover: Vec<u32>,
     /// Cells on the fault, where quakes start.
     faults: Vec<usize>,
 }
@@ -266,7 +272,6 @@ fn valley_climate(land: &Land) -> ValleyClimate {
         share: (0..n)
             .map(|i| land.climate.rain[i] as f64 / mean_rain.max(1.0))
             .collect(),
-        cover: (0..n).map(|i| standing_cover(land, i)).collect(),
         faults: (0..n)
             .filter(|&i| land.has(i, crate::land::flag::FAULT))
             .collect(),
@@ -296,6 +301,11 @@ impl Plugin for WeatherPlugin {
             .expect("WeatherPlugin needs LandPlugin added first");
         let vc = valley_climate(land);
         let n = land.size() * land.size();
+        let fuel = Fuel(
+            (0..n)
+                .map(|i| standing_cover(land, i).min(255) as u8)
+                .collect(),
+        );
         let weather = Weather {
             burn: vec![0; n],
             rain_90: 1000,
@@ -303,6 +313,7 @@ impl Plugin for WeatherPlugin {
         };
         app.insert_resource(Stream::<WeatherStream>::new(rng))
             .insert_resource(vc)
+            .insert_resource(fuel)
             .insert_resource(self.calendar)
             .insert_resource(WeatherBias::default())
             .insert_resource(weather)
@@ -323,6 +334,7 @@ fn next_day(
     calendar: Res<Calendar>,
     bias: Res<WeatherBias>,
     vc: Res<ValleyClimate>,
+    fuel: Res<Fuel>,
     mut stream: ResMut<Stream<WeatherStream>>,
     mut weather: ResMut<Weather>,
     mut land: ResMut<Land>,
@@ -431,8 +443,9 @@ fn next_day(
         }
     }
 
-    // Fire danger: dry days, heat and wind, damped by today's rain.
-    let danger = w.dry_days as f64 * 6.0
+    // Fire danger: dry days (the fuel is as dry as it gets after about six weeks), heat and
+    // wind, damped by today's rain.
+    let danger = w.dry_days.min(40) as f64 * 4.0
         + (w.temperature as f64 / 10.0 - 12.0).max(0.0) * 4.0
         + w.wind as f64 / 10.0 * 4.0
         - w.rain as f64 / 2.0;
@@ -460,9 +473,10 @@ fn next_day(
                 .push(WeatherEvent::LightningStrike { cell: best as u32 });
             // Dry lightning: little rain with it, and something to burn.
             let local_rain = w.rain as f64 * vc.share[best];
-            if local_rain < 50.0 && w.burn[best] == 0 && vc.cover[best] > 60 {
-                let odds = vc.cover[best] * (40 + w.fire_spread) / 255;
-                if rng.below(400) < odds {
+            let cover = fuel.0[best] as u32;
+            if local_rain < 50.0 && !matches!(w.burn[best], 1 | 255) && cover > 60 {
+                let odds = cover * (40 + w.fire_spread) / 255;
+                if rng.below(1500) < odds {
                     w.burn[best] = 255;
                     w.events
                         .push(WeatherEvent::FireStarted { cell: best as u32 });
@@ -471,14 +485,16 @@ fn next_day(
         }
     }
 
-    burn(w, land, &vc, rng);
+    burn(w, land, &fuel.0, rng);
     flood(w, land, &vc);
     slides_and_quakes(w, land, &vc, rng);
 }
 
 /// One day of fire: burning cells light their neighbours (more downwind and uphill, on more
-/// cover, on a dangerous day), then burn out. Rain puts fires out. Burnt ground grows back.
-fn burn(w: &mut Weather, land: &Land, vc: &ValleyClimate, rng: &mut Rng) {
+/// fuel, on a dangerous day), then burn out. Thin fuel barely carries a fire; a fire runs
+/// through the day and mostly dies down in the cool of the night, smouldering on into the next
+/// day only when the danger is high. Rain puts fires out.
+fn burn(w: &mut Weather, land: &Land, fuel: &[u8], rng: &mut Rng) {
     let g = Grid { n: land.size() };
     // Burnt ground grows back over about eight months.
     for b in w.burn.iter_mut() {
@@ -502,7 +518,7 @@ fn burn(w: &mut Weather, land: &Land, vc: &ValleyClimate, rng: &mut Rng) {
             _ => 7,
         }
     };
-    for _hour in 0..6 {
+    for _hour in 0..24 {
         let burning: Vec<usize> = (0..g.len()).filter(|&i| w.burn[i] == 255).collect();
         if burning.is_empty() {
             break;
@@ -513,8 +529,9 @@ fn burn(w: &mut Weather, land: &Land, vc: &ValleyClimate, rng: &mut Rng) {
                 continue;
             }
             let (x, y) = g.xy(i);
-            for (j, _) in g.around(i) {
-                if w.burn[j] != 0 || vc.cover[j] == 0 {
+            for (j, dist) in g.around(i) {
+                // Not what is burning or burnt out today; old scars burn if regrown.
+                if matches!(w.burn[j], 1 | 255) || fuel[j] == 0 {
                     continue;
                 }
                 let (jx, jy) = g.xy(j);
@@ -533,8 +550,9 @@ fn burn(w: &mut Weather, land: &Land, vc: &ValleyClimate, rng: &mut Rng) {
                 } else {
                     1.0
                 };
-                let odds = vc.cover[j] as f64 / 255.0 * w.fire_spread as f64 / 255.0 * wind * up;
-                if (rng.unit_f32() as f64) < odds * 0.5 {
+                let f = fuel[j] as f64 / 255.0;
+                let odds = f * f * w.fire_spread as f64 / 255.0 * wind * up / dist;
+                if (rng.unit_f32() as f64) < odds * 0.2 {
                     lit.push(j);
                 }
             }
@@ -547,11 +565,11 @@ fn burn(w: &mut Weather, land: &Land, vc: &ValleyClimate, rng: &mut Rng) {
             w.burn[j] = 255;
         }
     }
-    if soaked {
-        for b in w.burn.iter_mut() {
-            if *b == 255 {
-                *b = 1;
-            }
+    // Overnight: rain puts every fire out; otherwise each front smoulders on with a chance
+    // that grows with the danger.
+    for b in w.burn.iter_mut() {
+        if *b == 255 && (soaked || rng.below(255) >= w.fire_spread / 3) {
+            *b = 1;
         }
     }
 }

@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use we_core::prelude::*;
 use we_world::drift::{Cell, Drift, Drifter};
 use we_world::land::{LandConfig, LandPlugin};
+use we_world::life::plants::{PlantsConfig, PlantsPlugin};
 use we_world::weather::{Calendar, WeatherPlugin};
 
 /// Weather with short days, so the tests see many of them.
@@ -69,6 +70,9 @@ fn build(seed: u64) -> Sim<TestCmd> {
     SimBuilder::new(seed)
         .add_plugin(small_land())
         .add_plugin(weather())
+        .add_plugin(PlantsPlugin {
+            config: PlantsConfig { spin_up_years: 3 },
+        })
         .add_plugin(Drift {
             initial: 32,
             half_extent: 16,
@@ -205,5 +209,5 @@ fn golden_world_hash() {
     play(&mut sim, 500);
     assert_eq!(format!("{:016x}", sim.state_hash()), GOLDEN);
 }
-// Moved when the default land became a 500 m patch with a brook from upstream and soil creep.
-const GOLDEN: &str = "b9dfc0f53ff0bcab";
+// Moved when plants came (fire now burns what grows, and dies down overnight).
+const GOLDEN: &str = "ff8bf92744ea5fbd";
