@@ -51,6 +51,12 @@ const PITCH_NEAR := 34.0  ## the closest leans over, so trunks and slopes stand 
 const PPU_WIDEST := 8.0   ## low-res pixels per metre at the widest stop allowed: about 80 m across the screen
 const PPU_NEAR := 44.0    ## low-res pixels per metre at the closest stop
 const EDGE_M := 1.0       ## the view stops this far inside the block's cut edges, metres
+const LENS_DEG := 15.0     ## the long lens the eye's height is worked out for (_eye_m)
+const AIR_SCALE_KM := 1.2  ## how fast the haze in the air thins with height
+const CLOUD_EYE_M := 900.0 ## the eye's height below which clouds are not drawn
+## The most of the screen clouds may take: a full rain deck seen from above would hide the land,
+## so it shows with gaps (the shadows still darken the ground under the whole deck).
+const CLOUD_SHOWN := 0.35
 const ZOOM_RATE := 14.0   ## how fast the view glides to a new zoom stop, per second
 const Framing := preload("res://shared/framing.gd")
 const SCARP_PITCH_DEG := 22.0  ## lower, so a scarp's wall faces the camera
@@ -65,6 +71,7 @@ var view: Node
 var seed := 3
 var day := 540
 var capture_dir := ""
+var clip_on := false  ## the clip is being saved: clouds drift in it, as they do live
 var clip_frames := 0  ## with --capture: also save this many frames of the close view, 1/12 s apart
 var bench_s := 0.0
 var zoom_arg := -1  ## --zoom N: start at this zoom (0 widest, over the whole land; 3 the corner whole)
@@ -133,6 +140,15 @@ var capture_hours := PackedFloat32Array()
 var dust_rgb := Color(0.80, 0.68, 0.50)  ## the colour of the dust in the air, from the soil it came off
 var haze_now := 0.0                   ## the sim's dust haze today, 0..1
 var light := {}                       ## the light rig's answer for the shown moment
+## The sim's clouds (corner/cloud.gdshader): a layer at the cloud base, seen once the eye stands
+## above it, and the shadows it casts (cloud_shadow.gdshader).
+var clouds: MeshInstance3D
+var cloud_shadows: MeshInstance3D
+var cloud_cover := 0.0                ## the sim's share of the sky under cloud today, 0..1
+var cloud_base := 1500.0              ## the sim's cloud base above the valley floor today, m
+var cloud_wind := Vector2.ZERO        ## where the wind carries the clouds, m/s across the ground (x, z)
+var cloud_drift := Vector2.ZERO       ## metres carried so far
+var air_tau := 0.0                    ## the air's haze per km near the ground (clear air plus the sim's dust)
 var drift_mat: ShaderMaterial         ## today's drifting dust, lit with the rest
 var yaw_deg := 45.0
 var zoom_i := 3
@@ -299,6 +315,11 @@ func _process(delta: float) -> void:
 				_bench.call_deferred()
 		return
 	_glide(delta)
+	if cloud_shadows.visible and (capture_dir == "" or clip_on):
+		cloud_drift += cloud_wind * delta
+		var dm := Vector2(cloud_drift.x, cloud_drift.y)
+		(clouds.material_override as ShaderMaterial).set_shader_parameter("drift", dm)
+		(cloud_shadows.material_override as ShaderMaterial).set_shader_parameter("drift", dm)
 	var mv := Vector2.ZERO
 	if Input.is_key_pressed(KEY_A) or Input.is_key_pressed(KEY_LEFT): mv.x -= 1
 	if Input.is_key_pressed(KEY_D) or Input.is_key_pressed(KEY_RIGHT): mv.x += 1
@@ -370,6 +391,21 @@ func _build_render() -> void:
 	cam.near = 1.0
 	cam.far = 600.0
 	sub.add_child(cam)
+
+	var sheet := PlaneMesh.new()
+	sheet.size = Vector2.ONE
+	clouds = MeshInstance3D.new()
+	clouds.mesh = sheet
+	clouds.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	clouds.material_override = _mat("res://corner/cloud.gdshader")
+	clouds.visible = false
+	sub.add_child(clouds)
+	cloud_shadows = MeshInstance3D.new()
+	cloud_shadows.mesh = sheet
+	cloud_shadows.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_SHADOWS_ONLY
+	cloud_shadows.material_override = _mat("res://corner/cloud_shadow.gdshader")
+	cloud_shadows.visible = false
+	sub.add_child(cloud_shadows)
 
 	# Outlines: a full-screen quad drawn last, from the render's depth (corner/outline.gdshader).
 	var quad := QuadMesh.new()
@@ -497,9 +533,15 @@ func _place_camera() -> void:
 	# Close in, the camera stands 70 m back (plus the land's relief, so hills in front of the
 	# focus stay past the near plane); zoomed out over the land it stands back further still.
 	var stand := cam.size * 1.2 + 200.0 if wide else 70.0 + land_relief
+	var sky_k := _sky_at(ppu)
+	if sky_k > 0.0:
+		# The camera is orthographic, so standing further back changes nothing on screen; it
+		# only has to stand above the clouds to see them.
+		stand = maxf(stand, (cloud_base + 400.0) / maxf(sin(pitch), 0.2))
 	cam.far = stand * 2.0 + cam.size * 2.0 if wide else 600.0 + land_relief * 2.0
 	sun.directional_shadow_max_distance = stand + cam.size if wide else stand + 90.0
 	cam.transform = Transform3D(basis, snapped + back * stand)
+	_place_clouds(sky_k, snapped, back, ppu)
 	# Shaders keep their patterns at least a pixel wide (corner/pixel.gdshaderinc).
 	RenderingServer.global_shader_parameter_set("px_m", 1.0 / ppu)
 	if specimen != "":
@@ -515,6 +557,7 @@ func _relight() -> void:
 	# Ash in the air: the sim says how much sunlight it takes.
 	ash_sky = float(date.get("ash_sky", 0.0))
 	light = SkyLight.at(date, h, haze_now, dust_rgb, ash_sky)
+	_light_clouds(date)
 	light["hour"] = h
 	var dir: Vector3 = light.key_dir
 	sun.basis = Basis.looking_at(-dir, Vector3.UP if absf(dir.y) < 0.999 else Vector3.FORWARD)
@@ -539,7 +582,7 @@ func _relight() -> void:
 		drift_mat.set_shader_parameter("dust_colour", dc)
 	stats["light"] = {"hour": snappedf(h, 0.01), "sun_elevation": snappedf(light.elevation, 0.1),
 		"moon_elevation": snappedf(light.moon_elevation, 0.1), "moon_lit": snappedf(light.moon_lit, 0.01),
-		"cloud": snappedf(light.cloud, 0.01), "storm": light.storm, "haze": snappedf(haze_now, 0.001), "ash": snappedf(ash_sky, 0.01)}
+		"cloud": snappedf(light.cloud, 0.01), "sky_cloud": snappedf(cloud_cover, 0.01), "cloud_base_m": int(cloud_base), "storm": light.storm, "haze": snappedf(haze_now, 0.001), "ash": snappedf(ash_sky, 0.01)}
 	print("corner: light ", stats["light"])
 	_update_hud()
 
@@ -2651,6 +2694,7 @@ func _capture() -> void:
 			await RenderingServer.frame_post_draw
 		get_viewport().get_texture().get_image().save_png(capture_dir.path_join("hour-%05.2f.png" % h))
 	if clip_frames > 0:
+		clip_on = true
 		zoom_i = _zi(5)
 		yaw_deg = base_yaw
 		focus = base_focus
@@ -3992,3 +4036,100 @@ func _build_rulers(root: Node3D) -> void:
 		xf.append(Transform3D(Basis.from_scale(p[1]), p[0]))
 		cols.append(p[2])
 	_multimesh(root, box, xf, cols, true, "res://corner/voxel.gdshader")
+
+
+## How high the eye stands at `ppu` pixels per metre: the height a long lens (LENS_DEG across)
+## would need to frame what the screen shows. Close in that is a few hundred metres; a view
+## kilometres wide stands above where clouds form.
+func _eye_m(ppu: float) -> float:
+	return (LOW_RES.x / ppu) / (2.0 * tan(deg_to_rad(LENS_DEG) * 0.5))
+
+
+## How much of the cloud layer shows at `ppu`: none while the eye is below the cloud base,
+## all once it stands well above it.
+func _sky_at(ppu: float) -> float:
+	if not framed or scarp or cloud_cover <= 0.0:
+		return 0.0
+	# Low rain clouds would cover the land at middle zooms too; they show only once the view is
+	# wide (the eye above CLOUD_EYE_M), so the land stays what a closer view is about.
+	var lo := maxf(cloud_base * 1.05, CLOUD_EYE_M)
+	return smoothstep(lo, maxf(cloud_base * 1.45 + 200.0, lo * 1.4), _eye_m(ppu))
+
+
+## The sim's clouds for the shown day: cover, base and the wind that carries them, lit by the
+## moment's light. The air's haze: clear air plus the dust the sim says hangs in it.
+func _light_clouds(date: Dictionary) -> void:
+	cloud_cover = clampf(float(date.get("cloud", 0.0)), 0.0, 1.0)
+	cloud_base = float(date.get("cloud_base_m", 1500))
+	# The wind higher up blows from the same side as at the ground, about twice as hard.
+	var a := float(date.get("wind_from", 0)) * PI / 4.0
+	cloud_wind = -Vector2(sin(a), -cos(a)) * float(date.get("wind", 3.0)) * 2.0
+	var kc: Color = light.key_colour
+	var ke: float = light.key_energy
+	var sc: Color = light.sky_colour
+	var se: float = light.sky_energy
+	# Above the clouds the sun is not dimmed by them: the tops take its full light (and the
+	# sky's), whatever the weather beneath. The far side takes only the sky's.
+	var e: float = light.elevation
+	var up := smoothstep(-3.0, 8.0, e)
+	var night := 0.12 + 0.18 * float(light.get("moon_lit", 0.0)) * (1.0 - up)
+	var lit := (Color(kc.r, kc.g, kc.b).lerp(Color.WHITE, 0.35) * 1.02 + sc * 0.12) * maxf(up, night)
+	var shade := (sc.lerp(Color(0.66, 0.70, 0.78), 0.75) * 0.95) * maxf(up, night)
+	if light.storm:
+		shade = shade * 0.85
+	var cm := clouds.material_override as ShaderMaterial
+	var sm := cloud_shadows.material_override as ShaderMaterial
+	# A convection cell is about as wide as the air it rises through is deep: higher clouds, bigger.
+	# (Real cells are as wide as the air is deep, a kilometre or more; drawn that size one cloud
+	# would fill the whole land, so they are drawn a quarter of it, keeping the rule's order.)
+	var cell := clampf(cloud_base * 0.25, 90.0, 600.0)
+	cm.set_shader_parameter("cover", minf(cloud_cover, CLOUD_SHOWN))
+	sm.set_shader_parameter("cover", cloud_cover)
+	for m in [cm, sm]:
+		m.set_shader_parameter("cell_m", cell)
+		m.set_shader_parameter("seed", float(day % 997))
+		m.set_shader_parameter("drift", cloud_drift)
+	cm.set_shader_parameter("lit_colour", Color(minf(lit.r, 1.0), minf(lit.g, 1.0), minf(lit.b, 1.0)))
+	cm.set_shader_parameter("shade_colour", Color(minf(shade.r, 1.0), minf(shade.g, 1.0), minf(shade.b, 1.0)))
+	var kd: Vector3 = light.key_dir
+	var ts := Vector2(kd.x, kd.z)
+	cm.set_shader_parameter("to_sun", ts.normalized() if ts.length() > 0.01 else Vector2(0, -1))
+	# The air between the eye and the ground: Rayleigh scattering and fine aerosol in clear air,
+	# per km at the ground, thinning with height (see _place_clouds). The sim's dust has its own
+	# haze in the post pass (dust_haze), so it is not counted again here.
+	air_tau = 0.10
+	var air := Color(kc.r * ke, kc.g * ke, kc.b * ke) * 0.5 + sc * se * 0.75
+	var veil := Color(0.70, 0.80, 0.98) * air
+	post.set_shader_parameter("veil_colour", Vector3(minf(veil.r, 1.0), minf(veil.g, 1.0), minf(veil.b, 1.0)))
+	if cam != null and framed:
+		_place_camera()
+
+
+## Put the cloud sheets at the cloud base over what the camera sees, and set the air's veil for
+## how high the eye stands.
+func _place_clouds(sky_k: float, at: Vector3, back: Vector3, ppu: float) -> void:
+	var shows := sky_k > 0.0
+	clouds.visible = shows
+	var eye := _eye_m(ppu) if framed and not scarp else 0.0
+	# Looking down through air that thins with height (aerosol scale height about 1.2 km).
+	var tau := air_tau * AIR_SCALE_KM * (1.0 - exp(-eye / 1000.0 / AIR_SCALE_KM))
+	post.set_shader_parameter("air_veil", 1.0 - exp(-tau))
+	var y := cloud_base
+	var span := maxf(LOW_RES.x, LOW_RES.y / maxf(back.y, 0.2)) / ppu * 1.6
+	# The shadows fall on the land at every zoom. Their sheet hangs just over the tallest trees
+	# above the ground the camera sees, and reads the clouds at the cloud base along the sun's ray.
+	var kd: Vector3 = light.get("key_dir", Vector3.UP)
+	var low := at.y + land_relief + 40.0
+	var s := at + kd * ((low - at.y) / maxf(kd.y, 0.15))
+	cloud_shadows.position = Vector3(s.x, low, s.z)
+	cloud_shadows.scale = Vector3(span * 1.5, 1.0, span * 1.5)
+	var up := (y - low) / maxf(kd.y, 0.15)
+	(cloud_shadows.material_override as ShaderMaterial).set_shader_parameter("lift", Vector2(kd.x, kd.z) * up)
+	cloud_shadows.visible = framed and not scarp and cloud_cover > 0.0 and light.get("key_energy", 0.0) > 0.05 and kd.y > 0.1
+	if not shows:
+		return
+	# The point on the cloud layer the camera looks through at the screen's middle.
+	var c := at + back * ((y - at.y) / maxf(back.y, 0.05))
+	clouds.position = Vector3(c.x, y, c.z)
+	clouds.scale = Vector3(span, 1.0, span)
+	(clouds.material_override as ShaderMaterial).set_shader_parameter("fade", sky_k)
