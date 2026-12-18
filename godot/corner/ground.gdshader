@@ -3,6 +3,7 @@
 shader_type spatial;
 render_mode cull_back, specular_disabled;
 #include "res://corner/look.gdshaderinc"
+#include "res://corner/pixel.gdshaderinc"
 
 uniform vec3 dry_grass : source_color = vec3(0.74, 0.62, 0.24);
 uniform vec3 lush_grass : source_color = vec3(0.48, 0.54, 0.17);
@@ -61,7 +62,7 @@ vec2 hash2(vec2 p) {
 // between stones where moss creeps in. Snapped to 5 cm so it stays pixel art.
 vec3 stone_face(vec3 rockc, out float gap) {
 	float along = abs(wn.x) > 0.5 ? wp.z : wp.x;
-	vec2 q = floor(vec2(along, wp.y) / 0.05) * 0.05 + 0.025;
+	vec2 q = px_snap(vec2(along, wp.y), 0.05);
 	vec2 p = q / vec2(0.62, 0.38);
 	vec2 cell = floor(p);
 	float f1 = 9.0;
@@ -109,7 +110,7 @@ uniform float drought = 0.0;
 uniform vec3 salt_white : source_color = vec3(0.97, 0.96, 0.92);
 uniform vec3 salt_dust : source_color = vec3(0.72, 0.68, 0.62);
 vec3 salt_crust() {
-	vec2 q = floor(wp.xz / 0.05) * 0.05 + 0.025;
+	vec2 q = px_snap(wp.xz, 0.05);
 	vec2 p = q / 0.9;
 	vec2 cell = floor(p);
 	float f1 = 9.0;
@@ -141,7 +142,7 @@ float soil_kind() {
 
 // Distance to the nearest crack in a net of polygons `size` m across (cellular noise).
 float cracks(float size, out vec2 id) {
-	vec2 p = (floor(wp.xz / 0.05) * 0.05 + 0.025) / size;
+	vec2 p = (px_snap(wp.xz, 0.05)) / size;
 	vec2 cell = floor(p);
 	float f1 = 9.0;
 	float f2 = 9.0;
@@ -163,7 +164,7 @@ vec3 soil_face(vec3 ground, float wet, float n) {
 	vec3 col = ground * (0.88 + 0.24 * n);
 	if (abs(k - 3.0) < 0.5) {
 		// Red earth: loose crumbs, a few darker clods.
-		float clod = step(0.82, hash(floor(wp.xz / 0.15)));
+		float clod = step(0.82, hash(floor(px_snap(wp.xz, 0.15) / 0.15)));
 		col = ground * (0.84 + 0.3 * n) * (1.0 - 0.18 * clod);
 	} else if (abs(k - 4.0) < 0.5) {
 		// Black clay: dry, it splits into plates with deep dark cracks; wet, it swells shut
@@ -186,8 +187,8 @@ vec3 soil_face(vec3 ground, float wet, float n) {
 		col = mix(salt_crust(), ground, 0.35);
 	} else if (abs(k - 8.0) < 0.5) {
 		// Calcrete: chalky ground with pale lumps of the hard pan breaking through.
-		float lump = hash(floor(wp.xz / 0.1));
-		float sides = hash(floor(wp.xz / 0.1) + vec2(0.0, 1.0));
+		float lump = hash(floor(px_snap(wp.xz, 0.1) / 0.1));
+		float sides = hash(floor(px_snap(wp.xz, 0.1) / 0.1) + vec2(0.0, 1.0));
 		col = ground * (0.9 + 0.16 * n);
 		if (lump > 0.86) col = vec3(0.95, 0.93, 0.86) * (0.92 + 0.1 * n);
 		else if (sides > 0.86) col *= 0.82;
@@ -197,13 +198,18 @@ vec3 soil_face(vec3 ground, float wet, float n) {
 
 vec3 grass_top(vec3 c) {
 	// c: r cover, g greenness, b wet.
-	vec2 t = floor(wp.xz / 0.05);
+	// A 5 cm speckle, snapped to whole pixels; it only shows once it is big enough not to
+	// flicker. From farther off the grass reads by its clumps instead.
+	vec2 t = floor(px_snap(wp.xz, 0.05) / max(0.05, px_m));
 	float n = hash(t);
+	float speck = 0.14 * resolves(0.1);
 	float patch = vnoise(wp.xz * 0.45) * 0.65 + vnoise(wp.xz * 1.7) * 0.35;
 	vec3 base = mix(dry_grass, lush_grass, clamp(c.g * 1.1 - 0.05, 0.0, 1.0));
 	base = mix(base, gold, smoothstep(0.55, 0.8, patch) * 0.55);
 	base = mix(base, deep_grass, smoothstep(0.42, 0.2, patch) * 0.5 + c.b * 0.35);
-	vec3 col = base * (n < 0.33 ? 0.86 : (n < 0.8 ? 1.0 : 1.12));
+	// The same clumps the blades standing here are drawn with (corner/tuft.gdshader).
+	vec3 col = base * grass_clump(wp.xz, 0.45);
+	col *= n < 0.33 ? 1.0 - speck : (n < 0.8 ? 1.0 : 1.0 + speck * 0.85);
 	// Bare ground where the grass is thin: the sim's soil, or its rock where soil is thin,
 	// in the grain of its soil kind.
 	vec3 ground = soil_face(texture(soil_tex, (wp.xz - origin) / span).rgb, c.b, n);
@@ -220,14 +226,22 @@ void fragment() {
 		col = salt_crust();
 	} else if (kind < 0.25) {
 		col = grass_top(c);
+		if (wn.y < 0.5) {
+			// The turf edge of a low step: lit like the ground above it, so a gentle slope of
+			// many small steps reads as one slope from far off. Close up, where a step is several
+			// pixels tall, it shows as a slightly darker band.
+			float steps = smoothstep(3.0, 5.0, 0.2 / px_m);
+			NORMAL = normalize((VIEW_MATRIX * vec4(0.0, 1.0, 0.0, 0.0)).xyz);
+			col *= 1.0 - 0.12 * steps;
+		}
 	} else if (kind < 0.45) {
 		// Brook bed: pebbles under the water.
-		vec2 t = floor(wp.xz / 0.12);
+		vec2 t = floor(px_snap(wp.xz, 0.12) / 0.12);
 		float n = hash(t);
 		col = bed * (0.8 + 0.4 * n);
 	} else if (kind < 0.6) {
 		// A dry stream bed: pale gravel and cobbles of the ground around.
-		vec2 t = floor(wp.xz / 0.1);
+		vec2 t = floor(px_snap(wp.xz, 0.1) / 0.1);
 		float n = hash(t);
 		vec3 ground = texture(soil_tex, (wp.xz - origin) / span).rgb;
 		col = mix(ground, vec3(0.82, 0.78, 0.70), 0.45) * (0.78 + 0.4 * n);
@@ -254,7 +268,7 @@ void fragment() {
 	} else {
 		// The cut sides of the block: soil over rock.
 		float below_top = UV.x - wp.y;
-		float n = hash(floor(vec2((abs(wn.x) > 0.5 ? wp.z : wp.x), wp.y) / 0.12));
+		float n = hash(floor(px_snap(vec2((abs(wn.x) > 0.5 ? wp.z : wp.x), wp.y), 0.12) / 0.12)) * resolves(0.12) + 0.5 * (1.0 - resolves(0.12));
 		vec3 earth = texture(soil_tex, (wp.xz - origin) / span).rgb * 0.8;
 		vec3 turf = soil_only > 0.5 ? earth : lush_grass;
 		col = below_top < 0.12 ? turf : (below_top < 1.0 ? earth : stone_dark * 0.8);
@@ -264,7 +278,7 @@ void fragment() {
 	// ledge face it only caps the lip and fills the gaps near the top.
 	float snow_mm = texture(snow_tex, (wp.xz - origin) / span).r * 255.0;
 	if (snow_mm > 1.0 && kind < 0.9) {
-		vec2 st = floor(wp.xz / 0.05);
+		vec2 st = floor(px_snap(wp.xz, 0.05) / 0.05);
 		float sn = hash(st + 7.0);
 		vec3 white = mix(snow_shade, snow_lit, 0.55 + 0.45 * sn);
 		if (wn.y > 0.5 && kind < 0.45 && kind >= 0.25) {
@@ -282,7 +296,7 @@ void fragment() {
 	// fading over the 240 days the sim keeps the scar.
 	int burn = int(round(texture(snow_tex, (wp.xz - origin) / span).b * 255.0));
 	if (burn > 0 && kind < 0.9 && !(kind >= 0.25 && kind < 0.45)) {
-		vec2 bt = floor(wp.xz / 0.06);
+		vec2 bt = floor(px_snap(wp.xz, 0.06) / 0.06);
 		float bn = hash(bt + 13.0);
 		float patch = vnoise(wp.xz * 0.9);
 		if (burn == 255) {

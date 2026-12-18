@@ -282,6 +282,18 @@ func _build_render() -> void:
 	cam.far = 600.0
 	sub.add_child(cam)
 
+	# Outlines: a full-screen quad drawn last, from the render's depth (corner/outline.gdshader).
+	var quad := QuadMesh.new()
+	var outline := MeshInstance3D.new()
+	outline.mesh = quad
+	outline.extra_cull_margin = 16384.0
+	outline.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var om := _mat("res://corner/outline.gdshader")
+	om.render_priority = Material.RENDER_PRIORITY_MAX
+	outline.material_override = om
+	outline.position = Vector3(0, 0, -5)
+	cam.add_child(outline)
+
 	fps_label = Label.new()
 	fps_label.position = Vector2(16, 12)
 	fps_label.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.8))
@@ -309,6 +321,8 @@ func _place_camera() -> void:
 	var ty := focus.dot(basis.y)
 	var snapped := focus + basis.x * (snappedf(tx, 1.0 / ppu) - tx) + basis.y * (snappedf(ty, 1.0 / ppu) - ty)
 	cam.transform = Transform3D(basis, snapped + back * 70.0)
+	# Shaders keep their patterns at least a pixel wide (corner/pixel.gdshaderinc).
+	RenderingServer.global_shader_parameter_set("px_m", 1.0 / ppu)
 	if specimen != "":
 		# A specimen has no calendar. Keep its original display light.
 		sun.rotation_degrees = Vector3(-32.0, yaw_deg - 65.0, 0.0)
@@ -1031,6 +1045,10 @@ func _build_ground(root: Node3D) -> void:
 				# The face shows the sim's rock for this spot.
 				var rc := _img_at(rock_img, p)
 				var k := Color(rc.r, rc.g, rc.b, 0.95 if edge and specimen == "" else 0.75)
+				# A low step in soft ground (where no stones stand out) is the grass's own turf
+				# edge, not a rock face: it takes the top's cover, greenness and damp.
+				if not edge and top_kind == 0.0 and h - hn <= 0.6:
+					k = Color(cover[i], green[i], damp, 0.15)
 				q.add(a, b, Vector3(b.x, hn, b.z), Vector3(a.x, hn, a.z), nrm, k, Vector2(h, hn))
 				# Stones standing proud of the face, so a ledge reads as stacked rock with a
 				# ragged outline rather than a flat built wall.
@@ -1298,7 +1316,11 @@ func _clump(vox: Dictionary, c: Vector3, r: float, palette: Array) -> void:
 				if d > 0.7 and jag < 0.18:
 					continue
 				var yn := clampf(dy / (r * sq), -1.0, 1.0)
-				var tone := yn + (rng.randf() - 0.5) * 0.3
+				# Leaves bunch in sprays of about three voxels: each spray shares one lift, so the
+				# crown breaks into lit and shaded clusters rather than single speckled voxels.
+				var k := Vector3i(roundi(c.x) + dx, roundi(c.y) + dy, roundi(c.z) + dz)
+				var spray := _spray_lift(Vector3i(floori(k.x / 3.0), floori(k.y / 3.0), floori(k.z / 3.0)))
+				var tone := yn + spray * 0.45 + (rng.randf() - 0.5) * 0.08
 				var col: Color
 				if tone > 0.62:
 					col = palette[0]
@@ -1308,9 +1330,15 @@ func _clump(vox: Dictionary, c: Vector3, r: float, palette: Array) -> void:
 					col = palette[2]
 				else:
 					col = palette[3]
-				col = col * (0.94 + 0.12 * rng.randf())
+				col = col * (0.97 + 0.06 * rng.randf())
 				col.a = 1.0
-				vox[Vector3i(roundi(c.x) + dx, roundi(c.y) + dy, roundi(c.z) + dz)] = col
+				vox[k] = col
+
+
+## A fixed lift in -0.5..0.5 for a spray of leaves, the same wherever crowns overlap.
+func _spray_lift(k: Vector3i) -> float:
+	var h := (k.x * 73856093) ^ (k.y * 19349663) ^ (k.z * 83492791)
+	return float(posmod(h, 1000)) / 1000.0 - 0.5
 
 
 const LEAVES := [Color(0.92, 0.84, 0.32), Color(0.58, 0.70, 0.20), Color(0.32, 0.48, 0.14), Color(0.15, 0.27, 0.10)]
@@ -1833,6 +1861,7 @@ func _capture() -> void:
 		["corner-turned", 3, 90.0, Vector2.ZERO],
 		["close", 5, 0.0, Vector2.ZERO],
 		["whole", 1, 0.0, Vector2.ZERO],
+		["far", 0, 0.0, Vector2.ZERO],
 	]
 	for kind in ruler_at:
 		shots.append(["ruler-" + kind, 4, 0.0, Vector2.ZERO])
