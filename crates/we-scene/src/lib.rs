@@ -481,6 +481,10 @@ pub struct Day {
     pub snow: Rle,
     /// Ice on water per cell, cm (capped at 255).
     pub ice: Rle,
+    /// Dust the wind lifts off each cell, 0..=255.
+    pub dust: Rle,
+    /// Dust hanging in the valley's air, 0..=1000.
+    pub haze: u32,
     pub events: Vec<WeatherEvent>,
     /// The plants that day, if the world has them.
     pub plants: Option<Arc<PlantFrame>>,
@@ -523,6 +527,8 @@ impl History {
             burn: Rle::encode(&w.burn),
             snow: Rle::encode(&w.snow.iter().map(|&d| d.min(255) as u8).collect::<Vec<_>>()),
             ice: Rle::encode(&w.ice),
+            dust: Rle::encode(&w.dust),
+            haze: w.haze,
             events: w.events.clone(),
             plants,
         });

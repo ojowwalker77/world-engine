@@ -20,6 +20,7 @@
 use crate::land::Land;
 use crate::land::grid::Grid;
 use crate::land::water::kind;
+use crate::life::plants::{FULL, Layer, Plants};
 use we_core::prelude::*;
 
 pub const DAYS_PER_MONTH: u32 = 30;
@@ -117,6 +118,10 @@ pub enum WeatherEvent {
     },
     DroughtBegan,
     DroughtEnded,
+    /// The wind lifted dust off this many cells of dry, bare ground.
+    DustStorm {
+        cells: u32,
+    },
 }
 
 /// What games can push on: shifts added to the day's odds. Zero is the land's own weather.
@@ -181,6 +186,13 @@ pub struct Weather {
     /// the lee of higher ground upwind and quickened on crests. It blows from `wind_from`.
     /// Whatever the wind moves (fire, dust, smoke, swaying plants) reads it from here.
     pub wind_here: Vec<u16>,
+    /// Per cell: dust the wind lifts off the ground today, 0..=255. Needs dry, loose, fine
+    /// soil that plants, snow or water don't cover, and wind past the speed that starts
+    /// grains moving.
+    pub dust: Vec<u8>,
+    /// Dust hanging in the valley's air, 0..=1000: what today's wind lifts, settling out over
+    /// a few calm days and washed down by rain.
+    pub haze: u32,
     /// How high the streams stand over their normal level, cm: today's flood, or the last one
     /// draining away (about half each day).
     pub flood_rise: u32,
@@ -223,6 +235,8 @@ impl Weather {
         for v in &self.wind_here {
             h.u32(*v as u32);
         }
+        h.write(&self.dust);
+        h.u32(self.haze);
         h.u32(self.flood_rise);
         for d in &self.flood {
             h.u32(*d as u32);
@@ -432,6 +446,7 @@ impl Plugin for WeatherPlugin {
             water_in: vec![0; n],
             ice: vec![0; n],
             wind_here: vec![0; n],
+            dust: vec![0; n],
             flood: vec![0; n],
             rain_90: 1000,
             ..Default::default()
@@ -462,6 +477,7 @@ fn next_day(
     vc: Res<ValleyClimate>,
     shape: Res<WindShape>,
     fuel: Res<Fuel>,
+    plants: Option<Res<Plants>>,
     mut stream: ResMut<Stream<WeatherStream>>,
     mut weather: ResMut<Weather>,
     mut land: ResMut<Land>,
@@ -631,7 +647,73 @@ fn next_day(
     snow(w, land, &vc, m);
     burn(w, land, &fuel.0, rng);
     flood(w, land, &vc);
+    dust(w, land, plants.as_deref());
     slides_and_quakes(w, land, &vc, rng);
+}
+
+/// Wind near the ground, m/s, below which no grain moves even on the loosest dry soil.
+const DUST_START: f64 = 4.5;
+
+/// One day of dust. Ground gives dust when it is dry (two days without rain), bare (what
+/// plants cover, yesterday's, holds it down; a burnt scar is bare), fine (silt and fine sand,
+/// not clay that crusts or rock), and not under snow or water. The wind past the starting
+/// speed lifts it as the cube of its speed (the way saltating grains knock dust loose).
+fn dust(w: &mut Weather, land: &Land, plants: Option<&Plants>) {
+    let dry = w.dry_days >= 2;
+    let s = &land.soil;
+    let mut lifted = 0u32;
+    let mut sum = 0.0f64;
+    let mut ground = 0.0f64;
+    for i in 0..w.dust.len() {
+        w.dust[i] = 0;
+        if land.is_sea(i) || land.water.is(i, kind::STREAM | kind::POND | kind::MARSH) {
+            continue;
+        }
+        ground += 1.0;
+        if !dry || w.snow[i] > 0 || w.flood[i] > 0 || s.depth[i] < 5 {
+            continue;
+        }
+        let u = w.wind_here[i] as f64 / 10.0;
+        // Clay binds the surface: it needs more wind to start.
+        let start = Stat::new(DUST_START)
+            .with("clay crust", Op::Times(1.0 + s.clay[i] as f64 / 60.0))
+            .value();
+        if u <= start {
+            continue;
+        }
+        let cover = match plants {
+            Some(p) => {
+                let c = (p.layer(Layer::Ground, i) + p.layer(Layer::Shrub, i)) as f64;
+                (c / FULL as f64).min(1.0)
+            }
+            None => standing_cover(land, i) as f64 / 255.0,
+        };
+        let burnt = w.burn[i] >= 1 && w.burn[i] <= 120;
+        let bare = if burnt { 0.9 } else { (1.0 - cover).powi(2) };
+        let fine = (s.silt(i) as f64 + 0.5 * s.sand[i] as f64) / 100.0;
+        let flux = u * u * u * (1.0 - (start * start) / (u * u)) / 1000.0;
+        let d = Stat::new(510.0 * flux)
+            .with("fine soil", Op::Times(fine))
+            .with("bare ground", Op::Times(bare))
+            .with("dust scale", Op::Clamp(0.0, 255.0))
+            .value();
+        w.dust[i] = d as u8;
+        sum += d;
+        if d >= 64.0 {
+            lifted += 1;
+        }
+    }
+    // The air: today's dust over the valley, plus what is still settling; rain washes it down.
+    let today = 1000.0 * sum / (255.0 * ground.max(1.0));
+    let settled = if w.rain >= 20 {
+        0.0
+    } else {
+        w.haze as f64 * 0.55
+    };
+    w.haze = (settled + today * 4.0).min(1000.0) as u32;
+    if lifted as f64 > ground * 0.05 {
+        w.events.push(WeatherEvent::DustStorm { cells: lifted });
+    }
 }
 
 /// Snow at or below this, tenths of °C: around 0 °C rain turns to snow.
@@ -1069,5 +1151,42 @@ mod tests {
         let w = s.world().resource::<Weather>();
         let i = n * n / 2 + n / 2;
         assert_eq!(w.wind_here[i], vc.at(i, w.wind, w.wind_from));
+    }
+
+    #[test]
+    fn the_wind_raises_dust_off_dry_bare_ground_and_never_in_the_rain() {
+        use crate::life::plants::{PlantsConfig, PlantsPlugin};
+        let mut s: Sim<NoGame> = SimBuilder::new(2)
+            .add_plugin(LandPlugin {
+                config: LandConfig {
+                    size: 64,
+                    erosion_steps: 40,
+                    ..LandConfig::rift_floor()
+                },
+            })
+            .add_plugin(WeatherPlugin {
+                calendar: Calendar { ticks_per_day: 1 },
+            })
+            .add_plugin(PlantsPlugin {
+                config: PlantsConfig { spin_up_years: 10 },
+            })
+            .build();
+        let mut storms = 0;
+        for _ in 0..DAYS_PER_YEAR {
+            s.step();
+            let w = s.world().resource::<Weather>();
+            storms += w
+                .events
+                .iter()
+                .filter(|e| matches!(e, WeatherEvent::DustStorm { .. }))
+                .count();
+            if w.dry_days < 2 {
+                assert!(w.dust.iter().all(|&d| d == 0), "dust on a wet day");
+            }
+            if w.rain >= 20 {
+                assert!(w.haze <= 1000);
+            }
+        }
+        assert!(storms > 0, "a dry rift year with no dust");
     }
 }
