@@ -18,6 +18,7 @@ we-world = { path = "crates/we-world" }
 we-scene = { path = "crates/we-scene" }
 we-sound = { path = "crates/we-sound" }
 bevy_ecs = { version = "0.20", default-features = false, features = ["std", "multi_threaded"] }
+rayon = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 postcard = { version = "1", default-features = false, features = ["use-std"] }
