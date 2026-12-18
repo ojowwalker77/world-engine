@@ -433,6 +433,15 @@ impl ValleyView {
             .unwrap_or_default()
     }
 
+    /// Current relative to peak flow, one byte per cell for the recorded month.
+    #[func]
+    fn get_current(&self, day: i64) -> PackedByteArray {
+        self.with_day(day, |s, d| {
+            s.current.iter().map(|c| c[d.month as usize]).collect()
+        })
+        .unwrap_or_default()
+    }
+
     /// What happened on a recorded day.
     #[func]
     fn get_day(&self, day: i64) -> VarDictionary {

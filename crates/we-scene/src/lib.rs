@@ -87,6 +87,8 @@ pub struct Scene {
     pub wet: Vec<bool>,
     /// Water class per cell per month, before floods.
     pub water: Vec<[u8; 12]>,
+    /// Brook current by month, 0 for standing water or a dry bed, 255 at peak flow.
+    pub current: Vec<[u8; 12]>,
     /// How high a flood must rise to cover the cell, cm. 0: never floods (or is the stream).
     pub flood_at: Vec<u16>,
     /// How green the valley's cover is in each month, 0..=255, lagging the rain and warmth.
@@ -196,6 +198,17 @@ impl Scene {
             cover,
             wet,
             water,
+            // The frame packs both pond depth and discharge into one byte and clips
+            // high flows. Keep a separate seasonal speed for the moving surface.
+            current: (0..cells)
+                .map(|i| {
+                    if !w.is(i, kind::STREAM) || w.is(i, kind::POND) {
+                        return [0; 12];
+                    }
+                    let peak = w.flow[i].iter().copied().max().unwrap_or(0).max(1);
+                    w.flow[i].map(|f| (255.0 * (f as f64 / peak as f64).sqrt()).round() as u8)
+                })
+                .collect(),
             flood_at,
             season_green: season_green(land),
         }
@@ -538,6 +551,21 @@ mod tests {
         let lo = scene.season_green.iter().min().unwrap();
         let hi = scene.season_green.iter().max().unwrap();
         assert!(hi - lo > 100, "{:?}", scene.season_green);
+    }
+
+    #[test]
+    fn brook_slows_in_dry_months_and_ponds_stay_still() {
+        let sim: Sim<NoGame> = SimBuilder::new(3).add_plugin(LandPlugin::default()).build();
+        let mut land = sim.world().resource::<Land>().clone();
+        land.water.kind[0] = kind::STREAM;
+        land.water.kind[1] = kind::POND;
+        land.water.flow[0] = [0; 12];
+        land.water.flow[0][1] = 500;
+        land.water.flow[0][2] = 2000;
+        land.water.flow[1] = [500; 12];
+        let scene = Scene::new(&land);
+        assert_eq!(&scene.current[0][..3], &[0, 128, 255]);
+        assert_eq!(scene.current[1], [0; 12]);
     }
 
     #[test]

@@ -366,7 +366,12 @@ func _build_corner() -> void:
 	var root := Node3D.new()
 	sub.add_child(root)
 	_build_ground(root)
-	_build_water(root)
+	var current: PackedByteArray = view.get_current(day)
+	var speeds := _sample(n, func(i): return current[i] / 255.0)
+	# On standing water the frame encodes pond depth in steps of four cm.
+	var depths := _sample(n, func(i):
+		return maxf(0.0, (frame[i * 4 + 1] - 128) * 0.04) if current[i] == 0 else 0.0)
+	_build_water(root, hs, speeds, depths)
 	var t3 := Time.get_ticks_msec()
 	rng.seed = seed * 7919 + window.x * 131 + window.y
 	_build_trees(root, n, oak, willow, shrub)
@@ -882,7 +887,34 @@ func _build_ground(root: Node3D) -> void:
 	stats["ground_tris"] = q.idx.size() / 3
 
 
-func _build_water(root: Node3D) -> void:
+## Follow the brook around bends. Each wet neighbour contributes its fall along
+## the channel, so the banks don't pull the ripples sideways. A level reach
+## borrows the fall of the whole corner. Ponds have no current.
+func _current_field(hs: PackedFloat32Array, speeds: PackedFloat32Array) -> Array[PackedFloat32Array]:
+	var vx := PackedFloat32Array()
+	var vz := PackedFloat32Array()
+	var m := CELLS + 2
+	vx.resize(m * m)
+	vz.resize(m * m)
+	for i in speeds.size():
+		if speeds[i] <= 0.0:
+			continue
+		var downhill := Vector2.ZERO
+		for z in range(maxi(0, i / m - 1), mini(m, i / m + 2)):
+			for x in range(maxi(0, i % m - 1), mini(m, i % m + 2)):
+				var j := z * m + x
+				if speeds[j] > 0.0 and i != j:
+					var step := Vector2(x - i % m, z - i / m)
+					downhill += step * (hs[i] - hs[j]) / step.length_squared()
+		var velocity := (-uphill if downhill.is_zero_approx() else downhill.normalized()) * speeds[i]
+		vx[i] = velocity.x
+		vz[i] = velocity.y
+	return [vx, vz]
+
+
+func _build_water(root: Node3D, hs := PackedFloat32Array(), speeds := PackedFloat32Array(),
+		depths := PackedFloat32Array()) -> void:
+	var field := _current_field(hs, speeds)
 	var q := Quads.new()
 	var hc := C * 0.5
 	for z in F:
@@ -892,8 +924,10 @@ func _build_water(root: Node3D) -> void:
 				continue
 			var p := _pos(x, z)
 			var y := H[i] + WATER_DEPTH
+			var velocity := Vector2(_bilerp(field[0], x, z), _bilerp(field[1], x, z))
+			var depth := 0.0 if depths.is_empty() else minf(1.0, _bilerp(depths, x, z))
 			q.add(Vector3(p.x - hc, y, p.z - hc), Vector3(p.x + hc, y, p.z - hc), Vector3(p.x + hc, y, p.z + hc), Vector3(p.x - hc, y, p.z + hc),
-				Vector3.UP, Color(bank_d[i], churn[i], 0, 1))
+				Vector3.UP, Color(bank_d[i], churn[i], depth, 1), velocity)
 	var mi := MeshInstance3D.new()
 	mi.mesh = q.mesh()
 	mi.material_override = _mat("res://corner/water.gdshader")
