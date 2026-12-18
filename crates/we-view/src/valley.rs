@@ -578,6 +578,23 @@ impl ValleyView {
         .unwrap_or_default()
     }
 
+    /// Salt in the water over each cell on a recorded day, g/L (the land's salinity for that
+    /// month), negative where the salt is soda.
+    #[func]
+    fn get_salinity(&self, day: i64) -> PackedFloat32Array {
+        self.with_day(day, |s, d| {
+            s.salinity
+                .iter()
+                .zip(s.soda.iter())
+                .map(|(l, &soda)| {
+                    let g = l[d.month as usize] as f32 / 10.0;
+                    if soda { -g } else { g }
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+    }
+
     /// What happened on a recorded day.
     #[func]
     fn get_day(&self, day: i64) -> VarDictionary {

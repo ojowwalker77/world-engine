@@ -66,6 +66,7 @@ var emerged := {}
 var soil_img: Image
 var soil_kind_img: Image  ## the sim's soil kind per cell, R = kind / 255
 var ice_img: Image  ## ice on water per sim cell, R = cm / 100
+var brine_img: Image  ## salt in the water per sim cell, R = sqrt(g/L / 300), G = 1 where it is soda
 var wind_tex: ImageTexture  ## the sim's wind near the ground per cell, R = m/s
 var wind_to := Vector2(1, 0)  ## the way today's wind blows, world xz
 var leaves := {}  ## per kind: Vector2(share of leaves on, 1 while turning), from the sim
@@ -468,6 +469,13 @@ func _build_corner() -> void:
 		for x in m:
 			var ii := clampi(window.y - 1 + z, 0, n - 1) * n + clampi(window.x - 1 + x, 0, n - 1)
 			ice_img.set_pixel(x, z, Color(minf(ice_cells[ii] / 100.0, 1.0) if ii < ice_cells.size() else 0.0, 0, 0))
+	var salt_cells: PackedFloat32Array = view.get_salinity(day)
+	brine_img = Image.create(m, m, false, Image.FORMAT_RGB8)
+	for z in m:
+		for x in m:
+			var bi := clampi(window.y - 1 + z, 0, n - 1) * n + clampi(window.x - 1 + x, 0, n - 1)
+			var g: float = salt_cells[bi] if bi < salt_cells.size() else 0.0
+			brine_img.set_pixel(x, z, Color(sqrt(minf(absf(g) / 300.0, 1.0)), 1.0 if g < 0.0 else 0.0, 0))
 	var wind_cells: PackedFloat32Array = view.get_wind(day)
 	var wind_img := Image.create(m, m, false, Image.FORMAT_RF)
 	for z in m:
@@ -1167,6 +1175,12 @@ func _build_water(root: Node3D, hs := PackedFloat32Array(), speeds := PackedFloa
 	var mi := MeshInstance3D.new()
 	mi.mesh = q.mesh()
 	mi.material_override = _mat("res://corner/water.gdshader")
+	if brine_img != null:
+		# The salt the sim worked out for this water, per cell: fresh, jade soda water, red brine.
+		var wm: ShaderMaterial = mi.material_override
+		wm.set_shader_parameter("brine_tex", ImageTexture.create_from_image(brine_img))
+		wm.set_shader_parameter("origin", Vector2(-L * 0.5 - 4.0, -L * 0.5 - 4.0))
+		wm.set_shader_parameter("span", 4.0 * (CELLS + 2))
 	if specimen == "" and int(view.get_day(day).get("flood_cm", 0)) > 0:
 		# In flood the brook carries the soil it tore up.
 		_muddy(mi.material_override)

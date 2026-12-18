@@ -220,5 +220,7 @@ fn golden_world_hash() {
 // soaks in and drains away, and when the wind began raising dust off dry bare ground (the
 // weather keeps the dust and the haze it leaves), and when the weather began to keep volcanic
 // ash and the land to count its reshapings and open cracks (this land has no volcanoes and no
-// quake in the run: only the newly hashed fields moved it).
-const GOLDEN: &str = "3973f370f91c5a56";
+// quake in the run: only the newly hashed fields moved it), and when water went month by
+// month: groundwater drains out at its rock's pace, dry-country streams lose water into their
+// beds, ponds rise and fall and carry salt (salinity per cell per month).
+const GOLDEN: &str = "087acaed6810e929";

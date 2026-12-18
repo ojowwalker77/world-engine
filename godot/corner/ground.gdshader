@@ -251,6 +251,8 @@ void fragment() {
 		else if (moss_on > 0.5 && gap > 0.5 && below_top < lip + 0.7 && spot > 0.45) col = moss * 0.7;
 		// Darker toward the foot.
 		col *= mix(0.72, 1.0, smoothstep(0.0, 0.5, wp.y - UV.y));
+		// The low steps of a salt flat are crusted mud, not stone.
+		if (salt > 0.5 && UV.x - UV.y < 0.5) col = mix(salt_dust, salt_white, 0.35) * mix(0.8, 1.0, smoothstep(0.0, 0.2, wp.y - UV.y));
 	} else {
 		// The cut sides of the block: soil over rock.
 		float below_top = UV.x - wp.y;
@@ -258,6 +260,8 @@ void fragment() {
 		vec3 earth = texture(soil_tex, (wp.xz - origin) / span).rgb * 0.8;
 		vec3 turf = soil_only > 0.5 ? earth : lush_grass;
 		col = below_top < 0.12 ? turf : (below_top < 1.0 ? earth : stone_dark * 0.8);
+		// On a salt flat the crust caps the step, over the grey mud it formed on.
+		if (salt > 0.5) col = below_top < 0.12 ? salt_white * 0.92 : salt_dust * 0.85;
 		col *= 0.85 + 0.2 * n;
 	}
 	// Snow: on level ground it covers once a few mm lie and hides everything past ~30 mm; on a
