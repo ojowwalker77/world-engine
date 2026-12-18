@@ -2,10 +2,10 @@ extends Node
 ## Touch controls for the corner on a phone or tablet. The corner adds this node only where
 ## there is a touch screen; desktop mouse, trackpad and keys stay as they are.
 ##
+## Nothing is drawn over the land on a phone: no text, no buttons (those stay on the desktop).
 ## One finger drags the ground. Two fingers pinch to zoom and twist to turn the view a quarter
-## at a time (the same steps as Q and E). Three fingers tapped together show or hide the
-## frame-rate readout. A row of buttons stands in for the keys: a day back, a day on, the next
-## weather event, and the land settings.
+## at a time (the same steps as Q and E). A double tap jumps to the next weather event (as N).
+## Three fingers tapped together show or hide the frame-rate readout.
 
 ## Twist this far, degrees, to turn the view a quarter.
 const TWIST_DEG := 35.0
@@ -19,32 +19,23 @@ var spread := 0.0          ## distance between two fingers at the last event
 var angle := 0.0           ## their angle at the last event
 var twist := 0.0           ## twist gathered since the last quarter turn, degrees
 var three_at := 0          ## when a third finger came down, msec
-var bar: HBoxContainer
+var tap_at := 0            ## when the last one-finger tap ended, msec
+var tap_pos := Vector2.ZERO
+var down_at := 0           ## when the single finger came down, msec
+var down_pos := Vector2.ZERO
+const DOUBLE_TAP_MS := 300
+const TAP_MOVE_PX := 24.0
 
 
 func _ready() -> void:
-	var ui: Theme = corner._ui_theme()
-	bar = HBoxContainer.new()
-	bar.theme = ui
-	bar.add_theme_constant_override("separation", int(10 * corner.ui_scale))
-	for b in [["< day", func(): corner._go_to_day(corner.day - 1)],
-			["day >", func(): corner._go_to_day(corner.day + 1)],
-			["month >", func(): corner._go_to_day(corner.day + 30)],
-			["hour >", func(): corner._step_hour(1.0)],
-			["next event", func(): corner._next_event()],
-			["land", func(): corner.panel.visible = not corner.panel.visible]]:
-		var btn := Button.new()
-		btn.text = b[0]
-		btn.focus_mode = Control.FOCUS_NONE
-		btn.pressed.connect(b[1])
-		bar.add_child(btn)
-	corner.add_child(bar)
+	if corner.hud != null:
+		corner.hud.visible = false
+	corner.fps_label.visible = false
 	corner.get_viewport().size_changed.connect(_place)
-	bar.resized.connect(_place)
 	_place.call_deferred()
 
 
-## Keep the text and buttons clear of the notch and the rounded corners.
+## Keep the frame-rate readout clear of the notch and the rounded corners.
 func _place() -> void:
 	var win := corner.get_viewport_rect().size
 	var safe := Rect2(Vector2.ZERO, win)
@@ -55,9 +46,25 @@ func _place() -> void:
 		safe = Rect2(Vector2(s.position) * k, Vector2(s.size) * k)
 	var pad: float = 12.0 * corner.ui_scale
 	corner.fps_label.position = safe.position + Vector2(pad, pad)
-	if corner.hud != null:
-		corner.hud.position = safe.position + Vector2(pad, pad + 40.0 * corner.ui_scale)
-	bar.position = Vector2(safe.position.x + pad, safe.end.y - bar.size.y - pad)
+
+
+## A short touch that barely moved; two of them close together jump to the next event.
+func _tap(t: InputEventScreenTouch) -> void:
+	if t.pressed:
+		down_at = Time.get_ticks_msec()
+		down_pos = t.position
+		return
+	var now := Time.get_ticks_msec()
+	if now - down_at > 250 or t.position.distance_to(down_pos) > TAP_MOVE_PX * corner.ui_scale:
+		tap_at = 0
+		return
+	if tap_at > 0 and now - tap_at < DOUBLE_TAP_MS and t.position.distance_to(tap_pos) < 3.0 * TAP_MOVE_PX * corner.ui_scale:
+		tap_at = 0
+		corner._buzz(15, 0.4)
+		corner._next_event()
+		return
+	tap_at = now
+	tap_pos = t.position
 
 
 func _unhandled_input(e: InputEvent) -> void:
@@ -67,9 +74,14 @@ func _unhandled_input(e: InputEvent) -> void:
 			fingers[t.index] = t.position
 		else:
 			fingers.erase(t.index)
+		if fingers.size() <= 1 and (t.pressed and fingers.size() == 1 or not t.pressed and fingers.is_empty()):
+			_tap(t)
+		elif fingers.size() > 1:
+			tap_at = 0
+			down_at = 0
 		if fingers.size() == 3 and t.pressed:
 			three_at = Time.get_ticks_msec()
-		elif fingers.is_empty() and three_at > 0 and Time.get_ticks_msec() - three_at < 350:
+		elif fingers.is_empty() and three_at > 0 and Time.get_ticks_msec() - three_at < 500:
 			corner.fps_label.visible = not corner.fps_label.visible
 			three_at = 0
 		_reset_pair()

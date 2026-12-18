@@ -17,7 +17,8 @@ extends Control
 ## F toggle the frame-rate readout, [ and ] step a day (with shift, a month), N jump to the next
 ## weather event, T step an hour (with shift, back), V look at the fault scarp (and back), H show
 ## the land inputs to grow a new land from. On a touch screen (touch.gd): drag, pinch to zoom,
-## twist to turn, buttons for the days; quakes, strikes and floods are felt as vibration.
+## twist to turn, double tap for the next weather event, and nothing drawn over the land;
+## quakes, strikes and floods are felt as vibration.
 ##
 ## Command line (after `--`): `--seed N`, `--day N`, `--capture DIR` saves stills and quits,
 ## `--bench SECONDS` pans the camera for that long with vsync off and prints frame times.
@@ -3435,9 +3436,7 @@ func _update_hud() -> void:
 		lines.append("%02d:%02d   %s" % [int(hh), int(fposmod(hh, 1.0) * 60.0), sky])
 	if ash_sky > 0.02:
 		lines.append("Ash in the air: %d%% of the sunlight" % int(ash_sky * 100.0))
-## weather event, T step an hour (with shift, back), V look at the fault scarp (and back), H show
-## the land inputs to grow a new land from. On a touch screen (touch.gd): drag, pinch to zoom,
-## twist to turn, buttons for the days; quakes, strikes and floods are felt as vibration.
+	lines.append("[ ]  day    shift+[ ]  month    T  hour    N  next weather event    V  scarp    H  settings and land")
 	hud.text = "\n".join(lines)
 
 
