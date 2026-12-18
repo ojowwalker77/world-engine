@@ -48,7 +48,8 @@ pub fn rock_colour(r: Rock) -> [u8; 3] {
         Rock::Sandstone => [200, 158, 116],
         Rock::Shale => [150, 146, 150],
         Rock::Limestone => [222, 212, 186],
-        Rock::Basalt => [84, 78, 82],
+        // Weathered lava: dark brown-grey, light enough to show its columns.
+        Rock::Basalt => [116, 102, 94],
         Rock::Alluvium => [164, 138, 108],
         Rock::Evaporite => [238, 232, 216],
         Rock::Tuff => [214, 196, 160],
@@ -93,6 +94,12 @@ pub struct Scene {
     pub outcrop: Vec<bool>,
     /// Where groundwater comes up: it ran into rock that will not pass it, or a fault.
     pub spring: Vec<bool>,
+    /// On a fault line.
+    pub fault: Vec<bool>,
+    /// The rock beds under each cell, top down: each bed's base, metres, and its rock; below
+    /// the last, [`Scene::basement`]. A cliff face shows the bed at each height.
+    pub beds: Vec<Vec<(f32, Rock)>>,
+    pub basement: Rock,
     /// How the ground shapes the wind (the same the weather uses): a day's wind per cell.
     pub wind: WindShape,
     /// Ground that stays green through the dry months (marsh, shallow water table, stream banks).
@@ -101,6 +108,10 @@ pub struct Scene {
     pub water: Vec<[u8; 12]>,
     /// How high water stands over each cell's ground per month, cm (the land's water level).
     pub level: Vec<[u16; 12]>,
+    /// Salt in that water per month, tenths of a g/L (the land's salinity).
+    pub salinity: Vec<[u16; 12]>,
+    /// The salt is soda (alkaline), not common salt.
+    pub soda: Vec<bool>,
     /// Brook current by month, 0 for standing water or a dry bed, 255 at peak flow.
     pub current: Vec<[u8; 12]>,
     /// How green the valley's cover is in each month, 0..=255, lagging the rain and warmth.
@@ -158,14 +169,19 @@ impl Scene {
         let water: Vec<[u8; 12]> = (0..cells)
             .map(|i| {
                 std::array::from_fn(|m| {
-                    if w.is(i, kind::POND) {
-                        let d = (w.depth[i] as u32 / 4).min(127) as u8;
+                    if w.is(i, kind::POND) && w.level[i][m] > 0 {
+                        // Standing water as deep as it is this month: ponds shrink in the dry.
+                        let d = (w.level[i][m] as u32 / 4).min(127) as u8;
                         water_class::OPEN + d
                     } else if w.is(i, kind::SALT) {
                         water_class::SALT
+                    } else if w.is(i, kind::POND) {
+                        // A pond's floor left bare as it shrank.
+                        water_class::DRY_BED
                     } else if w.is(i, kind::STREAM) {
                         let f = w.flow[i][m];
-                        if f == 0 {
+                        if w.level[i][m] == 0 {
+                            // No flow, or a trickle that sinks into its sand before it covers it.
                             water_class::DRY_BED
                         } else {
                             // Square root so small streams still show.
@@ -197,11 +213,7 @@ impl Scene {
             .collect();
 
         let outcrop = (0..cells)
-            .map(|i| {
-                s.depth[i] < 5
-                    && land.rock[i] != Rock::Alluvium
-                    && !w.is(i, kind::STREAM | kind::POND | kind::MARSH | kind::SALT)
-            })
+            .map(|i| we_world::cell::bare_rock(land, i))
             .collect();
 
         Self {
@@ -211,8 +223,19 @@ impl Scene {
             daylight: land.climate.daylight,
             outcrop,
             spring: (0..cells).map(|i| w.is(i, kind::SPRING)).collect(),
+            fault: (0..cells)
+                .map(|i| land.has(i, we_world::land::flag::FAULT))
+                .collect(),
+            beds: land
+                .beds
+                .iter()
+                .map(|b| b.iter().map(|&(cm, r)| (cm as f32 / 100.0, r)).collect())
+                .collect(),
+            basement: land.basement,
             wind: WindShape::new(land),
             level: w.level.clone(),
+            salinity: w.salinity.clone(),
+            soda: (0..cells).map(|i| w.is(i, kind::SODA)).collect(),
             height: land.elevation.iter().map(|&e| e as f32 / 100.0).collect(),
             top,
             soil: s.kind.iter().map(|&k| k as u8).collect(),
@@ -485,6 +508,10 @@ pub struct Day {
     pub dust: Rle,
     /// Dust hanging in the valley's air, 0..=1000.
     pub haze: u32,
+    /// Volcanic ash lying on each cell, mm (255 and more read as 255).
+    pub ash: Rle,
+    /// Sunlight the ash in the air takes, permille.
+    pub ash_sky: u32,
     pub events: Vec<WeatherEvent>,
     /// The plants that day, if the world has them.
     pub plants: Option<Arc<PlantFrame>>,
@@ -529,6 +556,12 @@ impl History {
             ice: Rle::encode(&w.ice),
             dust: Rle::encode(&w.dust),
             haze: w.haze,
+            ash: Rle::encode(
+                &(0..w.ash.lying.len())
+                    .map(|i| w.ash.lying_mm(i).round().min(255.0) as u8)
+                    .collect::<Vec<_>>(),
+            ),
+            ash_sky: w.ash.sky,
             events: w.events.clone(),
             plants,
         });

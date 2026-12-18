@@ -34,24 +34,21 @@ cargo test                                                    # must pass before
 
 Capture the same views before and after a change, so the two can be compared side by side.
 
-## Proposing a look in Studio
+## Adding a look to Studio
 
-The director judges every look change by eye in Director Studio (`../director-studio`, its
-`CLAUDE.md` has the details). A look change counts only once the director approves it.
+There are no approvals in Director Studio (`../director-studio`, its `CLAUDE.md` has the
+details). The director decided (2026-12-18): just do the work, merge when tests pass, and add
+the result straight to Studio. When he wants changes, he asks.
 
 1. Work on a branch (`codex/<topic>` for Codex, `claude/<topic>` for Claude), push it and open a
-   draft PR.
-2. Send the shots:
-   `node ../director-studio/bin/studio.js propose <model> before.png after.png --slot look --change <PR link> --note "<what changed, in plain words>" --by codex`
+   draft PR. **Merge it as soon as CI is green.**
+2. Add the shots to the model:
+   `node ../director-studio/bin/studio.js add <model> before.png after.png --project godbox --change <PR link> --note "<what changed, in plain words>" --by codex`
    (use `--by claude` for Claude). Model ids look like `rock:granite`, `plant:oak`; list them
-   with `node ../director-studio/bin/studio.js list`. Use `--slot shader` or `--slot camera` when
-   that fits better.
-3. Check `node ../director-studio/bin/studio.js status <proposal> --json`:
-   - `changes`: read the note, update the branch, send a new round with
-     `studio.js revise <proposal> new.png --note "<what you changed>"`.
-   - `approved`: merge the PR once CI is green, then `studio.js done <request> --how "<PR link>"`.
-   - `rejected`: close the PR without merging.
-4. **Never merge a look change before it is approved.**
+   with `node ../director-studio/bin/studio.js list`. Clips and recordings go the same way.
+3. Nothing waits for review. When the director asks for changes (a note on the model, shown by
+   `studio.js todo --project godbox`), make them in a new PR, merge it once green, add the new
+   shots and mark the note `done`.
 
 ## Writing
 
