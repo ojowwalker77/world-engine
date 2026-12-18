@@ -65,6 +65,8 @@ fn hash(scene: &Scene, h: &History) -> String {
         }
         s.u32(d.flood_cm);
         s.write(&d.snow.iter().collect::<Vec<_>>());
+        s.write(&d.dust.iter().collect::<Vec<_>>());
+        s.u32(d.haze);
     }
     format!("{:016x}", s.finish())
 }
@@ -83,10 +85,15 @@ fn golden_look() {
         "no lightning"
     );
     assert!(h.days.iter().any(|d| d.burning > 0), "no fire");
+    assert!(
+        h.days.iter().any(|d| d.dust.iter().any(|v| v > 0)),
+        "no dust"
+    );
     assert_eq!(hash(&scene, &h), GOLDEN_LOOK);
 }
 
 // Moved when the land's water got a level per month, springs were drawn, and snow, ice and
 // meltwater came (merged with floods per cell), and when fire began to spread by the wind on
-// its own cell (the lee and crests change where it runs).
-const GOLDEN_LOOK: &str = "457d8c09d44cee97";
+// its own cell (the lee and crests change where it runs), and when each day began to carry
+// the dust the wind lifts per cell and the haze it leaves.
+const GOLDEN_LOOK: &str = "df19845d32bb0d35";

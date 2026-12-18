@@ -675,7 +675,9 @@ fn dust(w: &mut Weather, land: &Land, plants: Option<&Plants>) {
         }
         let u = w.wind_here[i] as f64 / 10.0;
         // Clay binds the surface: it needs more wind to start.
-        let start = DUST_START * (1.0 + s.clay[i] as f64 / 60.0);
+        let start = Stat::new(DUST_START)
+            .with("clay crust", Op::Times(1.0 + s.clay[i] as f64 / 60.0))
+            .value();
         if u <= start {
             continue;
         }
@@ -690,7 +692,11 @@ fn dust(w: &mut Weather, land: &Land, plants: Option<&Plants>) {
         let bare = if burnt { 0.9 } else { (1.0 - cover).powi(2) };
         let fine = (s.silt(i) as f64 + 0.5 * s.sand[i] as f64) / 100.0;
         let flux = u * u * u * (1.0 - (start * start) / (u * u)) / 1000.0;
-        let d = (255.0 * fine * bare * flux * 2.0).min(255.0);
+        let d = Stat::new(510.0 * flux)
+            .with("fine soil", Op::Times(fine))
+            .with("bare ground", Op::Times(bare))
+            .with("dust scale", Op::Clamp(0.0, 255.0))
+            .value();
         w.dust[i] = d as u8;
         sum += d;
         if d >= 64.0 {
