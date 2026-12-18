@@ -1131,12 +1131,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "we-scene"
+version = "0.1.0"
+dependencies = [
+ "we-core",
+ "we-world",
+]
+
+[[package]]
 name = "we-view"
 version = "0.1.0"
 dependencies = [
  "bevy_ecs",
  "godot",
  "we-core",
+ "we-scene",
  "we-world",
 ]
 

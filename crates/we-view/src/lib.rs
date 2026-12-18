@@ -4,6 +4,7 @@
 //! Godot.
 
 pub mod snapshot;
+pub mod valley;
 
 use godot::prelude::*;
 use we_core::time::FixedClock;
