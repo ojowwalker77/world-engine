@@ -1334,7 +1334,9 @@ func _build_scatter(root: Node3D, grass: PackedFloat32Array, rock := PackedFloat
 			var rd := _img_at(reed_img, p).r if reed_img != null else 0.0
 			# In clumps with gaps, as reeds spread by runners from a few roots.
 			var clump := clampf(noise.get_noise_2d(p.x * 2.2 + 40.0, p.z * 2.2) * 1.6 + 0.5, 0.0, 1.0)
-			if rd > 0.03 and _snow_at(p) < 25.0 and rng.randf() < rd * clump * 0.7:
+			# In water they keep to the shallows near the bank.
+			var shallow := wet[i] == 0 or bank_d[i] < 0.3
+			if shallow and rd > 0.03 and _snow_at(p) < 25.0 and rng.randf() < rd * clump * 0.7:
 				for _k in rng.randi_range(1, 2):
 					var tall := rng.randf_range(0.7, 1.5) * (0.6 + 0.4 * rd)
 					var base := h + (WATER_DEPTH if wet[i] == 1 else 0.0) * 0.0
