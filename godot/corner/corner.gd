@@ -41,6 +41,7 @@ var capture_dir := ""
 var clip_frames := 0  ## with --capture: also save this many frames of the close view, 1/12 s apart
 var bench_s := 0.0
 var bare := false  ## debug: ground only, no scatter
+var soil_only := false  ## --soil: ground only, plants lifted off so the bare soil shows
 ## "rock:sandstone", "plant:oak"...: draw one element alone on a small plinth, with the same
 ## code that draws it in the corner, and nothing else from the world.
 var specimen := ""
@@ -63,6 +64,7 @@ var marsh := PackedFloat32Array()
 var rock_img: Image
 var emerged := {}
 var soil_img: Image
+var soil_kind_img: Image  ## the sim's soil kind per cell, R = kind / 255
 var ice_img: Image  ## ice on water per sim cell, R = cm / 100
 var wind_tex: ImageTexture  ## the sim's wind near the ground per cell, R = m/s
 var wind_to := Vector2(1, 0)  ## the way today's wind blows, world xz
@@ -109,6 +111,7 @@ var zoom_acc := 0.0
 var zoom_last_ms := 0
 var built := false
 var corner_root: Node3D            ## everything the corner built for the shown day
+var at_cell := Vector2i(-1, -1)    ## --at X,Z: show the corner whose north-west cell is this
 var keep_window := false           ## stepping through days keeps the same corner and camera
 var hud: Label                     ## the date, weather and what lies in this corner
 var panel: PanelContainer          ## land inputs, to rebuild the land from them
@@ -144,10 +147,16 @@ func _ready() -> void:
 			"--upstream": land_inputs["upstream_ha"] = int(args[i + 1])
 			"--erodibility": land_inputs["erodibility_pct"] = int(args[i + 1])
 			"--day": day = int(args[i + 1])
+			"--at":
+				var xz: PackedStringArray = args[i + 1].split(",")
+				at_cell = Vector2i(int(xz[0]), int(xz[1]))
 			"--capture": capture_dir = args[i + 1]
 			"--clip": clip_frames = int(args[i + 1])
 			"--bench": bench_s = float(args[i + 1])
 			"--bare": bare = true
+			"--soil":
+				bare = true
+				soil_only = true
 			"--specimen": specimen = args[i + 1]
 			"--mound": mound_m = float(args[i + 1])
 			"--moss": moss = true
@@ -426,7 +435,9 @@ func _build_corner() -> void:
 	trees.resize(n * n)
 	for i in n * n:
 		trees[i] = oak[i] + willow[i]
-	if not keep_window:
+	if at_cell.x >= 0:
+		window = at_cell
+	elif not keep_window:
 		window = _choose_window(n, heights, frame, trees, springs)
 	print("corner: cells ", window, " to ", window + Vector2i(CELLS, CELLS), ", day ", day, " ", view.get_day(day).get("month_name"))
 
@@ -438,6 +449,7 @@ func _build_corner() -> void:
 	var ms := _sample(n, func(i): return 1.0 if frame[i * 4 + 1] == 48 else 0.0)
 	rock_img = _colour_image(n, view.get_side_colors())
 	soil_img = _colour_image(n, view.get_top_colors())
+	soil_kind_img = _soil_kind_image(n, view.get_soil_kinds())
 	var snow_cells: PackedByteArray = view.get_snow(day)
 	var m := CELLS + 2
 	snow_img = Image.create(m, m, false, Image.FORMAT_RGB8)
@@ -498,7 +510,8 @@ func _build_corner() -> void:
 	_build_water(root, hs, speeds, depths)
 	var t3 := Time.get_ticks_msec()
 	rng.seed = seed * 7919 + window.x * 131 + window.y
-	_build_trees(root, n, oak, willow, shrub)
+	if not soil_only:
+		_build_trees(root, n, oak, willow, shrub)
 	_build_boulders(root, n, outcrop)
 	_build_springs(root, n, springs)
 	if not bare:
@@ -648,6 +661,17 @@ func _bilerp(f: PackedFloat32Array, fx: float, fz: float) -> float:
 
 
 ## The window's colours (plus margin) as a small image, one texel per sim cell.
+## The sim's soil kind per cell over the window (R = kind / 255), for the ground's grain.
+func _soil_kind_image(n: int, kinds: PackedByteArray) -> Image:
+	var m := CELLS + 2
+	var img := Image.create(m, m, false, Image.FORMAT_R8)
+	for z in m:
+		for x in m:
+			var i := clampi(window.y - 1 + z, 0, n - 1) * n + clampi(window.x - 1 + x, 0, n - 1)
+			img.set_pixel(x, z, Color(kinds[i] / 255.0 if i < kinds.size() else 1.0 / 255.0, 0, 0))
+	return img
+
+
 func _colour_image(n: int, rgb: PackedByteArray) -> Image:
 	var m := CELLS + 2
 	var img := Image.create(m, m, false, Image.FORMAT_RGB8)
@@ -1042,6 +1066,11 @@ func _build_ground(root: Node3D) -> void:
 	gm.set_shader_parameter("origin", Vector2(-L * 0.5 - 4.0, -L * 0.5 - 4.0))
 	gm.set_shader_parameter("span", 4.0 * (CELLS + 2))
 	gm.set_shader_parameter("snow_tex", ImageTexture.create_from_image(snow_img))
+	gm.set_shader_parameter("soil_only", 1.0 if soil_only else 0.0)
+	if soil_only:
+		gm.set_shader_parameter("moss_on", 0.0)
+	if soil_kind_img != null:
+		gm.set_shader_parameter("soil_kind_tex", ImageTexture.create_from_image(soil_kind_img))
 	var dry_now: bool = specimen == "weather:drought_began" or (specimen == "" and bool(view.get_day(day).get("drought", false)))
 	gm.set_shader_parameter("drought", 1.0 if dry_now else 0.0)
 	if specimen != "" and not moss:
@@ -2477,6 +2506,7 @@ func _build_specimen() -> void:
 	rock_img = Image.create(m, m, false, Image.FORMAT_RGB8)
 	rock_img.fill(plinth)
 	soil_img = rock_img
+	soil_kind_img = null
 	if key == "landslide":
 		# Torn ground shows raw wet earth, not the plinth's stone.
 		soil_img = Image.create(m, m, false, Image.FORMAT_RGB8)
