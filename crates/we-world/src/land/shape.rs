@@ -4,9 +4,9 @@
 
 use we_core::rng::Rng;
 
-use super::LandConfig;
 use super::grid::{Grid, drain, fbm};
 use super::rock::Rock;
+use super::{LandConfig, Template};
 
 pub struct Shaped {
     /// Height in metres.
@@ -17,6 +17,8 @@ pub struct Shaped {
     pub fault: Vec<bool>,
     pub volcanic: Vec<bool>,
     pub sea: Vec<bool>,
+    /// Cells where water leaves the map.
+    pub outlets: Vec<usize>,
 }
 
 /// The rock column, top down, in metres of thickness at each cell.
@@ -51,26 +53,29 @@ pub fn shape(cfg: &LandConfig, rng: &mut Rng) -> Shaped {
     let nf = n as f64;
     let cell = cfg.cell_m as f64;
 
-    // Wobbly lines down the map (north to south): the coast and the main fault.
-    let wob_a = fbm(n, rng, &[(n / 4, 0.7), (n / 12, 0.3)]);
-    let wob_b = fbm(n, rng, &[(n / 3, 0.7), (n / 10, 0.3)]);
     let rough = fbm(n, rng, &[(n / 6, 0.5), (n / 16, 0.3), (n / 40, 0.2)]);
-    let coast_x = |y: usize| nf * (0.10 + 0.10 * wob_a[y * n]);
-    let fault_x = |y: usize| nf * (0.56 + 0.14 * wob_b[y * n]);
+    // Rock layer thicknesses scale with the relief, so a small valley still cuts through
+    // several layers.
+    let scale = cfg.relief_m as f64 / 1500.0
+        * if cfg.template == Template::Valley {
+            2.0
+        } else {
+            1.0
+        };
 
     // The rock column: limestone caprock over a shale band over sandstone over granite.
     // Thicknesses vary, and the layers dip gently east.
     let thick = |lo: f64, span: f64, rng: &mut Rng| {
         fbm(n, rng, &[(n / 5, 0.8), (n / 20, 0.2)])
             .into_iter()
-            .map(|v| lo + span * v)
+            .map(|v| (lo + span * v) * scale)
             .collect::<Vec<_>>()
     };
     let limestone = thick(140.0, 200.0, rng);
     let shale = thick(40.0, 70.0, rng);
     let sandstone = thick(150.0, 200.0, rng);
     let top: Vec<f64> = (0..g.len())
-        .map(|i| 30.0 - 120.0 * (g.xy(i).0 as f64 / nf))
+        .map(|i| (30.0 - 120.0 * (g.xy(i).0 as f64 / nf)) * scale)
         .collect();
     let col = Column {
         top,
@@ -79,50 +84,31 @@ pub fn shape(cfg: &LandConfig, rng: &mut Rng) -> Shaped {
         sandstone,
     };
 
-    // A volcano somewhere on the upland or the far rift shoulder.
-    let vy = n / 6 + rng.below((n * 2 / 3) as u32) as usize;
-    let vx = if rng.below(2) == 0 {
-        (coast_x(vy) + (fault_x(vy) - coast_x(vy)) * 0.6) as usize
-    } else {
-        (fault_x(vy) + (nf - fault_x(vy)) * 0.7) as usize
-    };
-    let vr = nf * 0.06;
-
-    // Uplift per step, in metres. Sea floor sinks, the upland rises toward the fault, the rift
-    // floor sinks, the far shoulder rises again: the Rift Coast.
+    let relief = cfg.relief_m as f64;
+    // Uplift per step, in metres, from the template.
     let lift_max = cfg.relief_m as f64 / cfg.erosion_steps as f64 * 1.6;
-    let mut uplift = vec![0.0; g.len()];
-    let mut fault = vec![false; g.len()];
-    let mut volcanic = vec![false; g.len()];
-    for i in 0..g.len() {
-        let (x, y) = g.xy(i);
-        let (xf, cx, fx) = (x as f64, coast_x(y), fault_x(y));
-        let r = 0.6 + 0.8 * rough[i];
-        uplift[i] = if xf < cx {
-            0.0
-        } else if xf < fx {
-            let t = (xf - cx) / (fx - cx);
-            lift_max * r * (0.08 + 0.92 * t * t.sqrt())
-        } else {
-            let t = (xf - fx) / (nf - fx);
-            lift_max * (-0.25 + 0.75 * t * t * r)
-        };
-        fault[i] = (xf - fx).abs() < 1.0;
-        let (dx, dy) = (xf - vx as f64, y as f64 - vy as f64);
-        let d2 = (dx * dx + dy * dy) / (vr * vr);
-        if d2 < 1.0 {
-            uplift[i] += lift_max * 0.5 * (1.0 - d2);
-            volcanic[i] = d2 < 0.55;
-        }
-    }
+    let plan = match cfg.template {
+        Template::Valley => valley(g, lift_max, relief, &rough, rng),
+        Template::RiftCoast => rift_coast(g, lift_max, &rough, rng),
+    };
+    let Plan {
+        start,
+        uplift,
+        fault,
+        volcanic,
+        sea,
+        outlets,
+        base,
+        carries_rock,
+    } = plan;
+    // Where the top of the rock column sits now: carried up with the ground, or (for a broad
+    // warp) level with the highest ground, so ridges keep the caprock and valleys cut below it.
+    let column_top = |i: usize, lifted: &[f64]| {
+        col.top[i] + carries_rock * lifted[i] + (1.0 - carries_rock) * relief * 0.85
+    };
 
-    // The sea is the base level: every sea cell is an outlet, so rivers end at the coast.
-    let sea: Vec<bool> = (0..g.len())
-        .map(|i| (g.xy(i).0 as f64) < coast_x(g.xy(i).1))
-        .collect();
-    let outlets: Vec<usize> = (0..g.len()).filter(|&i| sea[i]).collect();
     let mut h: Vec<f64> = (0..g.len())
-        .map(|i| uplift[i].signum() * 2.0 + rough[i] * 4.0)
+        .map(|i| start[i] + uplift[i].signum() * 2.0 + rough[i] * 4.0)
         .collect();
     let mut lifted = vec![0.0; g.len()];
     let mut sediment = vec![0.0; g.len()];
@@ -134,9 +120,8 @@ pub fn shape(cfg: &LandConfig, rng: &mut Rng) -> Shaped {
             h[i] += uplift[i];
             lifted[i] += uplift[i];
         }
-        for &o in &outlets {
-            let depth = 5.0 + 2.0 * (coast_x(g.xy(o).1) - g.xy(o).0 as f64);
-            h[o] = -depth;
+        for (&o, &b) in outlets.iter().zip(&base) {
+            h[o] = b;
             lifted[o] = 0.0;
         }
         // Which rock is at the surface now: hard layers make cliffs as they are uncovered.
@@ -146,7 +131,7 @@ pub fn shape(cfg: &LandConfig, rng: &mut Rng) -> Shaped {
             } else if sediment[i] > 2.0 {
                 Rock::Alluvium
             } else {
-                col.rock_at(i, (col.top[i] + lifted[i] - h[i]).max(0.0))
+                col.rock_at(i, (column_top(i, &lifted) - h[i]).max(0.0))
             };
         }
         let d = drain(g, &h, &outlets);
@@ -179,13 +164,14 @@ pub fn shape(cfg: &LandConfig, rng: &mut Rng) -> Shaped {
         }
     }
 
+    floodplain(g, &h, &outlets, &mut sediment, cell);
     for i in 0..g.len() {
         rock[i] = if volcanic[i] {
             Rock::Basalt
         } else if sediment[i] > 2.0 {
             Rock::Alluvium
         } else {
-            col.rock_at(i, (col.top[i] + lifted[i] - h[i]).max(0.0))
+            col.rock_at(i, (column_top(i, &lifted) - h[i]).max(0.0))
         };
     }
     Shaped {
@@ -195,7 +181,150 @@ pub fn shape(cfg: &LandConfig, rng: &mut Rng) -> Shaped {
         fault,
         volcanic,
         sea,
+        outlets,
     }
+}
+
+/// Streams spread gravel and silt across the flat ground beside them: any cell standing only a
+/// little above its nearest stream (more for bigger streams) is covered with alluvium.
+fn floodplain(g: Grid, h: &[f64], outlets: &[usize], sediment: &mut [f64], cell: f64) {
+    let d = drain(g, h, outlets);
+    let area = d.accumulate(&vec![1.0; g.len()]);
+    // A stream starts where about four hectares drain to one spot.
+    let start = (40_000.0 / (cell * cell)).max(8.0);
+    let mut near = vec![0usize; g.len()];
+    for &i in &d.order {
+        let r = d.to[i];
+        near[i] = if area[i] >= start || r == i {
+            i
+        } else {
+            near[r]
+        };
+    }
+    for i in 0..g.len() {
+        let s = near[i];
+        let above = h[i] - h[s];
+        let reach = 1.0 + 0.6 * (area[s] * cell * cell / 1.0e6).sqrt();
+        if area[s] >= start && above < reach {
+            sediment[i] = sediment[i].max(2.5 + (reach - above));
+        }
+    }
+}
+
+/// What a template asks of the land: where it rises, where water leaves.
+struct Plan {
+    /// The ground before the rivers start work, in metres.
+    start: Vec<f64>,
+    uplift: Vec<f64>,
+    fault: Vec<bool>,
+    volcanic: Vec<bool>,
+    sea: Vec<bool>,
+    /// Cells where water leaves the map, and the height each is held at.
+    outlets: Vec<usize>,
+    base: Vec<f64>,
+    /// How much of the lifting carries the rock layers with it (1) rather than being a broad
+    /// warp the layers sit flat through (0). Decides which layer each depth exposes.
+    carries_rock: f64,
+}
+
+/// A small valley a few people can walk across in an hour: two ridges, a winding valley floor
+/// tilting south, the stream leaving at the south edge, and a small fault crossing it.
+/// The valley's broad shape is old (an older, bigger river cut it); the present stream and
+/// its side gullies are carved into it by the erosion steps, with slow uplift keeping pace.
+fn valley(g: Grid, lift_max: f64, relief: f64, rough: &[f64], rng: &mut Rng) -> Plan {
+    let n = g.n;
+    let nf = n as f64;
+    let wob = fbm(n, rng, &[(n / 3, 0.7), (n / 8, 0.3)]);
+    let axis = |y: usize| nf * (0.5 + 0.3 * (wob[y * n] - 0.5));
+    // A fault line crossing the valley at a slant.
+    let (fy0, fy1) = (
+        nf * (0.25 + 0.5 * rng.unit_f32() as f64),
+        nf * (0.25 + 0.5 * rng.unit_f32() as f64),
+    );
+    let fault_y = |x: usize| fy0 + (fy1 - fy0) * x as f64 / nf;
+    let mut plan = Plan {
+        start: vec![0.0; g.len()],
+        uplift: vec![0.0; g.len()],
+        fault: vec![false; g.len()],
+        volcanic: vec![false; g.len()],
+        sea: vec![false; g.len()],
+        outlets: Vec::new(),
+        base: Vec::new(),
+        carries_rock: 0.0,
+    };
+    for i in 0..g.len() {
+        let (x, y) = g.xy(i);
+        let side = ((x as f64 - axis(y)).abs() / (nf * 0.5)).min(1.0);
+        let north = 1.0 - y as f64 / nf;
+        let r = 0.8 + 0.4 * rough[i];
+        let fy = fault_y(x);
+        let block = if (y as f64) < fy { 1.08 } else { 1.0 };
+        let form = block * (r * (0.04 + 0.96 * side * side.sqrt()) + 0.2 * north);
+        plan.start[i] = relief * 0.8 * form;
+        plan.uplift[i] = lift_max * 0.3 * form;
+        plan.fault[i] = (y as f64 - fy).abs() < 0.75;
+        if y == n - 1 && (x as f64 - axis(y)).abs() < nf * 0.08 {
+            plan.outlets.push(i);
+            plan.base.push(0.0);
+        }
+    }
+    plan
+}
+
+/// A region tens of kilometres across: sea on the west, an upland rising to a wobbly fault, a
+/// sinking rift floor beyond it, a far shoulder, and a volcano.
+fn rift_coast(g: Grid, lift_max: f64, rough: &[f64], rng: &mut Rng) -> Plan {
+    let n = g.n;
+    let nf = n as f64;
+    let wob_a = fbm(n, rng, &[(n / 4, 0.7), (n / 12, 0.3)]);
+    let wob_b = fbm(n, rng, &[(n / 3, 0.7), (n / 10, 0.3)]);
+    let coast_x = |y: usize| nf * (0.10 + 0.10 * wob_a[y * n]);
+    let fault_x = |y: usize| nf * (0.56 + 0.14 * wob_b[y * n]);
+    let vy = n / 6 + rng.below((n * 2 / 3) as u32) as usize;
+    let vx = if rng.below(2) == 0 {
+        coast_x(vy) + (fault_x(vy) - coast_x(vy)) * 0.6
+    } else {
+        fault_x(vy) + (nf - fault_x(vy)) * 0.7
+    };
+    let vr = nf * 0.06;
+    let mut plan = Plan {
+        start: vec![0.0; g.len()],
+        uplift: vec![0.0; g.len()],
+        fault: vec![false; g.len()],
+        volcanic: vec![false; g.len()],
+        sea: vec![false; g.len()],
+        outlets: Vec::new(),
+        base: Vec::new(),
+        carries_rock: 1.0,
+    };
+    for i in 0..g.len() {
+        let (x, y) = g.xy(i);
+        let (xf, cx, fx) = (x as f64, coast_x(y), fault_x(y));
+        let r = 0.6 + 0.8 * rough[i];
+        plan.uplift[i] = if xf < cx {
+            0.0
+        } else if xf < fx {
+            let t = (xf - cx) / (fx - cx);
+            lift_max * r * (0.08 + 0.92 * t * t.sqrt())
+        } else {
+            let t = (xf - fx) / (nf - fx);
+            lift_max * (-0.25 + 0.75 * t * t * r)
+        };
+        plan.fault[i] = (xf - fx).abs() < 1.0;
+        let (dx, dy) = (xf - vx, y as f64 - vy as f64);
+        let d2 = (dx * dx + dy * dy) / (vr * vr);
+        if d2 < 1.0 {
+            plan.uplift[i] += lift_max * 0.5 * (1.0 - d2);
+            plan.volcanic[i] = d2 < 0.55;
+        }
+        // The sea is the base level: every sea cell is an outlet, so rivers end at the coast.
+        if xf < cx {
+            plan.sea[i] = true;
+            plan.outlets.push(i);
+            plan.base.push(-(5.0 + 2.0 * (cx - xf)));
+        }
+    }
+    plan
 }
 
 /// One pass of thermal erosion, all cells read before any is written.

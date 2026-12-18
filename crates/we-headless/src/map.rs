@@ -117,3 +117,34 @@ pub fn rock(l: &Land) -> Vec<u8> {
         Rock::Evaporite => [250.0, 250.0, 250.0],
     })
 }
+
+/// Blend between colour stops by `t` in 0..1.
+fn ramp(stops: &[[f64; 3]], t: f64) -> [f64; 3] {
+    let t = t.clamp(0.0, 1.0) * (stops.len() - 1) as f64;
+    let k = (t as usize).min(stops.len() - 2);
+    let f = t - k as f64;
+    [0, 1, 2].map(|c| stops[k][c] * (1.0 - f) + stops[k + 1][c] * f)
+}
+
+/// Rain in a year: 0 mm sand to 1,200 mm deep green-blue.
+pub fn rain(l: &Land) -> Vec<u8> {
+    let stops = [
+        [222.0, 196.0, 140.0],
+        [196.0, 200.0, 120.0],
+        [110.0, 170.0, 90.0],
+        [50.0, 130.0, 110.0],
+        [40.0, 90.0, 140.0],
+    ];
+    paint(l, |i| ramp(&stops, l.climate.rain[i] as f64 / 1_200.0))
+}
+
+/// Yearly mean temperature: 0 °C blue-white to 26 °C deep orange.
+pub fn heat(l: &Land) -> Vec<u8> {
+    let stops = [
+        [200.0, 220.0, 240.0],
+        [140.0, 190.0, 150.0],
+        [230.0, 210.0, 120.0],
+        [220.0, 120.0, 60.0],
+    ];
+    paint(l, |i| ramp(&stops, l.climate.temp[i] as f64 / 260.0))
+}

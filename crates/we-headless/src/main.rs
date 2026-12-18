@@ -1,9 +1,10 @@
 //! Zero-player run: world-engine alone, headless, no game loaded.
 //!
-//!   we-headless [--seed N] [--ticks N] [--drifters N] [--land N] [--map DIR]
+//!   we-headless [--seed N] [--ticks N] [--drifters N] [--land N] [--rift] [--map DIR]
 //!               [--record FILE] [--replay FILE]
 //!
-//! `--land N` makes an N x N cell land (0 for none); `--map DIR` writes pictures of it.
+//! `--land N` makes an N x N cell land (0 for none): a small valley, or with `--rift` a region
+//! with sea, upland, fault and rift. `--map DIR` writes pictures of it.
 //!
 //! Prints the final tick, the world hash and one hash per plugin. Two runs with the same seed
 //! (or a run and the replay of its log) must print the same hashes on every machine.
@@ -22,6 +23,7 @@ struct Args {
     ticks: u64,
     drifters: u32,
     land: u32,
+    rift: bool,
     map: Option<String>,
     record: Option<String>,
     replay: Option<String>,
@@ -33,6 +35,7 @@ fn parse() -> Result<Args, String> {
         ticks: 1_000,
         drifters: 64,
         land: 128,
+        rift: false,
         map: None,
         record: None,
         replay: None,
@@ -45,12 +48,13 @@ fn parse() -> Result<Args, String> {
             "--ticks" => a.ticks = val()?.parse().map_err(|e| format!("--ticks: {e}"))?,
             "--drifters" => a.drifters = val()?.parse().map_err(|e| format!("--drifters: {e}"))?,
             "--land" => a.land = val()?.parse().map_err(|e| format!("--land: {e}"))?,
+            "--rift" => a.rift = true,
             "--map" => a.map = Some(val()?),
             "--record" => a.record = Some(val()?),
             "--replay" => a.replay = Some(val()?),
             "-h" | "--help" => {
                 return Err("usage: we-headless [--seed N] [--ticks N] [--drifters N] \
-                            [--land N] [--map DIR] [--record FILE] [--replay FILE]"
+                            [--land N] [--rift] [--map DIR] [--record FILE] [--replay FILE]"
                     .into());
             }
             other => return Err(format!("unknown argument {other}")),
@@ -65,7 +69,11 @@ fn build(seed: u64, a: &Args) -> Sim<NoGame> {
         b = b.add_plugin(LandPlugin {
             config: LandConfig {
                 size: a.land,
-                ..Default::default()
+                ..if a.rift {
+                    LandConfig::rift_coast()
+                } else {
+                    LandConfig::default()
+                }
             },
         });
     }
@@ -123,9 +131,13 @@ fn main() -> ExitCode {
             let path = std::path::Path::new(dir).join(name);
             std::fs::create_dir_all(dir).and_then(|_| std::fs::write(&path, bytes))
         };
-        if let Err(e) =
-            write("relief.png", map::relief(land)).and(write("rock.png", map::rock(land)))
-        {
+        let all = [
+            ("relief.png", map::relief(land)),
+            ("rock.png", map::rock(land)),
+            ("rain.png", map::rain(land)),
+            ("heat.png", map::heat(land)),
+        ];
+        if let Err(e) = all.into_iter().try_for_each(|(name, png)| write(name, png)) {
             eprintln!("{dir}: {e}");
             return ExitCode::FAILURE;
         }

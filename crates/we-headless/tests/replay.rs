@@ -194,4 +194,4 @@ fn golden_world_hash() {
     play(&mut sim, 500);
     assert_eq!(format!("{:016x}", sim.state_hash()), GOLDEN);
 }
-const GOLDEN: &str = "e60ff97b98229f9b";
+const GOLDEN: &str = "97708fd1dd09d1b9";
