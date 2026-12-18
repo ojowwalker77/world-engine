@@ -10,8 +10,8 @@ extends Control
 ## pixels, a tilt-shift blur, a glow and a golden grade.
 ##
 ## Around the corner the rest of the land is drawn too, out to the map's edge (see `_build_far`):
-## the sim's ground cell by cell, its water and its trees, plainer than the corner. Zoom out to see
-## the whole land; pan off the corner and it is built again where the view stopped.
+## the sim's ground cell by cell, its water and its trees, plainer than the corner. The widest zoom
+## stops at about 80 m across; pan off the corner and it is built again where the view stopped.
 ##
 ## Keys: Q/E turn, mouse wheel, pinch or +/- zoom (a quick glide between stops), drag or WASD to pan, G toggle the grade and blur,
 ## F toggle the frame-rate readout, [ and ] step a day (with shift, a month), N jump to the next
@@ -27,7 +27,7 @@ extends Control
 ## `--scarp` opens on the fault scarp, looking at its wall. `--ash-push N` / `--quake-push N` push
 ## the odds of ash falls and quakes as a card would (permille); `--after-event KEY` opens a few
 ## days (`--plus N`, default 3) after the first event of that key, e.g. `ash_fall`.
-## `--zoom N` starts at zoom stop N (0 the widest, over the whole land).
+## `--zoom N` starts at zoom stop N (0 the widest, about 80 m across; pan to see the rest of the land).
 ## `--touch` adds the phone's touch controls on a computer (to try them, or in a test).
 
 var CELLS := 12            ## corner side, in sim cells (4 m); a specimen uses a smaller block
@@ -48,6 +48,7 @@ const ZOOMS := [8.0, 12.0, 16.0, 22.0, 30.0, 44.0]  ## low-res pixels per metre
 const PITCH_DEG := 38.0   ## specimens; the corner's pitch goes with the zoom (PITCH_FAR..PITCH_NEAR)
 const PITCH_FAR := 56.0   ## the widest view looks down steeply, like a map
 const PITCH_NEAR := 34.0  ## the closest leans over, so trunks and slopes stand up
+const PPU_WIDEST := 8.0   ## low-res pixels per metre at the widest stop allowed: about 80 m across the screen
 const PPU_NEAR := 44.0    ## low-res pixels per metre at the closest stop
 const EDGE_M := 1.0       ## the view stops this far inside the block's cut edges, metres
 const ZOOM_RATE := 14.0   ## how fast the view glides to a new zoom stop, per second
@@ -451,6 +452,16 @@ func _frame_block() -> void:
 	# The scarp view looks across a wall taller than the block is wide, so it keeps the fixed
 	# stops instead of framing the block to fill the screen.
 	stops = ZOOMS.duplicate() if scarp else Framing.stops(frame_half, h_hi - h_lo, Vector2(LOW_RES), yaw_deg, PPU_NEAR, PITCH_FAR, EDGE_M)
+	# Never wider than PPU_WIDEST: past it the land turns into a flat sheet with its detail
+	# under a pixel, so the view stops while the corner's detail still holds up.
+	var kept: Array = stops.filter(func(k): return k >= PPU_WIDEST * 0.999)
+	stops = kept if not kept.is_empty() else [stops[-1]]
+	# The widest stop sits at PPU_WIDEST itself (in place of a stop just past it).
+	if not scarp and stops[0] > PPU_WIDEST * 1.05:
+		if stops[0] < PPU_WIDEST * 1.25:
+			stops[0] = PPU_WIDEST
+		else:
+			stops.push_front(PPU_WIDEST)
 	zoom_i = clampi(zoom_i, 0, stops.size() - 1)
 	print("corner: zoom stops ", stops)
 
