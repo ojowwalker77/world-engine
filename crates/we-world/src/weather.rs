@@ -177,6 +177,10 @@ pub struct Weather {
     pub ice: Vec<u8>,
     /// Snowmelt today, mm, averaged over the map.
     pub melt_mm: u32,
+    /// Per cell: today's wind near the ground, tenths of m/s: the valley's wind, slowed in
+    /// the lee of higher ground upwind and quickened on crests. It blows from `wind_from`.
+    /// Whatever the wind moves (fire, dust, smoke, swaying plants) reads it from here.
+    pub wind_here: Vec<u16>,
     /// What happened today.
     pub events: Vec<WeatherEvent>,
 }
@@ -209,6 +213,9 @@ impl Weather {
         }
         h.write(&self.ice);
         h.u32(self.melt_mm);
+        for v in &self.wind_here {
+            h.u32(*v as u32);
+        }
         for d in &self.snow {
             h.u32(*d as u32);
         }
@@ -262,6 +269,77 @@ struct ValleyClimate {
     warmth: Vec<[i16; 12]>,
     /// Cells on the fault, where quakes start.
     faults: Vec<usize>,
+    /// Where the wind mostly comes from: the west (6) in the middle latitudes, the east (2)
+    /// in the tropics, where the trade winds blow toward the equator's rising air.
+    prevailing: u8,
+}
+
+/// How the ground shapes the wind: each cell's exposure to wind from each of the eight
+/// directions, hundredths: under 100 in the lee of higher ground, over 100 on a crest. Fixed
+/// for a land; the one place the valley's wind becomes a cell's wind.
+#[derive(Resource, Clone, Debug, Default, PartialEq)]
+pub struct WindShape {
+    pub exposure: Vec<[u8; 8]>,
+}
+
+impl WindShape {
+    pub fn new(land: &Land) -> Self {
+        Self {
+            exposure: exposure(land),
+        }
+    }
+
+    /// The wind near the ground at cell `i`, tenths of m/s, when the valley's wind is `wind`
+    /// (tenths of m/s) from compass direction `from`.
+    pub fn at(&self, i: usize, wind: u32, from: u8) -> u16 {
+        (wind * self.exposure[i][from as usize % 8] as u32 / 100).min(u16::MAX as u32) as u16
+    }
+}
+
+/// How exposed each cell is to wind from each direction (Winstral's upwind slope): look up to
+/// about 100 m upwind for the steepest rise above the cell. Ground rising upwind shelters it;
+/// a cell standing above everything upwind catches more.
+fn exposure(land: &Land) -> Vec<[u8; 8]> {
+    let n = land.size();
+    let cell = land.config.cell_m as f64;
+    let reach = ((100.0 / cell).round() as i32).clamp(2, 25);
+    // Step toward where the wind comes from, by compass index (y grows southward).
+    const STEP: [(i32, i32); 8] = [
+        (0, -1),
+        (1, -1),
+        (1, 0),
+        (1, 1),
+        (0, 1),
+        (-1, 1),
+        (-1, 0),
+        (-1, -1),
+    ];
+    (0..n * n)
+        .map(|i| {
+            let (x, y) = ((i % n) as i32, (i / n) as i32);
+            let h = land.height_m(i);
+            std::array::from_fn(|d| {
+                let (dx, dy) = STEP[d];
+                let mut rise = f64::MIN;
+                for k in 1..=reach {
+                    let (ux, uy) = (x + dx * k, y + dy * k);
+                    if ux < 0 || uy < 0 || ux >= n as i32 || uy >= n as i32 {
+                        break;
+                    }
+                    let run = k as f64 * cell * if dx != 0 && dy != 0 { 1.414 } else { 1.0 };
+                    rise = rise.max((land.height_m(uy as usize * n + ux as usize) - h) / run);
+                }
+                let e = if rise == f64::MIN {
+                    1.0
+                } else if rise > 0.0 {
+                    (1.0 - 2.5 * rise).max(0.25)
+                } else {
+                    1.0 + (-rise).min(0.25) * 1.6
+                };
+                (e * 100.0).round() as u8
+            })
+        })
+        .collect()
 }
 
 fn valley_climate(land: &Land) -> ValleyClimate {
@@ -304,6 +382,7 @@ fn valley_climate(land: &Land) -> ValleyClimate {
         faults: (0..n)
             .filter(|&i| land.has(i, crate::land::flag::FAULT))
             .collect(),
+        prevailing: if land.config.latitude < 28 { 2 } else { 6 },
     }
 }
 
@@ -329,6 +408,7 @@ impl Plugin for WeatherPlugin {
             .get_resource::<Land>()
             .expect("WeatherPlugin needs LandPlugin added first");
         let vc = valley_climate(land);
+        let shape = WindShape::new(land);
         let n = land.size() * land.size();
         let fuel = Fuel(
             (0..n)
@@ -340,11 +420,13 @@ impl Plugin for WeatherPlugin {
             snow: vec![0; n],
             water_in: vec![0; n],
             ice: vec![0; n],
+            wind_here: vec![0; n],
             rain_90: 1000,
             ..Default::default()
         };
         app.insert_resource(Stream::<WeatherStream>::new(rng))
             .insert_resource(vc)
+            .insert_resource(shape)
             .insert_resource(fuel)
             .insert_resource(self.calendar)
             .insert_resource(WeatherBias::default())
@@ -366,6 +448,7 @@ fn next_day(
     calendar: Res<Calendar>,
     bias: Res<WeatherBias>,
     vc: Res<ValleyClimate>,
+    shape: Res<WindShape>,
     fuel: Res<Fuel>,
     mut stream: ResMut<Stream<WeatherStream>>,
     mut weather: ResMut<Weather>,
@@ -429,11 +512,12 @@ fn next_day(
         heat > 0.0 && roll < w.storm_chance / 5
     };
 
-    // Wind: mostly from the west, wandering, strong in storms.
+    // Wind: mostly from the prevailing side, wandering, strong in storms.
     let turn = rng.below(5) as i32 - 2;
-    let pull = if (w.wind_from as i32 - 6).rem_euclid(8) <= 4 && w.wind_from != 6 {
+    let home = vc.prevailing as i32;
+    let pull = if (w.wind_from as i32 - home).rem_euclid(8) <= 4 && w.wind_from as i32 != home {
         -1
-    } else if w.wind_from != 6 {
+    } else if w.wind_from as i32 != home {
         1
     } else {
         0
@@ -446,6 +530,9 @@ fn next_day(
     w.wind_from = (w.wind_from as i32 + shift).rem_euclid(8) as u8;
     let gust = if w.storm { 80.0 } else { 0.0 };
     w.wind = ((25.0 + 20.0 * exponential(rng) + gust) as i32 + bias.wind).max(0) as u32;
+    for (i, v) in w.wind_here.iter_mut().enumerate() {
+        *v = shape.at(i, w.wind, w.wind_from);
+    }
 
     // Dry spells and drought.
     if w.rain >= 10 {
@@ -624,7 +711,7 @@ fn burn(w: &mut Weather, land: &Land, fuel: &[u8], rng: &mut Rng) {
                     1 => 2.0,
                     2 => 1.0,
                     _ => 0.4,
-                } * (0.5 + w.wind as f64 / 60.0);
+                } * (0.5 + w.wind_here[i] as f64 / 60.0);
                 let up = if land.elevation[j] > land.elevation[i] {
                     1.5
                 } else {
@@ -880,5 +967,25 @@ mod tests {
             s.step();
         }
         assert!(s.world().resource::<Weather>().snow.iter().all(|&d| d == 0));
+    }
+
+    #[test]
+    fn the_wind_is_slower_in_the_lee_and_faster_on_crests() {
+        let s = sim(4);
+        let land = s.world().resource::<Land>();
+        let vc = s.world().resource::<WindShape>();
+        let n = land.size();
+        // Somewhere on the map, wind from some side is slowed by ground rising upwind, and
+        // somewhere a cell above all its upwind ground catches more.
+        let lee = vc.exposure.iter().flatten().filter(|&&e| e < 80).count();
+        let crest = vc.exposure.iter().flatten().filter(|&&e| e > 105).count();
+        assert!(
+            lee > n * n / 50 && crest > n * n / 50,
+            "lee {lee} crest {crest}"
+        );
+        // The day's field is the valley wind scaled by exposure to where it comes from.
+        let w = s.world().resource::<Weather>();
+        let i = n * n / 2 + n / 2;
+        assert_eq!(w.wind_here[i], vc.at(i, w.wind, w.wind_from));
     }
 }

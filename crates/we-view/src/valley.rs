@@ -359,6 +359,18 @@ impl ValleyView {
         .unwrap_or_default()
     }
 
+    /// The wind near the ground on each cell on a recorded day, m/s: the valley's wind, slower
+    /// in the lee of higher ground, faster on crests. It blows from the day's `wind_from`.
+    #[func]
+    fn get_wind(&self, day: i64) -> PackedFloat32Array {
+        self.with_day(day, |s, d| {
+            (0..s.size * s.size)
+                .map(|i| s.wind.at(i, d.wind, d.wind_from) as f32 / 10.0)
+                .collect::<PackedFloat32Array>()
+        })
+        .unwrap_or_default()
+    }
+
     /// Snow lying on each cell on a recorded day, mm of water (capped at 255).
     #[func]
     fn get_snow(&self, day: i64) -> PackedByteArray {

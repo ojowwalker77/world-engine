@@ -212,5 +212,6 @@ fn golden_world_hash() {
 // Moved when snow came (the weather keeps the snow lying on each cell), and again when
 // meltwater and ice came (water reaching the ground, ice on water), and when trees began to
 // drop their leaves in the cold, and when the land's water got a level per month (how high it
-// stands over each cell's ground).
-const GOLDEN: &str = "10ede47d6f217573";
+// stands over each cell's ground), and when the wind got a field per cell (slower in the lee,
+// faster on crests) that fire spreads by.
+const GOLDEN: &str = "f7a05f711d8abd73";
