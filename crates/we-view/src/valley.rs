@@ -417,6 +417,12 @@ impl ValleyView {
             let size = s.size as u32;
             out.set("day", d.day as i64);
             out.set("year", (d.day / DAYS_PER_YEAR) as i64 + 1);
+            out.set(
+                "year_phase",
+                (d.day % DAYS_PER_YEAR) as f64 / DAYS_PER_YEAR as f64,
+            );
+            out.set("latitude", s.latitude as i64);
+            out.set("daylight_minutes", s.daylight[d.month as usize] as i64);
             out.set("month", d.month as i64);
             out.set("month_name", MONTH_NAMES[d.month as usize % 12]);
             out.set("day_of_month", (d.day % 30) as i64 + 1);

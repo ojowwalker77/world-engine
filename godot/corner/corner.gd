@@ -28,8 +28,7 @@ const VOX := 0.18          ## voxel size for trees, bushes and boulders, metres
 const LOW_RES := Vector2i(640, 360)
 const ZOOMS := [8.0, 12.0, 16.0, 22.0, 30.0, 44.0]  ## low-res pixels per metre
 const PITCH_DEG := 38.0
-const SUN_TURN := -65.0   ## sun bearing from the camera's, degrees
-const SUN_HEIGHT := 32.0
+const EDGE_BLUR := 2.5
 
 var view: Node
 var seed := 3
@@ -178,6 +177,7 @@ func _build_render() -> void:
 	post = ShaderMaterial.new()
 	post.shader = load("res://corner/post.gdshader")
 	post.set_shader_parameter("low_res", Vector2(LOW_RES))
+	post.set_shader_parameter("blur_px", EDGE_BLUR)
 	screen.material = post
 	add_child(screen)
 
@@ -185,18 +185,18 @@ func _build_render() -> void:
 	env.background_mode = Environment.BG_COLOR
 	env.background_color = Color(0.93, 0.80, 0.55)
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	env.ambient_light_color = Color(0.60, 0.55, 0.66)
-	env.ambient_light_energy = 0.55
+	env.ambient_light_color = Color(0.53, 0.50, 0.77)
+	env.ambient_light_energy = 0.60
 	env.tonemap_mode = Environment.TONE_MAPPER_LINEAR
 	var we := WorldEnvironment.new()
 	we.environment = env
 	sub.add_child(we)
 
 	sun = DirectionalLight3D.new()
-	sun.light_color = Color(1.0, 0.83, 0.58)
-	sun.light_energy = 1.15
+	sun.light_color = Color(1.0, 0.80, 0.54)
+	sun.light_energy = 1.0
 	sun.shadow_enabled = true
-	sun.shadow_blur = 0.7
+	sun.shadow_blur = 1.15
 	sun.shadow_bias = 0.03
 	sun.shadow_normal_bias = 1.0
 	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL
@@ -238,12 +238,26 @@ func _place_camera() -> void:
 	var ty := focus.dot(basis.y)
 	var snapped := focus + basis.x * (snappedf(tx, 1.0 / ppu) - tx) + basis.y * (snappedf(ty, 1.0 / ppu) - ty)
 	cam.transform = Transform3D(basis, snapped + back * 70.0)
-	# Sun: low and warm from the viewer's right, so one set of ledge faces catches it, the other
-	# falls into shade, and shadows stretch across the ground to the left where they show.
-	var sy := yaw + deg_to_rad(SUN_TURN)
-	var se := deg_to_rad(SUN_HEIGHT)
-	var to_sun := Vector3(sin(sy) * cos(se), sin(se), cos(sy) * cos(se))
-	sun.transform = Transform3D(Basis.looking_at(-to_sun, Vector3.UP), Vector3.ZERO)
+	if specimen != "":
+		# A specimen has no calendar. Keep its original display light.
+		sun.rotation_degrees = Vector3(-32.0, yaw_deg - 65.0, 0.0)
+
+
+func _afternoon(date: Dictionary) -> void:
+	# The camera can turn around the valley without taking the sun with it.
+	# Look two and a half hours before sunset on the valley's own clock.
+	var latitude := deg_to_rad(float(date.latitude))
+	var declination := -deg_to_rad(23.44) * cos(TAU * float(date.year_phase))
+	var hour_angle := deg_to_rad(15.0 * maxf(0.0, float(date.daylight_minutes) / 120.0 - 2.5))
+	var west := cos(declination) * sin(hour_angle)
+	var meridian := cos(declination) * cos(hour_angle)
+	var up := sin(latitude) * sin(declination) + cos(latitude) * meridian
+	var south := sin(latitude) * meridian - cos(latitude) * sin(declination)
+	var direction := Vector3(-west, up, south)
+	sun.basis = Basis.looking_at(-direction, Vector3.UP)
+	sun.light_energy = smoothstep(0.0, 0.24, up) * (0.77 + 0.48 * up)
+	sun.light_color = Color(1.0, 0.70, 0.44).lerp(Color(1.0, 0.86, 0.64), clampf(up, 0.0, 1.0))
+	print("corner: daylight ", date.daylight_minutes, " minutes, sun elevation ", rad_to_deg(asin(clampf(up, -1.0, 1.0))))
 
 
 func _unhandled_input(e: InputEvent) -> void:
@@ -277,7 +291,7 @@ func _unhandled_input(e: InputEvent) -> void:
 			KEY_G:
 				var on: bool = post.get_shader_parameter("grade")
 				post.set_shader_parameter("grade", not on)
-				post.set_shader_parameter("blur_px", 0.0 if on else 4.0)
+				post.set_shader_parameter("blur_px", 0.0 if on else EDGE_BLUR)
 			KEY_F:
 				fps_label.visible = not fps_label.visible
 
@@ -311,6 +325,7 @@ func _build_corner() -> void:
 	var n: int = view.get_size()
 	var heights: PackedFloat32Array = view.get_heights()
 	var frame: PackedByteArray = view.get_frame(day)
+	_afternoon(view.get_day(day))
 	view.set_ground(heights)
 	var oak := _stand_cover(n, "oak")
 	var willow := _stand_cover(n, "willow")
@@ -1314,7 +1329,7 @@ func _capture() -> void:
 		if s[0] == "corner" or s[0] == "specimen":
 			get_viewport().get_texture().get_image().save_png(capture_dir.path_join("corner-raw.png"))
 		post.set_shader_parameter("grade", true)
-		post.set_shader_parameter("blur_px", 4.0 if specimen == "" else 0.0)
+		post.set_shader_parameter("blur_px", EDGE_BLUR if specimen == "" else 0.0)
 	var fj := FileAccess.open(capture_dir.path_join("specimen.json" if specimen != "" else "emerged.json"), FileAccess.WRITE)
 	fj.store_string(JSON.stringify(emerged, "  "))
 	fj.close()

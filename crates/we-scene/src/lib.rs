@@ -72,6 +72,9 @@ pub struct Scene {
     pub size: usize,
     /// Metres per cell side.
     pub cell_m: u32,
+    /// Degrees north and minutes of daylight for each month.
+    pub latitude: i32,
+    pub daylight: [u16; 12],
     /// Ground height per cell, metres.
     pub height: Vec<f32>,
     /// Colour of the bare ground on top of each cell (soil, or rock where there is none).
@@ -189,6 +192,8 @@ impl Scene {
         Self {
             size: n,
             cell_m: land.config.cell_m,
+            latitude: land.config.latitude,
+            daylight: land.climate.daylight,
             outcrop,
             height: land.elevation.iter().map(|&e| e as f32 / 100.0).collect(),
             top,
@@ -512,7 +517,10 @@ mod tests {
             .add_plugin(LandPlugin::default())
             .add_plugin(WeatherPlugin::default())
             .build();
-        let scene = Scene::new(sim.world().resource::<Land>());
+        let land = sim.world().resource::<Land>();
+        let scene = Scene::new(land);
+        assert_eq!(scene.latitude, land.config.latitude);
+        assert_eq!(scene.daylight, land.climate.daylight);
         let n = scene.size;
         assert_eq!(scene.height.len(), n * n);
         // The stream shows as open water in the wettest month.

@@ -1,15 +1,15 @@
-// Shows the low-resolution render with hard pixels, then: a strong tilt-shift blur toward the
+// Shows the low-resolution render with hard pixels, then: a light tilt-shift blur toward the
 // top and bottom (a miniature seen up close), a soft glow off bright parts, a warm golden grade
 // and a vignette.
 shader_type canvas_item;
 
 uniform vec2 low_res = vec2(640.0, 360.0);
-uniform float blur_px = 4.0;      // most blur, in low-res pixels, at the very edge
+uniform float blur_px = 2.5;      // most blur, in low-res pixels, at the very edge
 uniform float focus_center = 0.52;
 uniform float focus_band = 0.2;   // half-height of the sharp band, 0..0.5
-uniform float glow = 0.35;
-uniform float saturation = 1.02;
-uniform float contrast = 1.08;
+uniform float glow = 0.18;
+uniform float saturation = 0.94;
+uniform float contrast = 1.04;
 uniform bool grade = true;
 
 const vec2 DISK[12] = vec2[](
@@ -43,9 +43,13 @@ void fragment() {
 		float lum = dot(col, vec3(0.299, 0.587, 0.114));
 		col = mix(vec3(lum), col, saturation);
 		col = (col - 0.5) * contrast + 0.5;
-		// Golden highlights, warm brown-violet shadows.
-		col += vec3(0.05, 0.03, -0.03) * smoothstep(0.4, 1.0, lum);
-		col += vec3(0.03, 0.0, 0.03) * smoothstep(0.35, 0.0, lum);
+		// Leave room for detail in the bright grass. Cool the darkest steps.
+		col -= max(col - 0.78, 0.0) * 0.36;
+		col += vec3(0.035, 0.016, -0.019) * smoothstep(0.4, 0.9, lum);
+		col += vec3(0.048, 0.024, 0.092) * (1.0 - smoothstep(0.12, 0.44, lum));
+		// A few narrow bands of pale air over the far edge.
+		float haze = floor(5.0 * (1.0 - smoothstep(0.0, 0.33, uv.y)));
+		col = mix(col, vec3(0.88, 0.80, 0.85), blur_px > 0.0 ? haze * 0.028 : 0.0);
 		vec2 v = uv - 0.5;
 		col *= 1.0 - dot(v, v) * 0.55;
 	}
