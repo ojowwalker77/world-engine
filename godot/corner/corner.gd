@@ -88,6 +88,13 @@ var yaw_deg := 45.0
 var zoom_i := 3
 var focus := Vector3.ZERO
 var dragging := false
+## Trackpad and wheel feel. pan_speed scales two-finger and drag panning; zoom steps need this
+## much wheel or pinch before they move a level, and never faster than ZOOM_GAP_MS apart.
+var pan_speed := 0.35
+var zoom_need := 1.0
+const ZOOM_GAP_MS := 160
+var zoom_acc := 0.0
+var zoom_last_ms := 0
 var built := false
 var corner_root: Node3D            ## everything the corner built for the shown day
 var keep_window := false           ## stepping through days keeps the same corner and camera
@@ -131,6 +138,8 @@ func _ready() -> void:
 		l.set_anchors_preset(Control.PRESET_CENTER)
 		add_child(l)
 		return
+	# Let mouse drags fall through to _unhandled_input; the panel's own controls still take theirs.
+	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	view = ClassDB.instantiate("ValleyView")
 	if specimen != "":
 		CELLS = 4
@@ -299,18 +308,19 @@ func _unhandled_input(e: InputEvent) -> void:
 	if e is InputEventMouseButton:
 		var mb := e as InputEventMouseButton
 		if mb.pressed and mb.button_index == MOUSE_BUTTON_WHEEL_UP:
-			_zoom(1)
+			_zoom_by(maxf(mb.factor, 0.2))
 		elif mb.pressed and mb.button_index == MOUSE_BUTTON_WHEEL_DOWN:
-			_zoom(-1)
-		elif mb.button_index == MOUSE_BUTTON_LEFT or mb.button_index == MOUSE_BUTTON_RIGHT:
+			_zoom_by(-maxf(mb.factor, 0.2))
+		elif mb.button_index == MOUSE_BUTTON_LEFT or mb.button_index == MOUSE_BUTTON_RIGHT or mb.button_index == MOUSE_BUTTON_MIDDLE:
 			dragging = mb.pressed
-	elif e is InputEventMouseMotion and dragging:
+	elif e is InputEventMouseMotion and (dragging or (e as InputEventMouseMotion).button_mask != 0):
+		# The ground follows the pointer, one to one.
 		var k: float = ZOOMS[zoom_i] * get_viewport_rect().size.y / LOW_RES.y
 		_pan(-(e as InputEventMouseMotion).relative / k)
 	elif e is InputEventMagnifyGesture:
-		_zoom(1 if (e as InputEventMagnifyGesture).factor > 1.0 else -1)
+		_zoom_by(((e as InputEventMagnifyGesture).factor - 1.0) * 6.0)
 	elif e is InputEventPanGesture:
-		_pan((e as InputEventPanGesture).delta * 4.0 / ZOOMS[zoom_i])
+		_pan((e as InputEventPanGesture).delta * 4.0 * pan_speed / ZOOMS[zoom_i])
 	elif e is InputEventKey and e.pressed and not e.echo:
 		match e.keycode:
 			KEY_Q:
@@ -338,6 +348,17 @@ func _unhandled_input(e: InputEvent) -> void:
 			KEY_H, KEY_TAB:
 				if panel != null:
 					panel.visible = not panel.visible
+
+
+## Wheel and pinch add up; a zoom level moves once enough has gathered, and not too often.
+func _zoom_by(amount: float) -> void:
+	zoom_acc += amount
+	var now := Time.get_ticks_msec()
+	if absf(zoom_acc) < zoom_need or now - zoom_last_ms < ZOOM_GAP_MS:
+		return
+	_zoom(1 if zoom_acc > 0.0 else -1)
+	zoom_acc = 0.0
+	zoom_last_ms = now
 
 
 func _zoom(d: int) -> void:
@@ -2394,7 +2415,7 @@ func _update_hud() -> void:
 		lines.append("Water cells here: " + ", ".join(here))
 	var lv: Vector2 = leaves.get("oak", Vector2(1, 0))
 	lines.append("Oak leaves %d%%%s" % [int(lv.x * 100.0), ", turning" if lv.y > 0.5 else ""])
-	lines.append("[ ]  day    shift+[ ]  month    N  next weather event    H  land inputs")
+	lines.append("[ ]  day    shift+[ ]  month    N  next weather event    H  settings and land")
 	hud.text = "\n".join(lines)
 
 
@@ -2409,6 +2430,10 @@ const INPUTS := [
 
 
 func _build_controls() -> void:
+	var cf := ConfigFile.new()
+	if cf.load("user://feel.cfg") == OK:
+		pan_speed = cf.get_value("input", "pan_speed", pan_speed)
+		zoom_need = cf.get_value("input", "zoom_need", zoom_need)
 	hud = Label.new()
 	hud.position = Vector2(16, 44)
 	hud.add_theme_color_override("font_color", Color(1, 1, 1))
@@ -2426,6 +2451,27 @@ func _build_controls() -> void:
 	add_child(panel)
 	var box := VBoxContainer.new()
 	panel.add_child(box)
+	var feel := Label.new()
+	feel.text = "Trackpad pan speed: %.2f" % pan_speed
+	box.add_child(feel)
+	var ps := HSlider.new()
+	ps.min_value = 0.05
+	ps.max_value = 1.5
+	ps.step = 0.05
+	ps.value = pan_speed
+	ps.value_changed.connect(func(v): pan_speed = v; feel.text = "Trackpad pan speed: %.2f" % v; _save_feel())
+	box.add_child(ps)
+	var zl := Label.new()
+	zl.text = "Zoom resistance: %.1f" % zoom_need
+	box.add_child(zl)
+	var zs := HSlider.new()
+	zs.min_value = 0.2
+	zs.max_value = 4.0
+	zs.step = 0.1
+	zs.value = zoom_need
+	zs.value_changed.connect(func(v): zoom_need = v; zl.text = "Zoom resistance: %.1f" % v; _save_feel())
+	box.add_child(zs)
+	box.add_child(HSeparator.new())
 	var title := Label.new()
 	title.text = "Land inputs (the sim grows the land from these)"
 	title.autowrap_mode = TextServer.AUTOWRAP_WORD
@@ -2529,3 +2575,10 @@ func _muddy(mat: ShaderMaterial) -> void:
 	mat.set_shader_parameter("shallow", Color(0.72, 0.58, 0.38))
 	mat.set_shader_parameter("deep", Color(0.46, 0.34, 0.20))
 	mat.set_shader_parameter("foam", Color(0.88, 0.80, 0.64))
+
+
+func _save_feel() -> void:
+	var cf := ConfigFile.new()
+	cf.set_value("input", "pan_speed", pan_speed)
+	cf.set_value("input", "zoom_need", zoom_need)
+	cf.save("user://feel.cfg")
