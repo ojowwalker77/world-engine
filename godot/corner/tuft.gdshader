@@ -5,16 +5,24 @@ shader_type spatial;
 render_mode cull_back, specular_disabled;
 #include "res://corner/look.gdshaderinc"
 #include "res://corner/wind.gdshaderinc"
+#include "res://corner/pixel.gdshaderinc"
 
 varying float tip;
+varying float clump;
 
 void vertex() {
 	tip = VERTEX.y + 0.5;
+	// The clump this blade grows in, the same clumps the ground under it is drawn with.
+	vec3 root = (MODEL_MATRIX * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+	clump = grass_clump(root.xz, 0.45);
 	VERTEX = wind_bend(VERTEX, MODEL_MATRIX, INSTANCE_CUSTOM);
 }
 
 void fragment() {
 	NORMAL = normalize((VIEW_MATRIX * vec4(0.0, 1.0, 0.0, 0.0)).xyz);
-	ALBEDO = COLOR.rgb * mix(0.84, 1.06, step(0.6, tip));
+	// A lit tip over a darker root, only once a blade is tall enough on screen to show both
+	// without flickering.
+	float tips = resolves(0.6);
+	ALBEDO = COLOR.rgb * clump * mix(1.0 - 0.16 * tips, 1.0 + 0.06 * tips, step(0.6, tip));
 	ROUGHNESS = 1.0;
 }

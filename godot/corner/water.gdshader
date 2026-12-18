@@ -3,6 +3,7 @@
 // brine_tex holds the sim's salt per cell: R = sqrt(g/L / 300), G = 1 where the salt is soda.
 shader_type spatial;
 render_mode cull_back, specular_disabled, unshaded, blend_mix, depth_draw_opaque;
+#include "res://corner/pixel.gdshaderinc"
 
 uniform vec3 shallow : source_color = vec3(0.32, 0.78, 0.65);
 uniform vec3 deep : source_color = vec3(0.035, 0.28, 0.33);
@@ -35,7 +36,8 @@ float crest(vec2 p) {
 }
 
 void fragment() {
-	vec2 p = floor(world_xz * 16.0) / 16.0;
+	// Ripples on a 6 cm grid, never finer than a pixel, so they don't shimmer from far off.
+	vec2 p = px_snap(world_xz, 1.0 / 16.0);
 	float depth = floor(smoothstep(0.0, 0.92, max(COLOR.r, COLOR.b)) * 5.0 + 0.5) / 5.0;
 	float churn = COLOR.g;
 	float running = smoothstep(0.0, 0.32, length(UV));
@@ -76,7 +78,7 @@ void fragment() {
 	// ice goes milky blue-white, crazed with cracks, and stops the water moving.
 	float ice_cm = (1.0 - COLOR.a) * 100.0;
 	if (ice_cm > 1.0) {
-		vec2 q = floor(world_xz / 0.06) * 0.06;
+		vec2 q = px_snap(world_xz, 0.06);
 		vec2 cell = floor(q / 0.7);
 		float f1 = 9.0;
 		float f2 = 9.0;
