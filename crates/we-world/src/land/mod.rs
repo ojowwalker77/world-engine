@@ -67,12 +67,12 @@ impl Default for LandConfig {
     }
 }
 
-/// Cells per side of the land the game is played on: 157 cells of 4 m, about 630 m across, half
-/// as much ground again as the 128-cell patch (157² ≈ 1.5 × 128²).
+/// Cells per side of the land the game is played on: 136 cells of 4 m, about 540 m across, an
+/// eighth more ground than the 128-cell patch (136² ≈ 1.13 × 128²).
 /// The one place the play map's size is set; views and cameras read it back from the land.
-/// 256 (1 km) and 512 (2 km) run too, but read as too big to play on, and at 512 the land rules
-/// carve deep gullies and drown the floor.
-pub const PLAY_CELLS: u32 = 157;
+/// 157 (630 m), 256 (1 km) and 512 (2 km) run too, but read as too big to play on, and at 512
+/// the land rules carve deep gullies and drown the floor.
+pub const PLAY_CELLS: u32 = 136;
 
 impl LandConfig {
     /// The same country at `cells` per side, its relief grown with it so slopes stay as steep:
