@@ -67,7 +67,23 @@ impl Default for LandConfig {
     }
 }
 
+/// Cells per side of the land the game is played on: 256 cells of 4 m, about 1 km across.
+/// The one place the play map's size is set; views and cameras read it back from the land.
+/// 512 (2 km) runs too, but its start takes four times as long and the land rules carve it
+/// into deep gullies and drown the floor; grow it once the land holds up at that size.
+pub const PLAY_CELLS: u32 = 256;
+
 impl LandConfig {
+    /// The same country at `cells` per side, its relief grown with it so slopes stay as steep:
+    /// a larger stretch of the same land, not the same hills stretched flat.
+    pub fn grown_to(self, cells: u32) -> Self {
+        Self {
+            size: cells,
+            relief_m: (self.relief_m as u64 * cells as u64 / self.size.max(1) as u64) as u32,
+            ..self
+        }
+    }
+
     /// See [`LandConfig::default`].
     pub fn patch() -> Self {
         Self {

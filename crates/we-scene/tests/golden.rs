@@ -98,5 +98,6 @@ fn golden_look() {
 // its own cell (the lee and crests change where it runs), when soils got kinds: the ground
 // takes its colour from its kind, the scene hands each cell's kind to the view, and the plants
 // drawn follow how each kind drains, and when each day began to carry the dust the wind lifts
-// per cell and the haze it leaves.
-const GOLDEN_LOOK: &str = "d0e7bf09431448f4";
+// per cell and the haze it leaves, and when plants began to grow in fixed bands of cells, each
+// rolling its own dice, so a bigger map grows on every core.
+const GOLDEN_LOOK: &str = "6ec8dd3e9c1d0510";

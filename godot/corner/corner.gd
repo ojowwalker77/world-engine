@@ -9,12 +9,17 @@ extends Control
 ## and pebbles, a warm low sun with soft shadows, then a low-resolution render blown up with hard
 ## pixels, a tilt-shift blur, a glow and a golden grade.
 ##
+## Around the corner the rest of the land is drawn too, out to the map's edge (see `_build_far`):
+## the sim's ground cell by cell, its water and its trees, plainer than the corner. Zoom out to see
+## the whole land; pan off the corner and it is built again where the view stopped.
+##
 ## Keys: Q/E turn, mouse wheel or +/- zoom, drag or WASD to pan, G toggle the grade and blur,
 ## F toggle the frame-rate readout, [ and ] step a day (with shift, a month), N jump to the next
 ## weather event, H show the land inputs to grow a new land from.
 ##
 ## Command line (after `--`): `--seed N`, `--day N`, `--capture DIR` saves stills and quits,
-## `--bench SECONDS` pans the camera for that long with vsync off and prints frame times.
+## `--bench SECONDS` pans the camera for that long with vsync off and prints frame times,
+## `--zoom N` starts at zoom N (0 the widest, over the whole land; 3 the corner whole).
 
 var CELLS := 12            ## corner side, in sim cells (4 m); a specimen uses a smaller block
 const SUB := 16            ## fine columns per sim cell: 0.25 m columns
@@ -30,7 +35,13 @@ const STRIKE_EVERY := 4.0  ## a live strike shows again this often, seconds
 const FLOOD_RISE_S := 3.0  ## live flood water takes this long to rise to its level
 const VOX := 0.18          ## voxel size for trees, bushes and boulders, metres
 const LOW_RES := Vector2i(640, 360)
-const ZOOMS := [8.0, 12.0, 16.0, 22.0, 30.0, 44.0]  ## low-res pixels per metre
+const ZOOMS := [1.0, 2.0, 4.0, 8.0, 12.0, 16.0, 22.0, 30.0, 44.0]  ## low-res pixels per metre
+const Z0 := 3              ## index of the closest zoom that shows the corner whole (8 px/m); wider ones look over the land around it
+const FAR_CHUNK := 32      ## the land around the corner is drawn in square pieces this many sim cells across, so off-screen pieces are skipped
+const FAR_VOX := [3, 5, 8] ## trees away from the corner are built from voxels this many times larger: close in, at 4 px/m, and wider
+const FAR_SHAPES := 3      ## shapes per kind of tree or bush away from the corner
+const FAR_PLANT_CHUNK := 64  ## trees away from the corner are instanced in square pieces this many sim cells across
+const RECENTRE_S := 0.35   ## after panning off the corner stops for this long, the corner is built again where the view is
 const PITCH_DEG := 38.0
 const EDGE_BLUR := 2.5
 
@@ -40,6 +51,7 @@ var day := 540
 var capture_dir := ""
 var clip_frames := 0  ## with --capture: also save this many frames of the close view, 1/12 s apart
 var bench_s := 0.0
+var zoom_arg := -1  ## --zoom N: start at this zoom (0 widest, over the whole land; 3 the corner whole)
 var bare := false  ## debug: ground only, no scatter
 var soil_only := false  ## --soil: ground only, plants lifted off so the bare soil shows
 ## "rock:sandstone", "plant:oak"...: draw one element alone on a small plinth, with the same
@@ -99,7 +111,7 @@ var post: ShaderMaterial
 var cam: Camera3D
 var sun: DirectionalLight3D
 var yaw_deg := 45.0
-var zoom_i := 3
+var zoom_i := Z0 + 3
 var focus := Vector3.ZERO
 var dragging := false
 ## Trackpad and wheel feel. pan_speed scales two-finger and drag panning; zoom steps need this
@@ -111,6 +123,13 @@ var zoom_acc := 0.0
 var zoom_last_ms := 0
 var built := false
 var corner_root: Node3D            ## everything the corner built for the shown day
+var ground_lo := 0.0               ## the sim height the corner's ground is drawn up from (its lowest cell), metres
+var map_n := 0                     ## sim cells per side of the whole land
+var far_tris := 0
+var land_relief := 0.0             ## the whole land's highest ground over its lowest, metres
+var map_h := PackedFloat32Array()  ## the whole land's heights, metres, for the corner's cut edges
+var far_lods: Array = []           ## [multimesh instance, its mesh at each grain in FAR_VOX] for the trees around the corner
+var pan_idle := 0.0                ## seconds since the last pan, for moving the corner where the view went
 var at_cell := Vector2i(-1, -1)    ## --at X,Z: show the corner whose north-west cell is this
 var keep_window := false           ## stepping through days keeps the same corner and camera
 var hud: Label                     ## the date, weather and what lies in this corner
@@ -153,6 +172,7 @@ func _ready() -> void:
 			"--capture": capture_dir = args[i + 1]
 			"--clip": clip_frames = int(args[i + 1])
 			"--bench": bench_s = float(args[i + 1])
+			"--zoom": zoom_arg = int(args[i + 1])
 			"--bare": bare = true
 			"--soil":
 				bare = true
@@ -222,6 +242,9 @@ func _process(delta: float) -> void:
 		_pan(mv * delta * 12.0)
 	if events_on:
 		_play_live_events(delta)
+	pan_idle += delta
+	if pan_idle > RECENTRE_S and not busy and map_n > 0 and specimen == "" and (absf(focus.x) > L * 0.4 or absf(focus.z) > L * 0.4):
+		_recentre()
 	if fps_label.visible:
 		fps_label.text = "%d fps  ·  %.1f ms  ·  %dk triangles  ·  %d draw calls" % [
 			Engine.get_frames_per_second(), 1000.0 / maxf(Engine.get_frames_per_second(), 1.0),
@@ -308,7 +331,23 @@ func _place_camera() -> void:
 	var tx := focus.dot(basis.x)
 	var ty := focus.dot(basis.y)
 	var snapped := focus + basis.x * (snappedf(tx, 1.0 / ppu) - tx) + basis.y * (snappedf(ty, 1.0 / ppu) - ty)
-	cam.transform = Transform3D(basis, snapped + back * 70.0)
+	# Close in, the camera stands 70 m back, as the corner was tuned; zoomed out over the land it
+	# stands back far enough that hills at the top of the view are not cut by the near plane.
+	var wide := ppu < ZOOMS[Z0]
+	# Trees around the corner: coarser voxels once a voxel would be under a pixel anyway, and
+	# their shadows only close in, where a tree's shadow is more than a pixel or two.
+	var grain := 0 if not wide else (1 if ppu >= 4.0 else 2)
+	for lod in far_lods:
+		var mmi: MultiMeshInstance3D = lod[0]
+		var want: Mesh = lod[1][grain]
+		if mmi.multimesh.mesh != want:
+			mmi.multimesh.mesh = want
+			mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if grain == 0 else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	# Back far enough that the land's tallest hills, in front of the focus, stay past the near plane.
+	var stand := cam.size * 1.2 + 200.0 if wide else 70.0 + land_relief
+	cam.far = stand * 2.0 + cam.size * 2.0 if wide else 600.0 + land_relief * 2.0
+	sun.directional_shadow_max_distance = stand + cam.size if wide else stand + 90.0
+	cam.transform = Transform3D(basis, snapped + back * stand)
 	if specimen != "":
 		# A specimen has no calendar. Keep its original display light.
 		sun.rotation_degrees = Vector3(-32.0, yaw_deg - 65.0, 0.0)
@@ -404,8 +443,17 @@ func _pan(d: Vector2) -> void:
 	var right := Vector3(cos(yaw), 0, -sin(yaw))
 	var fwd := Vector3(-sin(yaw), 0, -cos(yaw))
 	focus += right * d.x - fwd * d.y / sin(deg_to_rad(PITCH_DEG))
-	focus.x = clampf(focus.x, -L * 0.6, L * 0.6)
-	focus.z = clampf(focus.z, -L * 0.6, L * 0.6)
+	if map_n > 0 and specimen == "":
+		# Anywhere over the land; off the corner, the corner follows once panning stops.
+		var lo_x := -window.x * 4.0 - L * 0.5
+		var lo_z := -window.y * 4.0 - L * 0.5
+		var span := map_n * 4.0
+		focus.x = clampf(focus.x, lo_x, lo_x + span)
+		focus.z = clampf(focus.z, lo_z, lo_z + span)
+		pan_idle = 0.0
+	else:
+		focus.x = clampf(focus.x, -L * 0.6, L * 0.6)
+		focus.z = clampf(focus.z, -L * 0.6, L * 0.6)
 	_place_camera()
 
 
@@ -493,6 +541,14 @@ func _build_corner() -> void:
 	rocky_s = _sample(n, func(i): return float(outcrop[i]))
 	var levels: PackedFloat32Array = view.get_water_level(day)
 	level_s = _sample(n, func(i): return levels[i] if i < levels.size() else 0.0)
+	map_n = n if specimen == "" else 0
+	map_h = heights
+	var lo_all := 1e9
+	var hi_all := -1e9
+	for v in heights:
+		lo_all = minf(lo_all, v)
+		hi_all = maxf(hi_all, v)
+	land_relief = hi_all - lo_all
 	var t1 := Time.get_ticks_msec()
 	_make_fine_grid(hs, ws, cs, gs, bs, ms)
 	var t2 := Time.get_ticks_msec()
@@ -518,11 +574,14 @@ func _build_corner() -> void:
 		_build_scatter(root, cs, _sample(n, func(i): return float(outcrop[i])))
 	_build_live_events(root, n, frame)
 	_build_dust(root, n, wind_cells)
+	var t_far := Time.get_ticks_msec()
+	_build_far(root, n, heights, frame, levels, snow_cells, {"oak": oak, "willow": willow, "shrub": shrub})
+	t_far = Time.get_ticks_msec() - t_far
 	_report_sizes()
 	if ruler:
 		_build_rulers(root)
 	var t4 := Time.get_ticks_msec()
-	print("corner: sim %d ms, fields %d ms, ground+water %d ms, plants+scatter %d ms" % [t_sim, t2 - t1, t3 - t2, t4 - t3])
+	print("corner: sim %d ms, fields %d ms, ground+water %d ms, plants+scatter %d ms (land around it %d ms)" % [t_sim, t2 - t1, t3 - t2, t4 - t3 - t_far, t_far])
 	# What emerged, map-wide and in this corner, for labelling stills.
 	var rock_names := ["granite", "sandstone", "shale", "limestone", "basalt", "alluvium", "evaporite", "tuff"]
 	var rocks: PackedByteArray = view.get_rocks()
@@ -562,8 +621,14 @@ func _build_corner() -> void:
 	yaw_deg = 45.0 + 90.0 * round((a + 180.0 - 45.0) / 90.0)
 	# Keep the first view inside the block, so its cut edges stay out of frame.
 	focus = _water_centre()
+	if map_n > 0:
+		# With land all around, look at the corner's middle, leaning toward its water.
+		focus = focus * 0.35 + Vector3(0, _height_at(Vector3.ZERO), 0) * 0.65
 	focus.x = clampf(focus.x, -L * 0.12, L * 0.12)
 	focus.z = clampf(focus.z, -L * 0.12, L * 0.12)
+	yaw_deg = _clear_yaw(yaw_deg)
+	if zoom_arg >= 0:
+		zoom_i = clampi(zoom_arg, 0, ZOOMS.size() - 1)
 	_place_camera()
 
 
@@ -589,8 +654,10 @@ func _choose_window(n: int, h: PackedFloat32Array, f: PackedByteArray, trees: Pa
 	# If no window holds a stream (a dry land), fall back to the one with the most fall.
 	var fallback := best
 	var fallback_score := -1e9
-	for z0 in range(1, n - CELLS - 1):
-		for x0 in range(1, n - CELLS - 1):
+	# On a big land, try every few cells: the corner only needs a good spot, not the best one.
+	var stride := maxi(1, n / 64)
+	for z0 in range(1, n - CELLS - 1, stride):
+		for x0 in range(1, n - CELLS - 1, stride):
 			var wat := 0
 			var canopy := 0.0
 			var lo := 1e9
@@ -619,8 +686,13 @@ func _choose_window(n: int, h: PackedFloat32Array, f: PackedByteArray, trees: Pa
 				fallback = Vector2i(x0, z0)
 			if wat < 8 or wat > CELLS * CELLS * 2 / 3 or mid < 4:
 				continue
-			# Most fall, but open ground with a few trees reads better than closed wood.
-			var score := hi - lo - 10.0 * canopy / (CELLS * CELLS)
+			# Most fall (up to a few ledges' worth: past that it is a gorge the land around hides),
+			# but open ground with a few trees reads better than closed wood, and near the middle
+			# of a big land there is land to look at on every side.
+			var off := Vector2(x0 + CELLS / 2 - n / 2, z0 + CELLS / 2 - n / 2).length() / n
+			var score := minf(hi - lo, 14.0) - 10.0 * canopy / (CELLS * CELLS) - 12.0 * off
+			# A brook through land, not the shore of a lake filling the corner.
+			score -= 40.0 * maxf(0.0, float(wat) / (CELLS * CELLS) - 0.2)
 			# Where the land has springs, show one: they are rare.
 			score += 20.0 * mini(wells, 1)
 			if score > best_score:
@@ -725,6 +797,7 @@ func _make_fine_grid(hs: PackedFloat32Array, ws: PackedFloat32Array, cs: PackedF
 	# Gentle ground is drawn taller so its ledges read; steep ground is drawn true to height,
 	# with ledges as tall as it takes to keep their number small.
 	var relief := hi - lo
+	ground_lo = lo
 	EXAG = clampf(DRAWN_MAX / maxf(relief, 0.1), 1.0, EXAG_MAX)
 	LEDGE = maxf(LEDGE_MIN, relief * EXAG / LEDGES_MAX)
 	stats["corner_relief_m"] = snappedf(relief, 0.1)
@@ -945,6 +1018,264 @@ func _wet_at(p: Vector3) -> bool:
 
 
 # ---------------------------------------------------------------------------------------------
+# The land around the corner
+
+
+## Everything outside the corner, out to the map's edge: the sim's ground cell by cell as 4 m
+## columns at their true height, drawn with the corner's own ground shader so grass, soil, salt,
+## snow and fire read the same; open water as flat sheets at the sim's level; trees and bushes
+## where the sim has them, built like the corner's but from coarser voxels. Cut into square
+## pieces so the renderer skips what is off screen. The corner's own cells are left as a hole
+## its detailed ground fills.
+func _build_far(root: Node3D, n: int, heights: PackedFloat32Array, frame: PackedByteArray, levels: PackedFloat32Array, snow_cells: PackedByteArray, stands: Dictionary) -> void:
+	var far := Node3D.new()
+	far.name = "far"
+	far_lods = []
+	root.add_child(far)
+	far_tris = 0
+	# Corner-local position of the map's north-west corner.
+	var ox := -window.x * 4.0 - L * 0.5
+	var oz := -window.y * 4.0 - L * 0.5
+	var hole := Rect2i(window, Vector2i(CELLS, CELLS))
+	var lowest := 1e9
+	for v in heights:
+		lowest = minf(lowest, v)
+	var base := minf(lowest - ground_lo, 0.0) - LEDGE * 2.0
+	var top_rgb: PackedByteArray = view.get_top_colors()
+	var side_rgb: PackedByteArray = view.get_side_colors()
+	var kinds: PackedByteArray = view.get_soil_kinds()
+	# Whole-map images for the ground shader, one texel per sim cell.
+	var soil_full := Image.create_from_data(n, n, false, Image.FORMAT_RGB8, top_rgb)
+	var kind_full := Image.create(n, n, false, Image.FORMAT_R8)
+	var snow_full := Image.create(n, n, false, Image.FORMAT_RGB8)
+	for i in n * n:
+		kind_full.set_pixel(i % n, i / n, Color(kinds[i] / 255.0 if i < kinds.size() else 0.0, 0, 0))
+		var sv := snow_cells[i] / 255.0 if i < snow_cells.size() else 0.0
+		snow_full.set_pixel(i % n, i / n, Color(sv, 1.0 if frame[i * 4 + 1] == 80 else 0.0, frame[i * 4 + 2] / 255.0))
+	var gm := _mat("res://corner/ground.gdshader")
+	gm.set_shader_parameter("soil_tex", ImageTexture.create_from_image(soil_full))
+	gm.set_shader_parameter("soil_kind_tex", ImageTexture.create_from_image(kind_full))
+	gm.set_shader_parameter("snow_tex", ImageTexture.create_from_image(snow_full))
+	gm.set_shader_parameter("origin", Vector2(ox, oz))
+	gm.set_shader_parameter("span", n * 4.0)
+	gm.set_shader_parameter("drought", 1.0 if bool(view.get_day(day).get("drought", false)) else 0.0)
+	var wm := _mat("res://corner/water.gdshader")
+	# Each cell's ground, as drawn, from where the corner's ground starts.
+	var top := PackedFloat32Array()
+	top.resize(n * n)
+	for i in n * n:
+		top[i] = heights[i] - ground_lo
+	# Heights at cell corners, the mean of the cells meeting there, so slopes run smooth from
+	# cell to cell (as the corner's soft ground does) instead of stepping in 4 m columns.
+	var m := n + 1
+	var corner_h := PackedFloat32Array()
+	corner_h.resize(m * m)
+	for vz in m:
+		for vx in m:
+			var sum := 0.0
+			var k := 0
+			for dz in [-1, 0]:
+				for dx in [-1, 0]:
+					var cx: int = vx + dx
+					var cz: int = vz + dz
+					if cx >= 0 and cz >= 0 and cx < n and cz < n:
+						sum += top[cz * n + cx]
+						k += 1
+			corner_h[vz * m + vx] = sum / k
+	var dirs := [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]
+	for cz0 in range(0, n, FAR_CHUNK):
+		for cx0 in range(0, n, FAR_CHUNK):
+			var q := Quads.new()
+			var wq := Quads.new()
+			for cz in range(cz0, mini(cz0 + FAR_CHUNK, n)):
+				for cx in range(cx0, mini(cx0 + FAR_CHUNK, n)):
+					if hole.has_point(Vector2i(cx, cz)):
+						continue
+					var i := cz * n + cx
+					var x0 := ox + cx * 4.0
+					var z0 := oz + cz * 4.0
+					var hs := [corner_h[cz * m + cx], corner_h[cz * m + cx + 1], corner_h[(cz + 1) * m + cx + 1], corner_h[(cz + 1) * m + cx]]
+					var pa := Vector3(x0, hs[0], z0)
+					var pb := Vector3(x0 + 4.0, hs[1], z0)
+					var pc := Vector3(x0 + 4.0, hs[2], z0 + 4.0)
+					var pd := Vector3(x0, hs[3], z0 + 4.0)
+					var nrm := (pd - pa).cross(pb - pa).normalized()
+					var w: int = frame[i * 4 + 1]
+					var open := w >= 128
+					var rc := Color(side_rgb[i * 3] / 255.0, side_rgb[i * 3 + 1] / 255.0, side_rgb[i * 3 + 2] / 255.0)
+					# Bare rock shows through where cover is thin: the ground colour is the rock's there.
+					var kind := 0.4 if open else (0.5 if (w >= 16 and w < 48) else 0.0)
+					var damp := 1.0 if w == 48 else 0.0
+					q.add(pa, pb, pc, pd, nrm, Color(frame[i * 4] / 255.0, frame[i * 4 + 3] / 255.0, damp, kind))
+					if open:
+						var lv: float = levels[i] if i < levels.size() else 0.0
+						var y := top[i] + maxf(lv, WATER_DEPTH)
+						wq.add(Vector3(x0, y, z0), Vector3(x0 + 4.0, y, z0), Vector3(x0 + 4.0, y, z0 + 4.0), Vector3(x0, y, z0 + 4.0),
+							Vector3.UP, Color(1.0, 0.0, clampf(lv, 0.0, 1.0), 1.0))
+					# Skirts: down to the foot of the block at the map's edge, and into the hole the
+					# corner fills, so no gap shows between the two.
+					for d in dirs:
+						var nx: int = cx + d.x
+						var nz: int = cz + d.y
+						var edge := nx < 0 or nz < 0 or nx >= n or nz >= n
+						if not edge and not hole.has_point(Vector2i(nx, nz)):
+							continue
+						var ea: Vector3
+						var eb: Vector3
+						if d.x == 1:
+							ea = pb; eb = pc
+						elif d.x == -1:
+							ea = pd; eb = pa
+						elif d.y == 1:
+							ea = pc; eb = pd
+						else:
+							ea = pa; eb = pb
+						q.add(ea, eb, Vector3(eb.x, base, eb.z), Vector3(ea.x, base, ea.z), Vector3(d.x, 0, d.y),
+							Color(rc.r, rc.g, rc.b, 0.95 if edge else 0.75), Vector2(maxf(ea.y, eb.y), base))
+			if not q.v.is_empty():
+				var mi := MeshInstance3D.new()
+				mi.mesh = q.mesh()
+				mi.material_override = gm
+				far.add_child(mi)
+				far_tris += q.idx.size() / 3
+			if not wq.v.is_empty():
+				var wi := MeshInstance3D.new()
+				wi.mesh = wq.mesh()
+				wi.material_override = wm
+				wi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+				far.add_child(wi)
+				far_tris += wq.idx.size() / 3
+	_build_far_plants(far, n, corner_h, frame, ox, oz, hole, stands)
+	stats["far_tris"] = far_tris
+
+
+## Trees and bushes outside the corner: as many as each cell's cover holds crowns of the size
+## the sim's age gives them, from a few shapes per kind turned and scaled, instanced per shape.
+func _build_far_plants(far: Node3D, n: int, corner_h: PackedFloat32Array, frame: PackedByteArray, ox: float, oz: float, hole: Rect2i, stands: Dictionary) -> void:
+	var prng := RandomNumberGenerator.new()
+	prng.seed = seed * 104729 + 17
+	var count := 0
+	for kind in ["oak", "willow", "shrub"]:
+		var field: PackedFloat32Array = stands[kind]
+		var ages: PackedByteArray = view.get_age(day, kind)
+		var unit: float = {"oak": 4.3, "willow": 4.5, "shrub": 0.81}[kind]
+		# A few shapes per kind, made at scale 1 with the corner's own builders, each at two
+		# grains: coarse voxels, and coarser still for the widest views.
+		var shapes: Array = []
+		for _k in FAR_SHAPES:
+			var vox: Dictionary
+			match kind:
+				"oak": vox = _season(_tree(1.0, LEAVES), "oak")
+				"willow": vox = _season(_tree(1.0, WILLOW_LEAVES), "willow")
+				_: vox = _bush(1.0)
+			var grains: Array[Mesh] = []
+			for k in FAR_VOX:
+				grains.append(_voxel_mesh(_coarse(vox, k), VOX * k))
+			shapes.append(grains)
+		# Instances by piece of land and shape: a multimesh is skipped only when all of it is
+		# off screen, so each covers one piece.
+		var per := ceili(float(n) / FAR_PLANT_CHUNK)
+		var xfs: Array = []
+		var cols: Array = []
+		for _k in per * per * FAR_SHAPES:
+			xfs.append([])
+			cols.append([])
+		for i in n * n:
+			var c := field[i]
+			if c <= 0.0 or frame[i * 4 + 1] >= 128:
+				continue
+			var cx := i % n
+			var cz := i / n
+			if hole.has_point(Vector2i(cx, cz)):
+				continue
+			var age := float(ages[i]) if i < ages.size() else 0.0
+			var size: Vector2 = view.get_plant_size(kind, maxf(age, 1.0))
+			var r := maxf(size.y * 0.5, 0.3)
+			# Crowns the cell's cover holds, the fraction left by chance.
+			var crowns := c * 16.0 / (PI * r * r)
+			var k := int(crowns) + (1 if prng.randf() < crowns - floor(crowns) else 0)
+			for _j in mini(k, 4):
+				var s := size.x / unit * prng.randf_range(0.85, 1.15)
+				var fx := prng.randf()
+				var fz := prng.randf()
+				# On the ground's smooth surface, between the cell's corners.
+				var m := n + 1
+				var y := lerpf(lerpf(corner_h[cz * m + cx], corner_h[cz * m + cx + 1], fx), lerpf(corner_h[(cz + 1) * m + cx], corner_h[(cz + 1) * m + cx + 1], fx), fz)
+				var p := Vector3(ox + (cx + fx) * 4.0, y, oz + (cz + fz) * 4.0)
+				var shape := (cz / FAR_PLANT_CHUNK * per + cx / FAR_PLANT_CHUNK) * FAR_SHAPES + prng.randi() % FAR_SHAPES
+				xfs[shape].append(Transform3D(Basis(Vector3.UP, prng.randi_range(0, 3) * PI * 0.5).scaled(Vector3(s, s, s)), p))
+				cols[shape].append(Color.WHITE)
+				count += 1
+		for k in xfs.size():
+			if xfs[k].is_empty():
+				continue
+			var sh: Array = shapes[k % FAR_SHAPES]
+			var mmi := _multimesh(far, sh[0], xfs[k], cols[k], true, "res://corner/voxel.gdshader")
+			far_lods.append([mmi, sh])
+			far_tris += (sh[0] as ArrayMesh).surface_get_array_index_len(0) / 3 * xfs[k].size()
+	stats["far_plants"] = count
+
+
+## A voxel shape at a coarser grain: each block of k x k x k voxels becomes one voxel, coloured by
+## the first voxel found in it (leaves and bark keep their places, only blockier).
+func _coarse(vox: Dictionary, k: int) -> Dictionary:
+	var out := {}
+	for key in vox:
+		var c := Vector3i(floori(key.x / float(k)), floori(key.y / float(k)), floori(key.z / float(k)))
+		if not out.has(c):
+			out[c] = vox[key]
+	return out
+
+
+## Of the four quarter turns, the one nearest `pref` from which no hill of the land around stands
+## between the camera and the corner (the least hidden, if every one is).
+func _clear_yaw(pref: float) -> float:
+	if map_n == 0:
+		return pref
+	var best := pref
+	var best_hidden := 1e9
+	for k in 4:
+		var yaw: float = pref + 90.0 * [0, 1, -1, 2][k]
+		var y := deg_to_rad(yaw)
+		var back := Vector2(sin(y), cos(y))
+		var hidden := 0.0
+		var t := L * 0.5
+		while t < 400.0:
+			var p := Vector2(focus.x, focus.z) + back * t
+			var cx := window.x + int(floor((p.x + L * 0.5) / 4.0))
+			var cz := window.y + int(floor((p.y + L * 0.5) / 4.0))
+			if cx < 0 or cz < 0 or cx >= map_n or cz >= map_n:
+				break
+			# The line of sight climbs at the camera's pitch toward the camera.
+			var ray := focus.y + t * tan(deg_to_rad(PITCH_DEG))
+			hidden += maxf(0.0, map_h[cz * map_n + cx] - ground_lo - ray)
+			t += 4.0
+		if hidden < best_hidden - 0.5:
+			best_hidden = hidden
+			best = yaw
+	return best
+
+
+## Panning left the corner: build it again centred where the view is now, keeping the camera
+## where it looks.
+func _recentre() -> void:
+	var shift := Vector2i(roundi(focus.x / 4.0), roundi(focus.z / 4.0))
+	var nw := Vector2i(clampi(window.x + shift.x, 0, map_n - CELLS), clampi(window.y + shift.y, 0, map_n - CELLS))
+	if nw == window:
+		pan_idle = -1e9  # at the map's edge: nowhere further to go until the next pan
+		return
+	var moved := Vector3((nw.x - window.x) * 4.0, 0.0, (nw.y - window.y) * 4.0)
+	var old_lo := ground_lo
+	window = nw
+	if at_cell.x >= 0:
+		at_cell = nw
+	await _rebuild_corner(true)
+	focus -= moved
+	focus.y -= ground_lo - old_lo
+	_place_camera()
+
+
+# ---------------------------------------------------------------------------------------------
 # Meshes
 
 
@@ -1020,6 +1351,13 @@ func _build_ground(root: Node3D) -> void:
 				var nz: int = z + d.y
 				var edge := nx < 0 or nz < 0 or nx >= F or nz >= F
 				var hn := base if edge else H[nz * F + nx]
+				# With the land drawn around it, the corner's edge drops only to the ground
+				# outside, as a ledge, not as the cut side of a lone block.
+				var outside := edge and map_n > 0
+				if outside:
+					var sx := clampi(window.x + int(floor((p.x + L * 0.5 + d.x * 2.0 * hc) / 4.0)), 0, map_n - 1)
+					var sz := clampi(window.y + int(floor((p.z + L * 0.5 + d.y * 2.0 * hc) / 4.0)), 0, map_n - 1)
+					hn = map_h[sz * map_n + sx] - ground_lo
 				if hn >= h - 0.001:
 					continue
 				var nrm := Vector3(d.x, 0, d.y)
@@ -1030,7 +1368,7 @@ func _build_ground(root: Node3D) -> void:
 				var b := Vector3(cx, h, cz) + side
 				# The face shows the sim's rock for this spot.
 				var rc := _img_at(rock_img, p)
-				var k := Color(rc.r, rc.g, rc.b, 0.95 if edge and specimen == "" else 0.75)
+				var k := Color(rc.r, rc.g, rc.b, 0.95 if edge and specimen == "" and not outside else 0.75)
 				q.add(a, b, Vector3(b.x, hn, b.z), Vector3(a.x, hn, a.z), nrm, k, Vector2(h, hn))
 				# Stones standing proud of the face, so a ledge reads as stacked rock with a
 				# ragged outline rather than a flat built wall.
@@ -1664,7 +2002,7 @@ func _trickle(root: Node3D, from: Vector2i, y0: float) -> void:
 
 ## `sway`, if given, holds per instance (origin height above ground, stem height, stiffness, 1):
 ## those bend in the sim's wind.
-func _multimesh(root: Node3D, mesh: Mesh, xf: Array, cols: Array, shadows: bool, shader := "res://corner/tuft.gdshader", sway: Array = []) -> void:
+func _multimesh(root: Node3D, mesh: Mesh, xf: Array, cols: Array, shadows: bool, shader := "res://corner/tuft.gdshader", sway: Array = []) -> MultiMeshInstance3D:
 	var mm := MultiMesh.new()
 	mm.transform_format = MultiMesh.TRANSFORM_3D
 	mm.use_colors = true
@@ -1687,6 +2025,7 @@ func _multimesh(root: Node3D, mesh: Mesh, xf: Array, cols: Array, shadows: bool,
 	mi.material_override = mat
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if shadows else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	root.add_child(mi)
+	return mi
 
 
 func _build_scatter(root: Node3D, grass: PackedFloat32Array, rock := PackedFloat32Array()) -> void:
@@ -1829,15 +2168,20 @@ func _build_scatter(root: Node3D, grass: PackedFloat32Array, rock := PackedFloat
 func _capture() -> void:
 	DirAccess.make_dir_recursive_absolute(capture_dir)
 	var shots := [
-		["corner", 3, 0.0, Vector2.ZERO],
-		["corner-turned", 3, 90.0, Vector2.ZERO],
-		["close", 5, 0.0, Vector2.ZERO],
-		["whole", 1, 0.0, Vector2.ZERO],
+		["corner", Z0 + 3, 0.0, Vector2.ZERO],
+		["corner-turned", Z0 + 3, 90.0, Vector2.ZERO],
+		["close", Z0 + 5, 0.0, Vector2.ZERO],
+		["whole", Z0 + 1, 0.0, Vector2.ZERO],
 	]
+	if specimen == "":
+		# Wider: the land around the corner, out to most of the map.
+		shots.append(["around", Z0 - 1, 0.0, Vector2.ZERO])
+		shots.append(["land", Z0 - 2, 0.0, Vector2.ZERO])
+		shots.append(["map", 0, 0.0, Vector2.ZERO])
 	for kind in ruler_at:
-		shots.append(["ruler-" + kind, 4, 0.0, Vector2.ZERO])
+		shots.append(["ruler-" + kind, Z0 + 4, 0.0, Vector2.ZERO])
 	if specimen != "":
-		shots = [["specimen", zoom_i, 0.0, Vector2.ZERO], ["turned", zoom_i, 90.0, Vector2.ZERO], ["close", 5, 0.0, Vector2.ZERO]]
+		shots = [["specimen", zoom_i, 0.0, Vector2.ZERO], ["turned", zoom_i, 90.0, Vector2.ZERO], ["close", Z0 + 5, 0.0, Vector2.ZERO]]
 	# Close-up on a fall if there is one.
 	var fall_at := Vector3.ZERO
 	if not falls.is_empty():
@@ -1866,20 +2210,20 @@ func _capture() -> void:
 		post.set_shader_parameter("grade", true)
 		post.set_shader_parameter("blur_px", EDGE_BLUR if specimen == "" else 0.0)
 	if clip_frames > 0:
-		zoom_i = 5
+		zoom_i = Z0 + 5
 		yaw_deg = base_yaw
 		focus = base_focus
 		# On a day with weather in this corner, the clip watches it happen from the start.
 		if specimen == "" and (live_bolt != null or live_flood != null or quake_body != null):
-			zoom_i = 2
+			zoom_i = Z0 + 2
 			if live_bolt != null:
 				focus = live_flash.position - Vector3(0, 1.5, 0)
 			elif live_flood != null:
-				zoom_i = 3
+				zoom_i = Z0 + 3
 				focus = live_flood_at
 			elif not quake_stones.is_empty():
 				# Watch the bare rock, where the stones come loose.
-				zoom_i = 3
+				zoom_i = Z0 + 3
 				focus = Vector3.ZERO
 				for st in quake_stones:
 					focus += (st[0] as Node3D).position
@@ -2560,13 +2904,13 @@ func _build_specimen() -> void:
 	emerged = {"specimen": specimen, "quake_mag": quake_mag if key == "quake" else 0, "flood_cm": flood_cm if key == "flood" else 0, "burn": burn_code if key == "fire_started" else 0, "seed": seed, "mound_m": mound_m, "moss": moss, "snow_mm": snow_mm if key == "snow" else 0.0, "drawn": stats.duplicate()}
 	print("specimen: ", JSON.stringify(emerged))
 	yaw_deg = 45.0
-	zoom_i = 2 if mound_m > 5.0 else 3
+	zoom_i = Z0 + (2 if mound_m > 5.0 else 3)
 	focus = Vector3(0, LEDGE if (kind == "rock" or key == "snow") else 1.5, 0)
 	if key == "spring":
-		zoom_i = 5
+		zoom_i = Z0 + 5
 		focus = Vector3(-2.0, 0.8, 3.0)
 	if key == "lightning_strike":
-		zoom_i = 1
+		zoom_i = Z0 + 1
 		focus = Vector3(0, 9.0, 0)
 	_place_camera()
 	built = true
@@ -2653,7 +2997,7 @@ func _update_hud() -> void:
 const INPUTS := [
 	["seed", "Seed", 1, 50, 3],
 	["rain_mm", "Rain, mm a year", 100, 2000, 650],
-	["relief_m", "Relief, m", 5, 120, 14],
+	["relief_m", "Relief per 500 m, m", 5, 120, 14],
 	["latitude", "Latitude", 0, 70, 32],
 	["upstream_ha", "Water from upstream, ha", 0, 10000, 300],
 	["erodibility_pct", "Erodibility, %", 10, 300, 100],

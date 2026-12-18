@@ -218,5 +218,7 @@ fn golden_world_hash() {
 // age per cell, which sets how big its plants are drawn), when every cell's soil got a kind
 // from its parent rock and history (river silt, red earth, calcrete...) that sets how rain
 // soaks in and drains away, and when the wind began raising dust off dry bare ground (the
-// weather keeps the dust and the haze it leaves).
-const GOLDEN: &str = "012ce3cdcf212470";
+// weather keeps the dust and the haze it leaves), and when plants began to grow in fixed bands
+// of cells, each band rolling its own dice, so a bigger map grows on every core (the same on any
+// machine and any number of cores).
+const GOLDEN: &str = "a95301cc76d150fc";
