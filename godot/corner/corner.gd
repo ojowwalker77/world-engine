@@ -43,6 +43,7 @@ var specimen := ""
 var feet_max := 30
 var mound_m := 3.0  ## a rock specimen's height before drawing, metres
 var moss := false   ## a rock specimen weathered as it stands in the world
+var flat_plinth := false  ## a specimen on level ground: no ledges that are not its own
 var env: Environment
 ## Land inputs passed to the sim (see ValleyView); missing ones keep the default patch's.
 var land_inputs := {}
@@ -556,7 +557,7 @@ func _make_fine_grid(hs: PackedFloat32Array, ws: PackedFloat32Array, cs: PackedF
 			var bp := _pos(cx, cz)
 			var bh := (_bilerp(hs, cx, cz) - lo) * EXAG
 			# A plant's plinth stays flat: no ledges that are not the plant's.
-			var wander := 0.0 if specimen.begins_with("plant") else noise.get_noise_2d(bp.x, bp.z) * 1.2
+			var wander := 0.0 if flat_plinth else noise.get_noise_2d(bp.x, bp.z) * 1.2
 			bt[bz * nb + bx] = int(floor((bh + wander) / LEDGE))
 	for _pass in 2:
 		var nt := bt.duplicate()
@@ -750,7 +751,7 @@ func _mat(path: String) -> ShaderMaterial:
 func _build_ground(root: Node3D) -> void:
 	var q := Quads.new()
 	var falls_q := Quads.new()
-	var base := -LEDGE * 2.0 if not specimen.begins_with("plant") else -0.6
+	var base := -LEDGE * 2.0 if not flat_plinth else -0.6
 	var dirs := [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]
 	var hc := C * 0.5
 	var stone_xf: Array = []
@@ -1352,6 +1353,11 @@ func _build_specimen() -> void:
 	var gs := zero.duplicate()
 	var plinth := Color(0.62, 0.62, 0.62)
 	var plants := {"oak": [0.85, 1.0, 1.15], "willow": [0.7, 0.8, 0.9], "shrub": [0.8, 1.0, 1.2]}
+	var ws := zero.duplicate()
+	var bs := zero.duplicate()
+	var ms := zero.duplicate()
+	var c := (m - 1) * 0.5
+	flat_plinth = kind == "plant" or (kind == "water" and (key == "pond" or key == "marsh"))
 	if kind == "rock":
 		var cols: Dictionary = view.get_rock_colours()
 		if not cols.has(key):
@@ -1360,7 +1366,6 @@ func _build_specimen() -> void:
 			return
 		plinth = cols[key]
 		# A plain mound, so the ledges and boulders the corner code makes stand on their own.
-		var c := (m - 1) * 0.5
 		for z in m:
 			for x in m:
 				hs[z * m + x] = clampf(1.0 - Vector2(x - c, z - c).length() / (m * 0.5), 0.0, 1.0) * mound_m
@@ -1372,6 +1377,27 @@ func _build_specimen() -> void:
 				gs[z * m + x] = clampf(float(x - 1) / (m - 3), 0.0, 1.0)
 	elif kind == "plant" and plants.has(key):
 		pass
+	elif kind == "water" and (key == "stream" or key == "seasonal"):
+		# A slope down the plinth with a stream bed in the middle: running, or dry this month.
+		for z in m:
+			for x in m:
+				hs[z * m + x] = float(m - 1 - z) / (m - 1) * mound_m
+				var bed := clampf(1.0 - absf(x - c) / 1.2, 0.0, 1.0)
+				bs[z * m + x] = bed
+				ws[z * m + x] = bed if key == "stream" else 0.0
+	elif kind == "water" and key == "pond":
+		for z in m:
+			for x in m:
+				var w := 1.0 if Vector2(x - c, z - c).length() < 1.3 else 0.0
+				ws[z * m + x] = w
+				bs[z * m + x] = w
+	elif kind == "water" and key == "marsh":
+		# Waterlogged ground at the sim's marsh: half cover, green.
+		for z in m:
+			for x in m:
+				ms[z * m + x] = 1.0
+				cs[z * m + x] = 0.6
+				gs[z * m + x] = 0.8
 	else:
 		push_error("specimen: nothing draws %s yet" % specimen)
 		emerged = {"specimen": specimen, "drawn": false}
@@ -1381,7 +1407,7 @@ func _build_specimen() -> void:
 	rock_img.fill(plinth)
 	soil_img = rock_img
 	window = Vector2i.ZERO
-	_make_fine_grid(hs, zero, cs, gs, zero, zero)
+	_make_fine_grid(hs, ws, cs, gs, bs, ms)
 	var root := Node3D.new()
 	sub.add_child(root)
 	_build_ground(root)
@@ -1389,9 +1415,11 @@ func _build_specimen() -> void:
 		var none := PackedByteArray()
 		none.resize(CELLS * CELLS)
 		_build_boulders(root, CELLS, none)
-	elif key == "grass":
+	elif key == "grass" or key == "marsh":
 		_build_scatter(root)
-	else:
+	if kind == "water":
+		_build_water(root)
+	elif kind == "plant":
 		var scales: Array = plants[key]
 		for k in scales.size():
 			var vox: Dictionary
