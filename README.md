@@ -11,8 +11,9 @@ crates/
   we-core/      time and ticks, stable ids, seeded random streams, commands, log, replay, hashes
   we-world/     shared world plugins: `land` (rock, relief, streams, climate), and `drift`, placeholder walkers
   we-headless/  zero-player runner: no game, no graphics; replay tests live here
-  we-view/      Godot bridge (gdext stub): `WorldView` node, sim on its own thread
-godot/addons/world_engine/   .gdextension file; the built library goes in bin/
+  we-scene/     what a view draws: per-cell heights and colours, a day-by-day history to scrub
+  we-view/      Godot bridge (gdext): `ValleyView` and `WorldView` nodes, sim on its own thread
+godot/        Godot project: the land in 3D (valley/), the bridge in addons/world_engine/ (library in bin/)
 ```
 
 ## How a tick works
@@ -118,8 +119,25 @@ cargo build -p we-view                       # the Godot extension (slow first b
 The headless runner's `--drifters` flag is plugin config, not part of the log yet; pass the same
 value when replaying. Plugin config will move into data packs.
 
-To try the bridge in Godot 4.6+: build `we-view`, copy `target/debug/libwe_view.dylib` into
-`godot/addons/world_engine/bin/`, add a `WorldView` node to a scene, and read `get_tick()`,
+## The land in 3D (Godot)
+
+`godot/` is a Godot 4.6+ project that draws the land: one flat-topped column per cell, coloured
+by soil and rock, rendered small (about 640 x 360) and blown up with hard pixels, from an
+orthographic camera snapped to whole pixels, with stepped zoom, banded light, ledge outlines and
+a tilt-shift blur. The `ValleyView` node runs the land and weather on a thread and records every
+day, so the timeline can be played and scrubbed; `we-scene` turns the land and each recorded day
+into what the view draws (heights, colours, and a small per-cell texture of cover, water, fire
+and greenness).
+
+```
+./scripts/valley.sh          # build the bridge (release) and copy it into godot/addons/
+./scripts/valley.sh --run    # same, then launch the project in Godot
+```
+
+Keys: Space play/pause, 1-4 speed, Q/E turn the view, mouse wheel or +/- zoom, drag to pan,
+Home recentre, End jump to the newest day. `-- --seed N` after the Godot command picks a world.
+
+The older `WorldView` node (placeholder walkers) is still there: read `get_tick()`,
 `get_state_hash()` and `get_cells()` from GDScript.
 
 ## On the MacBook Air M2 (8 GB)
