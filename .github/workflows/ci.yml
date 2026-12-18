@@ -57,6 +57,12 @@ jobs:
       GODOT_VERSION: "4.8"
     steps:
       - uses: actions/checkout@v4
+      - name: Use Xcode 26 (Godot 4.8's iOS template links against the iOS 26 SDK)
+        run: |
+          ls -d /Applications/Xcode*.app
+          xcode=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)
+          sudo xcode-select -s "$xcode"
+          xcodebuild -version
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-ios
