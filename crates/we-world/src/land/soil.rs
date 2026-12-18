@@ -3,6 +3,13 @@
 //! warmth and rain set how fast rock breaks down and how much gets washed out; slope sets how
 //! much stays put; water sets what is waterlogged, peaty or salty; floods bring fresh silt.
 //!
+//! On top of those numbers every cell gets a [`SoilKind`]: what a soil scientist would call it
+//! from its parent rock and history. The same volcanic rock weathers red where water drains away
+//! and black where it gathers (the red-black catena of the East African rift); a river lays
+//! silt along its banks; lakes with no great outflow leave salt, or soda where the rock around is
+//! volcanic; dry ground cements lime into a hard pan. Each kind drains water its own way, so it
+//! decides how wet the ground stays after rain, and how it looks.
+//!
 //! No life yet, so "humus" here is what plants of this climate would leave: the layer above
 //! will grow the actual plants. Same rule as the rest of the land: `+ - * / sqrt`, integers
 //! stored.
@@ -11,8 +18,10 @@ use super::Land;
 use super::grid::{Grid, drain, fbm};
 use super::rock::{Rock, deposit};
 use super::water::kind;
+use std::collections::VecDeque;
 use we_core::hash::StateHasher;
 use we_core::prelude::Rng;
+use we_core::stat::{Op, Stat};
 
 /// The soil of the land, per cell.
 #[derive(Clone, Debug, Default)]
@@ -31,6 +40,114 @@ pub struct Soil {
     pub salt: Vec<u8>,
     /// How much it could feed plants, 0..=255, all of the above taken together.
     pub fertility: Vec<u8>,
+    /// What kind of soil it is, from its parent rock and history.
+    pub kind: Vec<SoilKind>,
+}
+
+/// A soil by its parent rock and history. Each kind drains water in its own way.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum SoilKind {
+    /// Bare rock, or a skin too thin to name.
+    Thin,
+    /// Ordinary brown earth: what most rock weathers into.
+    #[default]
+    Loam,
+    /// Peat: dead plants piled up where the ground never dries.
+    Peat,
+    /// Red earth on volcanic rock where water drains away: iron rusted red, crumbly, quick to
+    /// soak up rain and quick to dry.
+    RedEarth,
+    /// Black cracking clay on volcanic ground where water gathers ("black cotton soil"): swells
+    /// shut when wet, so rain lies on it; splits into deep cracks when it dries.
+    BlackClay,
+    /// River silt laid by floods along the banks: deep, layered, rich.
+    RiverSilt,
+    /// A white salt crust near still water in dry ground: groundwater rises and leaves its salt.
+    SaltCrust,
+    /// A grey-white soda crust near lakes in volcanic country: the same, but the salt is soda
+    /// washed out of lava and ash, so the ground is caustic.
+    SodaCrust,
+    /// Calcrete: in dry ground, lime carried down by rain cements into a pale hard pan under a
+    /// thin soil. Roots stop at the pan and water perches on it.
+    Calcrete,
+}
+
+impl SoilKind {
+    pub const ALL: [SoilKind; 9] = [
+        SoilKind::Thin,
+        SoilKind::Loam,
+        SoilKind::Peat,
+        SoilKind::RedEarth,
+        SoilKind::BlackClay,
+        SoilKind::RiverSilt,
+        SoilKind::SaltCrust,
+        SoilKind::SodaCrust,
+        SoilKind::Calcrete,
+    ];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            SoilKind::Thin => "thin",
+            SoilKind::Loam => "loam",
+            SoilKind::Peat => "peat",
+            SoilKind::RedEarth => "red earth",
+            SoilKind::BlackClay => "black clay",
+            SoilKind::RiverSilt => "river silt",
+            SoilKind::SaltCrust => "salt crust",
+            SoilKind::SodaCrust => "soda crust",
+            SoilKind::Calcrete => "calcrete",
+        }
+    }
+
+    /// How water moves through it. See [`Drainage`].
+    pub fn drainage(self) -> Drainage {
+        let d = |intake, hold_share, drain, roots_cm| Drainage {
+            intake,
+            hold_share,
+            drain,
+            roots_cm,
+        };
+        match self {
+            // Thin skins hold little anyway; loam and peat are the plain bucket.
+            SoilKind::Thin | SoilKind::Loam | SoilKind::Peat => d(1.0, 1.0, 0.0, 150.0),
+            // Crumbly and full of pores: takes all the rain and lets the extra through fast.
+            SoilKind::RedEarth => d(1.0, 0.6, 0.5, 150.0),
+            // Swollen shut it takes a third of the rain; the rest lies on top. What gets in
+            // barely moves (the cracks are handled in the plants' water day).
+            SoilKind::BlackClay => d(0.35, 1.0, 0.03, 150.0),
+            SoilKind::RiverSilt => d(1.0, 0.85, 0.2, 150.0),
+            // A crust seals the top: most rain runs off.
+            SoilKind::SaltCrust | SoilKind::SodaCrust => d(0.45, 1.0, 0.05, 150.0),
+            // A thin soil over the pan: roots stop at it and water perches on it.
+            SoilKind::Calcrete => d(0.8, 1.0, 0.08, 45.0),
+        }
+    }
+
+    /// Nutrients the kind adds or takes away, 0..=255 scale, applied as a [`Stat`] modifier.
+    fn feeds(self) -> f64 {
+        match self {
+            SoilKind::BlackClay => 30.0,
+            SoilKind::RiverSilt => 30.0,
+            SoilKind::RedEarth => 10.0,
+            SoilKind::Calcrete => -35.0,
+            _ => 0.0,
+        }
+    }
+}
+
+/// How a [`SoilKind`] takes in and lets go of water.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Drainage {
+    /// Share of the rain reaching the ground that soaks in once the top is wet; the rest runs
+    /// off.
+    pub intake: f64,
+    /// Share of the root zone's full hold it keeps against gravity (field capacity).
+    pub hold_share: f64,
+    /// Share of the water above `hold_share` that drains away in a day.
+    pub drain: f64,
+    /// Deepest roots go, cm (a hard pan stops them).
+    pub roots_cm: f64,
 }
 
 impl Soil {
@@ -54,6 +171,7 @@ impl Soil {
                 self.ph[i],
                 self.salt[i],
                 self.fertility[i],
+                self.kind[i] as u8,
             ]);
         }
     }
@@ -100,6 +218,7 @@ pub fn soil(land: &Land) -> Soil {
         ph: vec![0; n],
         salt: vec![0; n],
         fertility: vec![0; n],
+        kind: vec![SoilKind::Thin; n],
     };
     for i in 0..n {
         if land.is_sea(i) {
@@ -207,7 +326,147 @@ pub fn soil(land: &Land) -> Soil {
         s.salt[i] = salt.round() as u8;
         s.fertility[i] = fert.round() as u8;
     }
+    kinds(land, &mut s);
     s
+}
+
+/// Cells to the nearest cell where `at` holds, counting a step to any of the 8 neighbours as
+/// one. `u16::MAX` where there is none.
+fn steps_to(g: Grid, at: impl Fn(usize) -> bool) -> Vec<u16> {
+    let mut d = vec![u16::MAX; g.len()];
+    let mut q = VecDeque::new();
+    for (i, v) in d.iter_mut().enumerate() {
+        if at(i) {
+            *v = 0;
+            q.push_back(i);
+        }
+    }
+    while let Some(i) = q.pop_front() {
+        let next = d[i] + 1;
+        for (j, _) in g.around(i) {
+            if d[j] > next {
+                d[j] = next;
+                q.push_back(j);
+            }
+        }
+    }
+    d
+}
+
+/// Names each cell's soil from its parent rock and history, then lets the kind push on its
+/// texture, salt, acidity and fertility.
+fn kinds(land: &Land, s: &mut Soil) {
+    let n = land.size();
+    let g = Grid { n };
+    let w = &land.water;
+    let c = &land.climate;
+    let cell_m = land.config.cell_m as f64;
+    // How far, in metres, each cell is from running water and from still water.
+    let metres = |d: u16| {
+        if d == u16::MAX {
+            f64::INFINITY
+        } else {
+            d as f64 * cell_m
+        }
+    };
+    let river = steps_to(g, |i| w.is(i, kind::STREAM));
+    let lake = steps_to(g, |i| w.is(i, kind::POND | kind::SALT) && w.depth[i] > 20);
+    // The basin's rock: the share of solid rock that is lava or ash. Lakes and river silt in
+    // volcanic country carry what weathered out of it.
+    let solid: Vec<Rock> = (0..g.len())
+        .filter(|&i| !land.is_sea(i) && !matches!(land.rock[i], Rock::Alluvium | Rock::Evaporite))
+        .map(|i| land.rock[i])
+        .collect();
+    let volcanic = solid.iter().filter(|r| r.volcanic()).count() as f64 / solid.len().max(1) as f64;
+
+    for i in 0..g.len() {
+        if land.is_sea(i) {
+            continue;
+        }
+        let rock = land.rock[i];
+        let aridity = c.aridity(i) as f64 / 1000.0;
+        let slope = land.slope(i);
+        let table = w.table[i] as f64;
+        let open_water = w.is(i, kind::STREAM | kind::POND);
+        // Volcanic parent: lava or ash in place, or silt washed off a volcanic basin.
+        let from_lava = rock.volcanic() || (rock == Rock::Alluvium && volcanic > 0.5);
+        // Lime: what basalt, ash and limestone give up as they weather.
+        let limey = from_lava || matches!(rock, Rock::Limestone | Rock::Shale);
+        // Rain gathers rather than runs off: flat ground, or a hollow.
+        let gathers = slope < 0.035;
+
+        let k = if s.depth[i] < 8 {
+            SoilKind::Thin
+        } else if s.is_peat(i) {
+            SoilKind::Peat
+        } else if rock == Rock::Evaporite || s.salt[i] >= 150 {
+            // A salt flat; in volcanic country its salt is soda.
+            if volcanic > 0.5 {
+                SoilKind::SodaCrust
+            } else {
+                SoilKind::SaltCrust
+            }
+        } else if !open_water && aridity < 0.4 && metres(lake[i]) <= 28.0 && table < 120.0 {
+            // Groundwater pulled up by the sun at a lake's edge leaves its salts.
+            if volcanic > 0.5 {
+                SoilKind::SodaCrust
+            } else {
+                SoilKind::SaltCrust
+            }
+        } else if rock == Rock::Alluvium && metres(river[i]) <= 24.0 {
+            SoilKind::RiverSilt
+        } else if from_lava && gathers && table < 250.0 {
+            SoilKind::BlackClay
+        } else if limey && aridity < 0.45 && gathers && table >= 250.0 {
+            SoilKind::Calcrete
+        } else if rock.volcanic() {
+            SoilKind::RedEarth
+        } else if from_lava && gathers {
+            SoilKind::BlackClay
+        } else {
+            SoilKind::Loam
+        };
+        s.kind[i] = k;
+
+        // The kind pushes on the numbers worked out above.
+        let (mut clay, mut sand) = (s.clay[i] as f64, s.sand[i] as f64);
+        let mut ph = s.ph[i] as f64;
+        let mut salt = s.salt[i] as f64;
+        match k {
+            SoilKind::BlackClay => {
+                clay = clay.max(55.0);
+                sand = sand.min(15.0);
+                ph = ph.max(75.0);
+            }
+            SoilKind::RedEarth => {
+                clay += 10.0;
+                ph -= 4.0;
+            }
+            SoilKind::RiverSilt => {
+                clay = clay.min(22.0);
+                sand = sand.clamp(20.0, 35.0);
+            }
+            SoilKind::SaltCrust => salt = salt.max(180.0),
+            SoilKind::SodaCrust => {
+                salt = salt.max(150.0);
+                ph = 98.0;
+            }
+            SoilKind::Calcrete => ph = ph.max(82.0),
+            _ => {}
+        }
+        let clay = clay.clamp(3.0, 70.0);
+        let sand = sand.clamp(3.0, 97.0 - clay);
+        let fert = Stat::new(s.fertility[i] as f64)
+            .with(k.key(), Op::Add(k.feeds()))
+            .with("salt", Op::Add(-(salt - s.salt[i] as f64).max(0.0) * 0.8))
+            .with("range", Op::Clamp(0.0, 255.0))
+            .value();
+        s.clay[i] = clay.round() as u8;
+        s.sand[i] = sand.round() as u8;
+        s.ph[i] = ph.round().clamp(40.0, 100.0) as u8;
+        s.salt[i] = salt.round().min(255.0) as u8;
+        s.fertility[i] = fert.round() as u8;
+    }
 }
 
 /// Where things worth digging up lie, from the geology. Each kind has its own rule; a patchy
@@ -273,6 +532,55 @@ mod tests {
     use super::*;
     use crate::land::LandConfig;
     use we_core::prelude::Rng;
+
+    #[test]
+    fn rift_soils_come_from_rock_and_history() {
+        let land = Land::generate(LandConfig::rift_floor(), &mut Rng::from_seed(3));
+        let s = &land.soil;
+        let count = |k: SoilKind| s.kind.iter().filter(|&&x| x == k).count();
+        // The volcanic catena, river silt, lake crust and dry-ground calcrete all appear.
+        for k in [
+            SoilKind::RedEarth,
+            SoilKind::BlackClay,
+            SoilKind::RiverSilt,
+            SoilKind::Calcrete,
+        ] {
+            assert!(count(k) > 50, "{} only {}", k.key(), count(k));
+        }
+        assert!(count(SoilKind::SodaCrust) + count(SoilKind::SaltCrust) > 50);
+        // Volcanic country: lake salts are soda, never common salt.
+        assert_eq!(count(SoilKind::SaltCrust), 0);
+        for i in 0..s.kind.len() {
+            match s.kind[i] {
+                SoilKind::RedEarth => assert!(land.rock[i].volcanic()),
+                SoilKind::RiverSilt => assert_eq!(land.rock[i], Rock::Alluvium),
+                SoilKind::BlackClay => assert!(s.clay[i] >= 55 && land.slope(i) < 0.035),
+                SoilKind::SodaCrust => assert!(s.ph[i] > 90 && s.salt[i] >= 150),
+                _ => {}
+            }
+        }
+        // Red earth lets water through fast; black clay holds it and sheds rain.
+        let (red, black) = (
+            SoilKind::RedEarth.drainage(),
+            SoilKind::BlackClay.drainage(),
+        );
+        assert!(red.drain > black.drain * 5.0 && black.intake < red.intake);
+    }
+
+    #[test]
+    fn a_wet_valley_has_no_crusts_or_calcrete() {
+        let cfg = LandConfig {
+            rain_mm: 1100,
+            ..LandConfig::patch()
+        };
+        let land = Land::generate(cfg, &mut Rng::from_seed(5));
+        for &k in &land.soil.kind {
+            assert!(!matches!(
+                k,
+                SoilKind::Calcrete | SoilKind::SodaCrust | SoilKind::RedEarth | SoilKind::BlackClay
+            ));
+        }
+    }
 
     #[test]
     fn floodplains_are_deeper_and_richer_than_ridges() {

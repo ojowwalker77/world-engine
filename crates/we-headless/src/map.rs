@@ -2,6 +2,7 @@
 //! compressed) so the runner needs no image crate.
 
 use we_world::land::rock::deposit;
+use we_world::land::soil::SoilKind;
 use we_world::land::water::kind;
 use we_world::land::{Land, Rock};
 use we_world::life::plants::{FULL, Kind, Plants};
@@ -224,6 +225,28 @@ pub fn soil(l: &Land) -> Vec<u8> {
             [96.0, 66.0, 40.0]
         } else {
             ramp(&stops, s.fertility[i] as f64 / 200.0)
+        }
+    })
+}
+
+/// Soil kinds: red earth rust, black clay near black, river silt grey-brown, salt white, soda
+/// grey-white, calcrete chalk, loam tan, thin soil grey, peat dark brown; open water blue.
+pub fn soil_kinds(l: &Land) -> Vec<u8> {
+    paint(l, |i| {
+        let w = &l.water;
+        if w.is(i, kind::POND) || (w.is(i, kind::STREAM) && w.depth[i] > 5) {
+            return [70.0, 120.0, 190.0];
+        }
+        match l.soil.kind[i] {
+            SoilKind::Thin => [150.0, 148.0, 146.0],
+            SoilKind::Loam => [196.0, 170.0, 122.0],
+            SoilKind::Peat => [96.0, 66.0, 40.0],
+            SoilKind::RedEarth => [186.0, 82.0, 48.0],
+            SoilKind::BlackClay => [52.0, 46.0, 44.0],
+            SoilKind::RiverSilt => [132.0, 120.0, 96.0],
+            SoilKind::SaltCrust => [252.0, 252.0, 248.0],
+            SoilKind::SodaCrust => [214.0, 214.0, 200.0],
+            SoilKind::Calcrete => [238.0, 226.0, 190.0],
         }
     })
 }
