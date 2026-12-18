@@ -37,3 +37,9 @@ jobs:
           cargo run --release -p we-headless -- --seed 7 --ticks 5000 --record run.welog | tee live.txt
           cargo run --release -p we-headless -- --replay run.welog | tee replay.txt
           diff <(grep hash live.txt) <(grep hash replay.txt)
+      - name: Land pictures (512 x 512)
+        run: cargo run --release -p we-headless -- --seed 3 --land 512 --ticks 0 --map maps
+      - uses: actions/upload-artifact@v4
+        with:
+          name: land-maps-${{ matrix.os }}
+          path: maps/

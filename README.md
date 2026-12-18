@@ -9,7 +9,7 @@ the engine never imports it.
 ```
 crates/
   we-core/      time and ticks, stable ids, seeded random streams, commands, log, replay, hashes
-  we-world/     shared world plugins (for now one placeholder, `drift`, random walkers)
+  we-world/     shared world plugins: `land` (rock, relief, sea), and `drift`, placeholder walkers
   we-headless/  zero-player runner: no game, no graphics; replay tests live here
   we-view/      Godot bridge (gdext stub): `WorldView` node, sim on its own thread
 godot/addons/world_engine/   .gdextension file; the built library goes in bin/
@@ -23,6 +23,30 @@ godot/addons/world_engine/   .gdextension file; the built library goes in bin/
   game, chronicle, snapshot. Plugins add systems to a phase.
 - The schedule refuses to build if two systems touch the same data with no order between them,
   so thread timing can never change the result.
+
+## The land
+
+`LandPlugin` builds the ground once from the world seed, bottom-up, so each layer reads only the
+layers below it:
+
+1. **Rock column.** Limestone caprock over a shale band over sandstone over granite, thicknesses
+   varying and dipping gently east, plus a volcano of basalt.
+2. **Lift.** A Rift Coast template: sea on the west, an upland rising to a wobbly north-south
+   fault, a sinking rift floor beyond it, a far shoulder at the east edge.
+3. **Carve.** 160 rounds of lifting and river erosion (implicit stream power, Braun and Willett
+   2013): every cell drains to its steepest lower neighbour, rivers cut in proportion to the
+   square root of the area upstream and to how soft the rock is, steep slopes slump down to what
+   their rock holds, and hollows slowly fill with sediment. Canyons expose the layers below,
+   hard limestone keeps cliffs, the fault becomes an escarpment, and the closed rift fills with
+   alluvium below sea level.
+
+Each cell keeps its height (cm), surface rock, sediment (cm) and flags (sea, fault, volcano). A
+256 x 256 land (about 30 km across at 120 m cells) builds in about 1.5 s; 512 x 512 in about
+7 s. `--map DIR` on the headless runner writes `relief.png` and `rock.png` to look at a seed.
+
+Land generation uses `f64` but only `+ - * /` and `sqrt`, which IEEE 754 rounds identically on
+every machine; no `sin`, `exp` or `powf`. Loops run in fixed order with nothing summed in
+parallel, and the results are stored as integers.
 
 ## Determinism rules
 
@@ -46,6 +70,7 @@ godot/addons/world_engine/   .gdextension file; the built library goes in bin/
 cargo test                                   # core, world and replay tests (skips the Godot bridge)
 cargo run --release -p we-headless -- --seed 42 --ticks 10000 --record run.welog
 cargo run --release -p we-headless -- --replay run.welog   # prints the same hash
+cargo run --release -p we-headless -- --seed 3 --land 512 --ticks 0 --map maps   # pictures
 cargo build -p we-view                       # the Godot extension (slow first build)
 ```
 

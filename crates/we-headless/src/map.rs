@@ -1,0 +1,119 @@
+//! Pictures of the land, for looking at a seed without Godot. A tiny PNG writer (stored, not
+//! compressed) so the runner needs no image crate.
+
+use we_world::land::{Land, Rock};
+
+fn crc32(d: &[u8]) -> u32 {
+    let mut c = 0xffff_ffffu32;
+    for &b in d {
+        c ^= b as u32;
+        for _ in 0..8 {
+            c = if c & 1 != 0 {
+                0xedb8_8320 ^ (c >> 1)
+            } else {
+                c >> 1
+            };
+        }
+    }
+    !c
+}
+
+pub fn png(w: usize, h: usize, rgb: &[u8]) -> Vec<u8> {
+    let mut raw = Vec::with_capacity((w * 3 + 1) * h);
+    for y in 0..h {
+        raw.push(0);
+        raw.extend_from_slice(&rgb[y * w * 3..(y + 1) * w * 3]);
+    }
+    let mut z = vec![0x78, 0x01];
+    let blocks: Vec<&[u8]> = raw.chunks(65_535).collect();
+    for (k, b) in blocks.iter().enumerate() {
+        z.push((k + 1 == blocks.len()) as u8);
+        z.extend_from_slice(&(b.len() as u16).to_le_bytes());
+        z.extend_from_slice(&(!(b.len() as u16)).to_le_bytes());
+        z.extend_from_slice(b);
+    }
+    let (mut a, mut s) = (1u32, 0u32);
+    for &x in &raw {
+        a = (a + x as u32) % 65_521;
+        s = (s + a) % 65_521;
+    }
+    z.extend_from_slice(&((s << 16) | a).to_be_bytes());
+    let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+    let mut chunk = |t: &[u8], d: &[u8]| {
+        out.extend_from_slice(&(d.len() as u32).to_be_bytes());
+        let mut td = t.to_vec();
+        td.extend_from_slice(d);
+        out.extend_from_slice(&td);
+        out.extend_from_slice(&crc32(&td).to_be_bytes());
+    };
+    let mut ihdr = (w as u32).to_be_bytes().to_vec();
+    ihdr.extend_from_slice(&(h as u32).to_be_bytes());
+    ihdr.extend_from_slice(&[8, 2, 0, 0, 0]);
+    chunk(b"IHDR", &ihdr);
+    chunk(b"IDAT", &z);
+    chunk(b"IEND", &[]);
+    out
+}
+
+const SEA: [f64; 3] = [46.0, 84.0, 140.0];
+
+/// Light from the north-west, as a multiplier around 1.
+fn shade(l: &Land, x: usize, y: usize) -> f64 {
+    let n = l.size();
+    let e = |x: usize, y: usize| l.elevation[l.index(x, y)] as f64 / 100.0;
+    let dx = e((x + 1).min(n - 1), y) - e(x.saturating_sub(1), y);
+    let dy = e(x, (y + 1).min(n - 1)) - e(x, y.saturating_sub(1));
+    (0.85 - (dx + dy) / (l.config.cell_m as f64 * 3.0)).clamp(0.25, 1.25)
+}
+
+fn paint(l: &Land, colour: impl Fn(usize) -> [f64; 3]) -> Vec<u8> {
+    let n = l.size();
+    let mut img = Vec::with_capacity(n * n * 3);
+    for y in 0..n {
+        for x in 0..n {
+            let i = l.index(x, y);
+            let c = if l.is_sea(i) {
+                SEA
+            } else {
+                let s = shade(l, x, y);
+                colour(i).map(|v| v * s)
+            };
+            img.extend(c.map(|v| v.clamp(0.0, 255.0) as u8));
+        }
+    }
+    png(n, n, &img)
+}
+
+/// Height as colour (low green to high pale stone), with hill shading.
+pub fn relief(l: &Land) -> Vec<u8> {
+    let top = (*l.elevation.iter().max().unwrap()).max(1) as f64;
+    let low = (*l.elevation.iter().min().unwrap()).min(0) as f64;
+    paint(l, |i| {
+        let e = l.elevation[i] as f64;
+        if e < 0.0 {
+            // Dry land below sea level: a deep basin.
+            let t = e / low;
+            [150.0 - 40.0 * t, 130.0 - 30.0 * t, 100.0]
+        } else {
+            let t = e / top;
+            [
+                95.0 + 140.0 * t,
+                135.0 + 70.0 * t - 20.0 * t * t,
+                75.0 + 140.0 * t,
+            ]
+        }
+    })
+}
+
+/// Surface rock, with hill shading.
+pub fn rock(l: &Land) -> Vec<u8> {
+    paint(l, |i| match l.rock[i] {
+        Rock::Granite => [196.0, 120.0, 132.0],
+        Rock::Sandstone => [226.0, 160.0, 86.0],
+        Rock::Shale => [112.0, 112.0, 134.0],
+        Rock::Limestone => [226.0, 222.0, 196.0],
+        Rock::Basalt => [58.0, 56.0, 60.0],
+        Rock::Alluvium => [150.0, 196.0, 104.0],
+        Rock::Evaporite => [250.0, 250.0, 250.0],
+    })
+}

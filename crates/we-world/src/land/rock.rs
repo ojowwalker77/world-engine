@@ -1,0 +1,153 @@
+//! Rock types and what each one does to the land, water and soil above it.
+
+/// The rock at the surface of a cell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[repr(u8)]
+pub enum Rock {
+    /// Old hard crust under everything: rounded hills, little groundwater, thin poor soil.
+    Granite,
+    /// Holds water like a sponge; cliffs and slow springs.
+    Sandstone,
+    /// Clay and shale: soft, waterproof. Springs rise where it lies under limestone.
+    Shale,
+    /// Plateaus, gorges and caves. Swallows rain, which comes out far away at big springs.
+    Limestone,
+    /// Volcanic rock: fractured, very fertile once weathered.
+    Basalt,
+    /// River and basin sediment: flat floors, fans, deltas. The best farmland.
+    Alluvium,
+    /// Salt and gypsum left by lakes that dried in closed basins.
+    Evaporite,
+}
+
+impl Rock {
+    pub const ALL: [Rock; 7] = [
+        Rock::Granite,
+        Rock::Sandstone,
+        Rock::Shale,
+        Rock::Limestone,
+        Rock::Basalt,
+        Rock::Alluvium,
+        Rock::Evaporite,
+    ];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Rock::Granite => "granite",
+            Rock::Sandstone => "sandstone",
+            Rock::Shale => "shale",
+            Rock::Limestone => "limestone",
+            Rock::Basalt => "basalt",
+            Rock::Alluvium => "alluvium",
+            Rock::Evaporite => "evaporite",
+        }
+    }
+
+    /// How easily running water cuts it, relative to sandstone.
+    pub fn erodibility(self) -> f64 {
+        match self {
+            Rock::Granite => 0.45,
+            Rock::Sandstone => 1.0,
+            Rock::Shale => 2.2,
+            Rock::Limestone => 0.55,
+            Rock::Basalt => 0.5,
+            Rock::Alluvium => 3.0,
+            Rock::Evaporite => 3.0,
+        }
+    }
+
+    /// Steepest slope (rise over run) it holds before it slumps. Hard caprock keeps cliffs.
+    pub fn talus(self) -> f64 {
+        match self {
+            Rock::Granite => 1.0,
+            Rock::Sandstone => 1.2,
+            Rock::Shale => 0.35,
+            Rock::Limestone => 1.6,
+            Rock::Basalt => 1.0,
+            Rock::Alluvium => 0.12,
+            Rock::Evaporite => 0.12,
+        }
+    }
+
+    /// Share of water that sinks into the ground instead of running off, 0..1.
+    pub fn permeability(self) -> f64 {
+        match self {
+            Rock::Granite => 0.05,
+            Rock::Sandstone => 0.45,
+            Rock::Shale => 0.02,
+            Rock::Limestone => 0.7,
+            Rock::Basalt => 0.4,
+            Rock::Alluvium => 0.35,
+            Rock::Evaporite => 0.1,
+        }
+    }
+
+    /// Groundwater can travel through it.
+    pub fn aquifer(self) -> bool {
+        self.permeability() >= 0.3
+    }
+
+    /// How fast it weathers into soil, relative.
+    pub fn weathering(self) -> f64 {
+        match self {
+            Rock::Granite => 0.5,
+            Rock::Sandstone => 0.8,
+            Rock::Shale => 1.3,
+            Rock::Limestone => 0.6,
+            Rock::Basalt => 1.2,
+            Rock::Alluvium => 1.5,
+            Rock::Evaporite => 0.4,
+        }
+    }
+
+    /// Nutrients the rock gives its soil, 0..1.
+    pub fn nutrients(self) -> f64 {
+        match self {
+            Rock::Granite => 0.25,
+            Rock::Sandstone => 0.3,
+            Rock::Shale => 0.55,
+            Rock::Limestone => 0.6,
+            Rock::Basalt => 0.95,
+            Rock::Alluvium => 0.9,
+            Rock::Evaporite => 0.1,
+        }
+    }
+
+    /// Clay share of the soil it makes, percent.
+    pub fn clay(self) -> u8 {
+        match self {
+            Rock::Granite => 12,
+            Rock::Sandstone => 6,
+            Rock::Shale => 45,
+            Rock::Limestone => 30,
+            Rock::Basalt => 35,
+            Rock::Alluvium => 25,
+            Rock::Evaporite => 20,
+        }
+    }
+}
+
+/// Things worth digging up, placed by geology, never sprinkled. Bit flags on a cell.
+pub mod deposit {
+    /// Chert nodules weathering out of limestone.
+    pub const FLINT: u8 = 1 << 0;
+    /// Potter's clay in shale and in slow river bends.
+    pub const CLAY: u8 = 1 << 1;
+    /// Salt crusts in closed basins.
+    pub const SALT: u8 = 1 << 2;
+    /// Copper where a fault cuts old crust or volcanic rock.
+    pub const COPPER: u8 = 1 << 3;
+    /// Volcanic glass near the vent.
+    pub const OBSIDIAN: u8 = 1 << 4;
+    /// Tin in stream gravels below granite. Rare.
+    pub const TIN: u8 = 1 << 5;
+
+    pub const ALL: [(u8, &str); 6] = [
+        (FLINT, "flint"),
+        (CLAY, "clay"),
+        (SALT, "salt"),
+        (COPPER, "copper"),
+        (OBSIDIAN, "obsidian"),
+        (TIN, "tin"),
+    ];
+}
