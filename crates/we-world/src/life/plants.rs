@@ -52,7 +52,13 @@ pub enum Kind {
 }
 
 pub const KINDS: usize = 5;
-pub const ALL: [Kind; KINDS] = [Kind::Grass, Kind::Reed, Kind::Shrub, Kind::Oak, Kind::Willow];
+pub const ALL: [Kind; KINDS] = [
+    Kind::Grass,
+    Kind::Reed,
+    Kind::Shrub,
+    Kind::Oak,
+    Kind::Willow,
+];
 
 /// Which storey a kind fills.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -327,8 +333,10 @@ fn site(land: &Land) -> Site {
         soaked: (0..n)
             .map(|i| {
                 land.is_sea(i)
-                    || w.is(i, water::STREAM | water::POND | water::MARSH | water::SPRING)
-                        && !w.is(i, water::SEASONAL)
+                    || w.is(
+                        i,
+                        water::STREAM | water::POND | water::MARSH | water::SPRING,
+                    ) && !w.is(i, water::SEASONAL)
             })
             .collect(),
         ground: std::array::from_fn(|k| {
@@ -547,7 +555,8 @@ impl Plants {
         }
     }
 
-    /// Growth, spread, crowding and death over the last [`STEP_DAYS`].
+    /// Growth, spread, crowding and death since the last growth step.
+    #[allow(clippy::needless_range_loop)]
     fn grow(&mut self, s: &Site, day: Day, rng: &mut Rng) {
         let n = self.water.len();
         let side = (n as f64).sqrt() as usize;
@@ -638,7 +647,8 @@ impl Plants {
         for k in ALL {
             let c = self.get(k, i) as f64 / full;
             let t = k.traits();
-            f += c * t.burns
+            f += c
+                * t.burns
                 * match k {
                     Kind::Grass => 0.25 + 0.75 * dry,
                     _ => damp,
@@ -858,56 +868,5 @@ mod tests {
         };
         assert_eq!(hash(2), hash(2));
         assert_ne!(hash(2), hash(3));
-    }
-}
-
-#[cfg(test)]
-mod probe {
-    use super::*;
-    use crate::land::{LandConfig, LandPlugin};
-    use crate::weather::WeatherPlugin;
-    #[test]
-    #[ignore]
-    fn probe() {
-        let s = SimBuilder::new(1)
-            .add_plugin(LandPlugin { config: LandConfig::default() })
-            .add_plugin(WeatherPlugin::default())
-            .add_plugin(PlantsPlugin { config: PlantsConfig { spin_up_years: 60 } })
-            .build::<NoGame>();
-        let land = s.world().resource::<Land>();
-        let p = s.world().resource::<Plants>();
-        let site = s.world().resource::<Site>();
-        let n = land.size();
-        println!("temp_month {:?}", site.temp_month);
-        println!("rain_month {:?}", site.rain_month);
-        println!("pet {:?} pet_month {:?}", land.climate.pet[n*n/2], site.pet_month);
-        for &(x, y) in &[(10, 64), (30, 20), (64, 64), (100, 100), (120, 10), (60, 120), (20, 110)] {
-            let i = land.index(x, y);
-            println!("({x},{y}) elev {} slope {:.2} soil {}cm clay {} fert {} table {} holds {} wet {:.2} | {}",
-                land.elevation[i], land.slope(i), land.soil.depth[i], land.soil.clay[i], land.soil.fertility[i],
-                land.water.table[i], p.holds[i], p.wetness(i),
-                ALL.iter().map(|&k| format!("{} {} g{:.2} r{:.2}", k.traits().name, p.get(k,i), site.ground[k as usize][i], site.reach[k as usize][i])).collect::<Vec<_>>().join(", "));
-        }
-        let mut s = s;
-        for year in 0..20 {
-            let mut burned = 0;
-            let mut wet_jul = 0.0;
-            for d in 0..DAYS_PER_YEAR {
-                for _ in 0..24 { s.step(); }
-                let w = s.world().resource::<Weather>();
-                burned += w.burn.iter().filter(|&&b| b == 1).count();
-                if d == 200 {
-                    let p = s.world().resource::<Plants>();
-                    wet_jul = (0..p.water.len()).map(|i| p.wetness(i)).sum::<f64>() / p.water.len() as f64;
-                }
-            }
-            let p = s.world().resource::<Plants>();
-            let n = p.water.len() as f64;
-            println!("year {year} burned {burned} wetJul {wet_jul:.2} | {}", ALL.iter().map(|&k| format!("{} {:.0}%", k.traits().name, p.cover[k as usize].iter().map(|&c| c as f64).sum::<f64>() / n / 100.0)).collect::<Vec<_>>().join(" "));
-        }
-        let land = s.world().resource::<Land>();
-        let hist = |v: &Vec<u16>| { let mut h=[0;6]; for &x in v { h[(x as usize/50).min(5)]+=1;} h };
-        println!("soil depth hist (50cm bins) {:?}", hist(&land.soil.depth));
-        println!("table hist (50cm bins) {:?}", hist(&land.water.table));
     }
 }

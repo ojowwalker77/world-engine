@@ -9,7 +9,7 @@ the engine never imports it.
 ```
 crates/
   we-core/      time and ticks, stable ids, seeded random streams, commands, log, replay, hashes
-  we-world/     shared world plugins: `land` (rock, relief, streams, climate), and `drift`, placeholder walkers
+  we-world/     shared world plugins: `land` (rock, relief, streams, climate), `weather`, `life` (plants), and `drift`, placeholder walkers
   we-headless/  zero-player runner: no game, no graphics; replay tests live here
   we-scene/     what a view draws: per-cell heights and colours, a day-by-day history to scrub
   we-view/      Godot bridge (gdext): `ValleyView` and `WorldView` nodes, sim on its own thread
@@ -70,7 +70,7 @@ upstream (`upstream_ha`). Bigger presets are kept for later: a 2.5 km valley of 
 
 Each cell keeps its height (cm), surface rock, sediment (cm), flags (sea, fault, volcano,
 outlet, inlet), climate, water, soil and deposits. The patch or valley builds in about 0.3 s, a 256 x 256 Rift Coast in about 1.4 s.
-`--map DIR` on the headless runner writes `relief.png`, `rock.png`, `rain.png`, `heat.png`, `water.png` and `soil.png`.
+`--map DIR` on the headless runner writes `relief.png`, `rock.png`, `rain.png`, `heat.png`, `water.png` and `soil.png` (and `plants.png`).
 
 Land generation uses `f64` but only `+ - * /` and `sqrt`, which IEEE 754 rounds identically on
 every machine; no `sin`, `exp` or `powf`. Loops run in fixed order with nothing summed in
@@ -89,6 +89,35 @@ when a heavy day lifts the streams over low ground, landslides of soaked soil on
 and about one felt earthquake on the fault every 50 years. Today's values and events are in the
 `Weather` resource; `WeatherBias` lets a game shift rain, storm chance, wind, temperature and
 fire spread.
+
+Fire burns the `Fuel` on each cell. Plants write it as they grow and dry; without them it is the
+land's standing cover. A fire runs through the day and mostly dies down overnight, carrying on
+into the next day only when the danger is high; thin fuel barely carries it. On the patch, about
+a tenth of the ground burns in an average year, with a big fire every ten years or so.
+
+## Plants
+
+`PlantsPlugin` (needs the land and the weather) grows five kinds: grass, reeds, scrub, oak and
+willow. Each cell holds how much of it each kind covers. Nothing is placed: a kind spreads from
+its neighbours' seed (and a thin rain of seed from beyond the map) and grows wherever its needs
+are met.
+
+- **Water.** Each cell has a root-zone bucket sized by soil depth and texture. The day's rain
+  fills it; the sun and the plants on it draw it down; a shallow water table wicks up into it.
+  Deep roots drink from the water table itself.
+- **Warmth.** Nothing grows under 5 C; growth stalls in great heat.
+- **Soil.** Too thin for a kind's roots, poor or salty ground holds it back; waterlogged ground
+  drowns all but reeds and willow, which need it.
+- **Light.** Three layers: canopy (oak, willow) shades scrub, both shade the ground (grass,
+  reeds). Kinds in one layer share its room.
+- **Change.** Grass dries to gold in the summer drought and greens again with the rain. Fire
+  burns each kind back by how well it survives (oak bark, grass roots, willow barely). Gales
+  throw some tall trees, leaving gaps. Trees arrive one sapling at a time, so woods start patchy.
+
+A new world starts bare and is grown for `spin_up_years` (default 60) on the climate's average
+year, so it opens on plants that belong there (about 2 s more on a cloud x86 box; it runs once, when the world is made). The kinds
+are a table of traits (`TRAITS`), one row each. `--map DIR` also writes `plants.png`;
+`--plants YEARS` sets the spin-up.
 
 ## Determinism rules
 
@@ -127,7 +156,8 @@ orthographic camera snapped to whole pixels, with stepped zoom, banded light, le
 a tilt-shift blur. The `ValleyView` node runs the land and weather on a thread and records every
 day, so the timeline can be played and scrubbed; `we-scene` turns the land and each recorded day
 into what the view draws (heights, colours, and a small per-cell texture of cover, water, fire
-and greenness).
+and greenness). Scrub and trees stand on the ground as simple low-poly shapes, one per cell they
+cover, sized by how much of it they cover and scorched after a fire.
 
 ```
 ./scripts/valley.sh          # build the bridge (release) and copy it into godot/addons/

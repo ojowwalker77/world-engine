@@ -1,4 +1,4 @@
-//! `ValleyView`: the land and its weather on a sim thread, recorded day by day so the view can
+//! `ValleyView`: the land, its weather and its plants on a sim thread, recorded day by day so the view can
 //! play, pause and scrub through time. Plain Rust only in the thread, as in `snapshot.rs`.
 
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -10,6 +10,7 @@ use we_core::prelude::*;
 use we_scene::{Day, History, Scene};
 use we_world::land::LandPlugin;
 use we_world::land::climate::MONTH_NAMES;
+use we_world::life::plants::{Kind, Plants, PlantsPlugin};
 use we_world::weather::{Calendar, DAYS_PER_YEAR, Weather, WeatherEvent, WeatherPlugin};
 
 enum Control {
@@ -63,13 +64,17 @@ fn run(seed: u64, rx: Receiver<Control>, out: Arc<Mutex<Shared>>) {
     let mut sim: Sim<NoGame> = SimBuilder::new(seed)
         .add_plugin(LandPlugin::default())
         .add_plugin(WeatherPlugin::default())
+        .add_plugin(PlantsPlugin::default())
         .build();
     let per_day = sim.world().resource::<Calendar>().ticks_per_day.max(1) as u64;
     let scene = Arc::new(Scene::new(sim.world().resource::<we_world::land::Land>()));
     // Day 0. The thread keeps the full history and copies new days out.
     sim.run(1);
     let mut hist = History::default();
-    hist.record(sim.world().resource::<Weather>());
+    hist.record(
+        sim.world().resource::<Weather>(),
+        sim.world().get_resource::<Plants>(),
+    );
     if let Ok(mut s) = out.lock() {
         s.scene = Some(scene);
         s.history = hist.clone();
@@ -81,7 +86,10 @@ fn run(seed: u64, rx: Receiver<Control>, out: Arc<Mutex<Shared>>) {
                 let from = hist.len();
                 for _ in 0..n {
                     sim.run(per_day);
-                    hist.record(sim.world().resource::<Weather>());
+                    hist.record(
+                        sim.world().resource::<Weather>(),
+                        sim.world().get_resource::<Plants>(),
+                    );
                 }
                 let hash = sim.state_hash();
                 if let Ok(mut s) = out.lock() {
@@ -120,6 +128,8 @@ pub struct ValleyView {
     thread: Option<ValleyThread>,
     /// Days asked for but not yet recorded.
     asked: u32,
+    /// Ground height per cell in world units, as the view built it (for standing plants on).
+    ground: Vec<f32>,
     base: Base<Node>,
 }
 
@@ -130,6 +140,7 @@ impl INode for ValleyView {
             seed: 3,
             thread: None,
             asked: 0,
+            ground: Vec::new(),
             base,
         }
     }
@@ -277,6 +288,85 @@ impl ValleyView {
             out.set("events", &texts.to_variant());
         });
         out
+    }
+
+    /// The height of the ground under each cell in world units, as drawn. Plants stand on it.
+    #[func]
+    fn set_ground(&mut self, heights: PackedFloat32Array) {
+        self.ground = heights.to_vec();
+    }
+
+    /// Which plants a recorded day shows: days with the same number show the same plants
+    /// (0: none).
+    #[func]
+    fn get_plants_id(&self, day: i64) -> i64 {
+        self.with_day(day, |_, d| {
+            d.plants
+                .as_ref()
+                .map_or(0, |p| Arc::as_ptr(p) as usize as i64)
+        })
+        .unwrap_or(0)
+    }
+
+    /// Where to draw `kind` ("shrub", "oak", "willow") on a recorded day, as a MultiMesh buffer
+    /// (3D transforms with colours: 16 floats each). One per cell it stands on, scaled by how
+    /// much of the cell it covers, nudged and turned a little by the cell so rows do not line
+    /// up. Needs `set_ground` first.
+    #[func]
+    fn get_stands(&self, day: i64, kind: GString) -> PackedFloat32Array {
+        let want = match kind.to_string().as_str() {
+            "shrub" => Kind::Shrub,
+            "oak" => Kind::Oak,
+            "willow" => Kind::Willow,
+            _ => return PackedFloat32Array::new(),
+        };
+        let ground = &self.ground;
+        self.with_day(day, |s, d| {
+            let n = s.size;
+            let burn: Vec<u8> = d.burn.iter().collect();
+            let mut out = Vec::new();
+            for st in s.stands(d).into_iter().filter(|st| st.kind == want) {
+                let i = st.cell as usize;
+                let Some(&h) = ground.get(i) else { continue };
+                // A small hash of the cell for the nudge, turn, size and shade.
+                let mut z = (i as u32).wrapping_mul(0x9E37_79B9) ^ 0x5bd1_e995;
+                let mut next = || {
+                    z ^= z >> 15;
+                    z = z.wrapping_mul(0x2c1b_3c6d);
+                    z ^= z >> 12;
+                    (z & 0xffff) as f32 / 65535.0
+                };
+                let (dx, dz, turn, vary, shade) = (next(), next(), next(), next(), next());
+                let x = (i % n) as f32 - n as f32 * 0.5 + 0.5 + (dx - 0.5) * 0.45;
+                let zc = (i / n) as f32 - n as f32 * 0.5 + 0.5 + (dz - 0.5) * 0.45;
+                let k = (st.size as f32 / 255.0).sqrt() * (0.85 + 0.3 * vary);
+                let (c, sn) = {
+                    let a = turn * std::f32::consts::TAU;
+                    (a.cos(), a.sin())
+                };
+                // Basis = rotation about Y times scale; rows with the origin last.
+                out.extend_from_slice(&[c * k, 0.0, sn * k, x]);
+                out.extend_from_slice(&[0.0, k, 0.0, h]);
+                out.extend_from_slice(&[-sn * k, 0.0, c * k, zc]);
+                // Colour: a little variety, scorched after a fire.
+                let mut col = [0.9 + 0.2 * shade, 0.9 + 0.2 * shade, 0.9 + 0.2 * shade, 1.0];
+                let b = burn.get(i).copied().unwrap_or(0);
+                if b > 0 {
+                    let t = if b == 255 {
+                        1.0
+                    } else {
+                        1.0 - b as f32 / 240.0
+                    };
+                    // Toward charcoal brown: keep some red, lose most of the green.
+                    for (v, keep) in col[..3].iter_mut().zip([0.75, 0.3, 0.45]) {
+                        *v *= 1.0 - (1.0 - keep) * t;
+                    }
+                }
+                out.extend_from_slice(&col);
+            }
+            PackedFloat32Array::from(out.as_slice())
+        })
+        .unwrap_or_default()
     }
 
     /// World hash as hex, for checking two runs match.

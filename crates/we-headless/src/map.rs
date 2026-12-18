@@ -238,7 +238,11 @@ pub fn plants(l: &Land, p: &Plants, burn: Option<&[u8]>) -> Vec<u8> {
         let green = mix([112.0, 166.0, 72.0], [214.0, 184.0, 104.0], dry);
         c = mix(c, green, grass);
         c = mix(c, [72.0, 150.0, 120.0], reed);
-        c = mix(c, [110.0, 118.0, 56.0], p.get(Kind::Shrub, i) as f64 / full * 0.9);
+        c = mix(
+            c,
+            [110.0, 118.0, 56.0],
+            p.get(Kind::Shrub, i) as f64 / full * 0.9,
+        );
         let oak = p.get(Kind::Oak, i) as f64 / full;
         let willow = p.get(Kind::Willow, i) as f64 / full;
         c = mix(c, [38.0, 82.0, 40.0], oak * 0.95);

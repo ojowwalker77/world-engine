@@ -43,6 +43,9 @@ var cell_tex: ImageTexture
 var rain: CPUParticles3D
 var bolt: MeshInstance3D
 var bolt_mesh: ImmediateMesh
+## Scrub and trees, one MultiMesh per kind, rebuilt when the plants change.
+var stands := {}
+var shown_plants := -1
 
 var hud_date: Label
 var hud_weather: Label
@@ -347,6 +350,7 @@ func _build_terrain() -> void:
 	mi.mesh = mesh
 	mi.material_override = terrain_mat
 	sub.add_child(mi)
+	_build_stands()
 
 	var top_h := 0.0
 	for h in ground_h:
@@ -356,6 +360,72 @@ func _build_terrain() -> void:
 	focus = Vector3(0, top_h * 0.3, 0)
 	ready_built = true
 	_place_camera()
+
+
+## One mesh per kind of standing plant, in units of one cell, standing on y = 0: a crown (and a
+## trunk for trees). Low-poly on purpose; this is the plain view.
+func _build_stands() -> void:
+	view.set_ground(ground_h)
+	# kind: [crown radius, crown height, crown centre, trunk height, crown colour, trunk colour]
+	var kinds := {
+		"shrub": [0.5, 0.55, 0.22, 0.0, Color(0.42, 0.45, 0.22), Color()],
+		"oak": [0.75, 1.1, 1.35, 0.85, Color(0.17, 0.33, 0.15), Color(0.36, 0.27, 0.2)],
+		"willow": [0.5, 1.7, 1.45, 0.65, Color(0.55, 0.68, 0.45), Color(0.5, 0.45, 0.38)],
+	}
+	for k in kinds:
+		var spec: Array = kinds[k]
+		var am := ArrayMesh.new()
+		var crown := SphereMesh.new()
+		crown.radius = spec[0]
+		crown.height = spec[1]
+		crown.radial_segments = 7
+		crown.rings = 3
+		var st := SurfaceTool.new()
+		st.begin(Mesh.PRIMITIVE_TRIANGLES)
+		st.append_from(crown, 0, Transform3D(Basis(), Vector3(0, spec[2], 0)))
+		st.commit(am)
+		am.surface_set_material(0, _plant_mat(spec[4]))
+		if spec[3] > 0.0:
+			var trunk := CylinderMesh.new()
+			trunk.top_radius = 0.07
+			trunk.bottom_radius = 0.1
+			trunk.height = spec[3]
+			trunk.radial_segments = 5
+			trunk.rings = 0
+			st = SurfaceTool.new()
+			st.begin(Mesh.PRIMITIVE_TRIANGLES)
+			st.append_from(trunk, 0, Transform3D(Basis(), Vector3(0, spec[3] * 0.5, 0)))
+			st.commit(am)
+			am.surface_set_material(1, _plant_mat(spec[5]))
+		var mm := MultiMesh.new()
+		mm.transform_format = MultiMesh.TRANSFORM_3D
+		mm.use_colors = true
+		mm.mesh = am
+		var inst := MultiMeshInstance3D.new()
+		inst.multimesh = mm
+		sub.add_child(inst)
+		stands[k] = mm
+
+
+func _plant_mat(c: Color) -> ShaderMaterial:
+	var m := ShaderMaterial.new()
+	m.shader = load("res://valley/plant.gdshader")
+	m.set_shader_parameter("albedo", c)
+	return m
+
+
+func _show_stands(d: int) -> void:
+	var id: int = view.get_plants_id(d)
+	if id == shown_plants:
+		return
+	shown_plants = id
+	for k in stands:
+		var buf: PackedFloat32Array = view.get_stands(d, k)
+		var mm: MultiMesh = stands[k]
+		mm.instance_count = 0
+		mm.instance_count = buf.size() / 16
+		if buf.size() > 0:
+			mm.buffer = buf
 
 
 func _build_hud() -> void:
@@ -628,6 +698,7 @@ func _show_day(d: int, forward: bool) -> void:
 	if frame.size() != n * n * 4:
 		return
 	cell_tex.update(Image.create_from_data(n, n, false, Image.FORMAT_RGBA8, frame))
+	_show_stands(d)
 	var info: Dictionary = view.get_day(d)
 	shown_day = d
 	var month: int = info["month"]

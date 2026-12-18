@@ -301,7 +301,11 @@ impl Plugin for WeatherPlugin {
             .expect("WeatherPlugin needs LandPlugin added first");
         let vc = valley_climate(land);
         let n = land.size() * land.size();
-        let fuel = Fuel((0..n).map(|i| standing_cover(land, i).min(255) as u8).collect());
+        let fuel = Fuel(
+            (0..n)
+                .map(|i| standing_cover(land, i).min(255) as u8)
+                .collect(),
+        );
         let weather = Weather {
             burn: vec![0; n],
             rain_90: 1000,

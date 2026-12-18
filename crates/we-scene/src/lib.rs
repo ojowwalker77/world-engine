@@ -3,17 +3,24 @@
 //!
 //! Nothing here feeds back into the sim: it only reads. Colours, the greenness of the ground
 //! through the seasons and how long a flood stays visible are drawing choices, not world state,
-//! so they live here and not in `we-world`. Until the life layer adds plants, "cover" is what the
-//! soil and water could carry, and its colour follows the season's warmth and rain.
+//! so they live here and not in `we-world`. With plants loaded, the ground cover and its
+//! greenness are the grass and reeds the plants grew; without them, "cover" is what the soil and
+//! water could carry, and its colour follows the season's warmth and rain.
 //!
 //! A view uploads [`Scene::frame`] as a small RGBA texture, one texel per cell:
 //! - R: ground cover, 0 bare to 255 thick
 //! - G: water, see [`water_class`]
 //! - B: fire, 0 unburnt, 255 burning now, otherwise days since it burned (1..=240)
 //! - A: how green the cover is today, 0 dry gold to 255 lush
+//!
+//! Scrub and trees stand up off the ground, so they come separately: [`Scene::stands`] lists
+//! them for a day.
+
+use std::sync::Arc;
 
 use we_world::land::water::kind;
 use we_world::land::{Land, Rock};
+use we_world::life::plants::{FULL, Kind, Plants};
 use we_world::weather::{DAYS_PER_MONTH, Weather, WeatherEvent};
 
 /// Ranges of the G channel of a frame.
@@ -208,6 +215,14 @@ impl Scene {
             season *= 0.6;
         }
         let mut burn = day.burn.iter();
+        let plants = day
+            .plants
+            .as_ref()
+            .map(|p| (p.ground.iter(), p.green.iter()));
+        let (mut ground, mut leaf) = match plants {
+            Some((g, l)) => (Some(g), Some(l)),
+            None => (None, None),
+        };
         for i in 0..cells {
             let mut water = self.water[i][m];
             if day.flood_cm > 0
@@ -227,8 +242,98 @@ impl Scene {
             out[o + 1] = water;
             out[o + 2] = burn.next().unwrap_or(0);
             out[o + 3] = green.clamp(0.0, 255.0) as u8;
+            if let (Some(g), Some(l)) = (ground.as_mut(), leaf.as_mut()) {
+                out[o] = g.next().unwrap_or(0);
+                out[o + 3] = l.next().unwrap_or(0);
+            }
         }
         out
+    }
+}
+
+impl Scene {
+    /// Scrub and trees standing on the land on a recorded day: one per cell where a kind covers
+    /// at least a sixth of it (on a canopy cell, the commoner tree). Empty without plants.
+    pub fn stands(&self, day: &Day) -> Vec<Stand> {
+        let Some(p) = &day.plants else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        let min = 255 / 6;
+        let shrub: Vec<u8> = p.shrub.iter().collect();
+        let oak: Vec<u8> = p.oak.iter().collect();
+        let willow: Vec<u8> = p.willow.iter().collect();
+        for i in 0..self.size * self.size {
+            if shrub[i] >= min {
+                out.push(Stand {
+                    cell: i as u32,
+                    kind: Kind::Shrub,
+                    size: shrub[i],
+                });
+            }
+            let (kind, size) = if oak[i] >= willow[i] {
+                (Kind::Oak, oak[i])
+            } else {
+                (Kind::Willow, willow[i])
+            };
+            if size >= min {
+                out.push(Stand {
+                    cell: i as u32,
+                    kind,
+                    size,
+                });
+            }
+        }
+        out
+    }
+}
+
+/// A clump of scrub or a tree on a cell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stand {
+    pub cell: u32,
+    pub kind: Kind,
+    /// How much of the cell it covers, 0..=255.
+    pub size: u8,
+}
+
+/// The plants of one recorded day, one byte per cell per field. Days in a row with the same
+/// plants share one.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PlantFrame {
+    /// Grass and reeds, 0..=255.
+    pub ground: Rle,
+    /// How green the ground layer is, 0 dry gold to 255 lush.
+    pub green: Rle,
+    pub shrub: Rle,
+    pub oak: Rle,
+    pub willow: Rle,
+}
+
+impl PlantFrame {
+    pub fn new(p: &Plants) -> Self {
+        let n = p.water.len();
+        let b = |v: u32| (v * 255 / FULL as u32).min(255) as u8;
+        let ground: Vec<u8> = (0..n)
+            .map(|i| b(p.get(Kind::Grass, i) as u32 + p.get(Kind::Reed, i) as u32))
+            .collect();
+        let green: Vec<u8> = (0..n)
+            .map(|i| {
+                let grass = p.get(Kind::Grass, i) as u32;
+                let reed = p.get(Kind::Reed, i) as u32;
+                let fresh = 255 - p.dry[i] as u32;
+                ((grass * fresh + reed * 255).checked_div(grass + reed)).unwrap_or(fresh) as u8
+            })
+            .collect();
+        let kind =
+            |k: Kind| Rle::encode(&(0..n).map(|i| b(p.get(k, i) as u32)).collect::<Vec<_>>());
+        Self {
+            ground: Rle::encode(&ground),
+            green: Rle::encode(&green),
+            shrub: kind(Kind::Shrub),
+            oak: kind(Kind::Oak),
+            willow: kind(Kind::Willow),
+        }
     }
 }
 
@@ -321,6 +426,8 @@ pub struct Day {
     pub burning: u32,
     pub burn: Rle,
     pub events: Vec<WeatherEvent>,
+    /// The plants that day, if the world has them.
+    pub plants: Option<Arc<PlantFrame>>,
 }
 
 /// Every day the sim has run, in order, so a view can show any of them.
@@ -330,8 +437,15 @@ pub struct History {
 }
 
 impl History {
-    /// Record the weather's current day. Call once per new day.
-    pub fn record(&mut self, w: &Weather) {
+    /// Record the weather's current day (and the plants, if any). Call once per new day.
+    pub fn record(&mut self, w: &Weather, plants: Option<&Plants>) {
+        let plants = plants.map(|p| {
+            let f = PlantFrame::new(p);
+            match self.days.last().and_then(|d| d.plants.clone()) {
+                Some(last) if *last == f => last,
+                _ => Arc::new(f),
+            }
+        });
         let today_flood = w
             .events
             .iter()
@@ -358,6 +472,7 @@ impl History {
             burning: w.burn.iter().filter(|&&b| b == 255).count() as u32,
             burn: Rle::encode(&w.burn),
             events: w.events.clone(),
+            plants,
         });
     }
 
@@ -408,7 +523,7 @@ mod tests {
         let per_day = 24;
         for _ in 0..360 {
             sim.run(per_day);
-            h.record(sim.world().resource::<Weather>());
+            h.record(sim.world().resource::<Weather>(), None);
         }
         assert_eq!(h.len(), 360);
         let f = scene.frame(&h.days[100]);
@@ -417,5 +532,43 @@ mod tests {
         let lo = scene.season_green.iter().min().unwrap();
         let hi = scene.season_green.iter().max().unwrap();
         assert!(hi - lo > 100, "{:?}", scene.season_green);
+    }
+
+    #[test]
+    fn plants_show_as_ground_cover_and_stands() {
+        use we_world::life::plants::{PlantsConfig, PlantsPlugin};
+        let mut sim: Sim<NoGame> = SimBuilder::new(3)
+            .add_plugin(LandPlugin {
+                config: we_world::land::LandConfig {
+                    size: 48,
+                    erosion_steps: 30,
+                    ..Default::default()
+                },
+            })
+            .add_plugin(WeatherPlugin::default())
+            .add_plugin(PlantsPlugin {
+                config: PlantsConfig { spin_up_years: 30 },
+            })
+            .build();
+        let scene = Scene::new(sim.world().resource::<Land>());
+        let mut h = History::default();
+        for _ in 0..30 {
+            sim.run(24);
+            let w = sim.world().resource::<Weather>();
+            h.record(w, sim.world().get_resource::<Plants>());
+        }
+        // Plants change when they grow (every few days), so most days share a frame.
+        let distinct = h
+            .days
+            .windows(2)
+            .filter(|d| !Arc::ptr_eq(d[0].plants.as_ref().unwrap(), d[1].plants.as_ref().unwrap()))
+            .count();
+        assert!((3..15).contains(&distinct), "{distinct}");
+        let stands = scene.stands(&h.days[29]);
+        assert!(stands.iter().any(|s| s.kind == Kind::Oak), "oaks");
+        assert!(stands.iter().any(|s| s.kind == Kind::Shrub), "scrub");
+        let f = scene.frame(&h.days[29]);
+        let covered = f.chunks(4).filter(|t| t[0] > 128).count();
+        assert!(covered > scene.size * scene.size / 3, "{covered}");
     }
 }
