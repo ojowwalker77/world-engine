@@ -163,6 +163,9 @@ pub mod flag {
     pub const OUTLET: u8 = 1 << 3;
     /// A brook from beyond the map comes in here.
     pub const INLET: u8 = 1 << 4;
+    /// Fresh cracks a quake opened beside the fault. Groundwater coming down the valley from
+    /// beyond the map rises through them until they seal again.
+    pub const CRACKED: u8 = 1 << 5;
 }
 
 /// The generated land. Read-only for now; slow change (erosion in play, floods moving rivers)
@@ -187,6 +190,11 @@ pub struct Land {
     pub soil: soil::Soil,
     /// [`rock::deposit`] flags: flint, clay, salt, copper, obsidian, tin.
     pub deposits: Vec<u8>,
+    /// Counts the times the ground changed shape after it was made (a quake's step, a new
+    /// ash bed). Whatever keeps its own copy of the land's facts redoes it when this moves.
+    pub reshaped: u32,
+    /// Days until the fresh cracks of the last quake seal (0: none open).
+    pub cracks_open_days: u32,
 }
 
 impl Land {
@@ -234,12 +242,22 @@ impl Land {
             water: water::Water::default(),
             soil: soil::Soil::default(),
             deposits: Vec::new(),
+            reshaped: 0,
+            cracks_open_days: 0,
         };
         land.climate = climate::climate(&land);
         land.water = water::water(&land);
         land.soil = soil::soil(&land);
         land.deposits = soil::deposits(&land, rng);
         land
+    }
+
+    /// The ground moved (a quake, a new ash bed): work out its water again on the new shape,
+    /// and tell the land's readers. Climate and soil stay as they are: a step of centimetres
+    /// to a metre does not change the weather, and the soil moves with the ground.
+    pub fn reshaped(&mut self) {
+        self.water = water::water(self);
+        self.reshaped += 1;
     }
 
     /// Cells per side.
@@ -306,6 +324,8 @@ impl Land {
         self.water.hash_into(h);
         self.soil.hash_into(h);
         h.write(&self.deposits);
+        h.u32(self.reshaped);
+        h.u32(self.cracks_open_days);
     }
 }
 

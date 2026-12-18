@@ -17,6 +17,8 @@
 //! A year is 12 months of 30 days. Same determinism rule as the land: `+ - * / sqrt`, one seeded
 //! stream, fixed order, integers stored.
 
+use crate::ash::{self, Ash};
+use crate::fault;
 use crate::land::Land;
 use crate::land::grid::Grid;
 use crate::land::water::kind;
@@ -122,6 +124,35 @@ pub enum WeatherEvent {
     DustStorm {
         cells: u32,
     },
+    /// Ash from a volcano beyond the map fell on the land, this deep (tenths of mm). Card
+    /// games know it as `ash_fall`.
+    AshFall {
+        tenths_mm: u32,
+    },
+    /// A quake broke the ground along the fault: the low side dropped this far against the
+    /// high side (cm), and this many cells newly carry springs.
+    FaultSlip {
+        offset_cm: u32,
+        new_springs: u32,
+    },
+}
+
+impl WeatherEvent {
+    /// The event's name as games and card sets know it.
+    pub fn key(&self) -> &'static str {
+        match self {
+            WeatherEvent::LightningStrike { .. } => "lightning_strike",
+            WeatherEvent::FireStarted { .. } => "fire_started",
+            WeatherEvent::Flood { .. } => "flood",
+            WeatherEvent::Landslide { .. } => "landslide",
+            WeatherEvent::Quake { .. } => "quake",
+            WeatherEvent::DroughtBegan => "drought_began",
+            WeatherEvent::DroughtEnded => "drought_ended",
+            WeatherEvent::AshFall { .. } => "ash_fall",
+            WeatherEvent::FaultSlip { .. } => "fault_slip",
+            WeatherEvent::DustStorm { .. } => "dust_storm",
+        }
+    }
 }
 
 /// What games can push on: shifts added to the day's odds. Zero is the land's own weather.
@@ -137,6 +168,12 @@ pub struct WeatherBias {
     pub temperature: i32,
     /// How readily fire spreads, permille (+1000 is twice as fast).
     pub fire_spread: i32,
+    /// Chance of an ash fall, permille (+1000 is twice as often). Only where there are
+    /// volcanoes to send it.
+    pub ash_fall: i32,
+    /// Chance of a quake on the fault, permille (+1000 is twice as often). Only where there
+    /// is a fault.
+    pub quake: i32,
 }
 
 /// Today's weather and the state it carries from day to day.
@@ -200,6 +237,8 @@ pub struct Weather {
     /// less than [`Weather::flood_rise`] above its stream, scaled by the cell's share of the
     /// rain; the stream itself is not flood.
     pub flood: Vec<u16>,
+    /// Volcanic ash in the air, on the ground and in the soil.
+    pub ash: Ash,
     /// What happened today.
     pub events: Vec<WeatherEvent>,
 }
@@ -244,6 +283,7 @@ impl Weather {
         for d in &self.snow {
             h.u32(*d as u32);
         }
+        self.ash.hash_into(h);
         h.u64(self.events.len() as u64);
         for e in &self.events {
             h.str(&format!("{e:?}"));
@@ -294,6 +334,9 @@ struct ValleyClimate {
     warmth: Vec<[i16; 12]>,
     /// Cells on the fault, where quakes start.
     faults: Vec<usize>,
+    /// Felt quakes (magnitude 4 and up) on the fault per 50 years: one, plus one for every
+    /// 10 m the fault has already thrown the ground (a tall scarp is a fault that moves often).
+    quakes_per_50_years: u32,
     /// Where the wind mostly comes from: the west (6) in the middle latitudes, the east (2)
     /// in the tropics, where the trade winds blow toward the equator's rising air.
     prevailing: u8,
@@ -407,6 +450,7 @@ fn valley_climate(land: &Land) -> ValleyClimate {
         faults: (0..n)
             .filter(|&i| land.has(i, crate::land::flag::FAULT))
             .collect(),
+        quakes_per_50_years: 1 + (fault::throw_m(land) / 10.0) as u32,
         prevailing: if land.config.latitude < 28 { 2 } else { 6 },
     }
 }
@@ -448,6 +492,7 @@ impl Plugin for WeatherPlugin {
             wind_here: vec![0; n],
             dust: vec![0; n],
             flood: vec![0; n],
+            ash: Ash::new(land),
             rain_90: 1000,
             ..Default::default()
         };
@@ -516,6 +561,20 @@ fn next_day(
     };
     w.rain = (amount * 10.0).round() as u32;
 
+    // Ash from beyond the map: only where volcanoes are near enough to send it.
+    if w.ash.province > 0.0 {
+        let odds = Stat::new(w.ash.province * ash::FALLS_PER_YEAR / DAYS_PER_YEAR as f64)
+            .with("game", Op::Percent(bias.ash_fall as f64 / 1000.0))
+            .value();
+        if (rng.unit_f32() as f64) < odds {
+            let mm = ash::fall_mm(exponential(rng));
+            ash::fall(&mut w.ash, land, mm);
+            w.events.push(WeatherEvent::AshFall {
+                tenths_mm: (mm * 10.0).round() as u32,
+            });
+        }
+    }
+
     // Temperature: the month's mean, slid toward the next, plus a drifting anomaly.
     let f = (w.day % DAYS_PER_MONTH) as f64 / DAYS_PER_MONTH as f64;
     let base = vc.temp[m]
@@ -525,6 +584,8 @@ fn next_day(
     let wet_cool = if w.wet { 15.0 } else { 0.0 };
     w.temperature = Stat::new((base - wet_cool).round())
         .with("anomaly", Op::Add(w.anomaly as f64))
+        // Ash in the air shades the ground: up to 4 °C cooler under a thick cloud.
+        .with("ash veil", Op::Add((-(w.ash.sky as f64) * 0.04).round()))
         .with("game", Op::Add(bias.temperature as f64))
         .value() as i32;
 
@@ -648,7 +709,12 @@ fn next_day(
     burn(w, land, &fuel.0, rng);
     flood(w, land, &vc);
     dust(w, land, plants.as_deref());
-    slides_and_quakes(w, land, &vc, rng);
+    slides_and_quakes(w, land, &vc, bias.quake, rng);
+    fault::seal(land);
+    let settled = ash::day(&mut w.ash, land, w.rain);
+    if settled.new_tuff > 0 {
+        land.reshaped();
+    }
 }
 
 /// Wind near the ground, m/s, below which no grain moves even on the loosest dry soil.
@@ -902,11 +968,19 @@ fn flood_depth(rise: u16, share: f64, level: u32) -> u16 {
 }
 
 /// Soaked soil on steep ground can slide; the fault sometimes slips, shaking slopes loose.
-fn slides_and_quakes(w: &mut Weather, land: &mut Land, vc: &ValleyClimate, rng: &mut Rng) {
+fn slides_and_quakes(
+    w: &mut Weather,
+    land: &mut Land,
+    vc: &ValleyClimate,
+    push: i32,
+    rng: &mut Rng,
+) {
     let g = Grid { n: land.size() };
-    // About one felt quake (magnitude 4+) on the fault every 50 years.
     let mut shaken: Option<(usize, f64)> = None;
-    if !vc.faults.is_empty() && rng.below(DAYS_PER_YEAR * 50) == 0 {
+    let rate = Stat::new(vc.quakes_per_50_years as f64)
+        .with("game", Op::Percent(push as f64 / 1000.0))
+        .value();
+    if !vc.faults.is_empty() && (rng.below(DAYS_PER_YEAR * 50) as f64) < rate {
         let cell = vc.faults[rng.below(vc.faults.len() as u32) as usize];
         // Gutenberg-Richter: each step up in magnitude is ten times rarer.
         let mag = 4.0 + exponential(rng) / std::f64::consts::LN_10;
@@ -915,6 +989,12 @@ fn slides_and_quakes(w: &mut Weather, land: &mut Land, vc: &ValleyClimate, rng: 
             magnitude: (mag * 10.0).round() as u32,
         });
         shaken = Some((cell, mag));
+        if let Some(slip) = fault::slip(land, cell, mag) {
+            w.events.push(WeatherEvent::FaultSlip {
+                offset_cm: slip.offset_cm,
+                new_springs: slip.new_springs,
+            });
+        }
     }
     let rain_mm = w.rain as f64 / 10.0;
     if rain_mm < 50.0 && shaken.is_none() {
@@ -1122,6 +1202,76 @@ mod tests {
             }
         }
         assert!(flooded, "no flood in three years");
+    }
+
+    fn rift(seed: u64) -> Sim<NoGame> {
+        SimBuilder::new(seed)
+            .add_plugin(LandPlugin {
+                config: LandConfig {
+                    size: 64,
+                    erosion_steps: 60,
+                    ..LandConfig::rift_floor()
+                },
+            })
+            .add_plugin(WeatherPlugin {
+                calendar: Calendar { ticks_per_day: 1 },
+            })
+            .build()
+    }
+
+    #[test]
+    fn ash_falls_on_the_rift_dims_the_sun_and_is_known_as_ash_fall() {
+        let mut s = rift(3);
+        // A game pushes the odds hard, so a fall comes soon.
+        s.world_mut().resource_mut::<WeatherBias>().ash_fall = 2_000_000;
+        let mut fell = None;
+        for _ in 0..DAYS_PER_YEAR {
+            s.step();
+            let w = s.world().resource::<Weather>();
+            if let Some(e) = w.events.iter().find(|e| e.key() == "ash_fall") {
+                fell = Some((*e, w.ash.sky));
+                break;
+            }
+        }
+        let (e, sky) = fell.expect("an ash fall");
+        assert!(matches!(e, WeatherEvent::AshFall { tenths_mm } if tenths_mm >= 5));
+        assert!(sky >= 200, "{sky}");
+        let w = s.world().resource::<Weather>();
+        let land = s.world().resource::<Land>();
+        let lying = (0..land.size() * land.size())
+            .filter(|&i| w.ash.lying[i] > 0)
+            .count();
+        assert!(lying > land.size() * land.size() / 2);
+    }
+
+    #[test]
+    fn no_ash_where_there_are_no_volcanoes() {
+        let mut s = sim(4);
+        s.world_mut().resource_mut::<WeatherBias>().ash_fall = 2_000_000;
+        for _ in 0..DAYS_PER_YEAR {
+            s.step();
+            let w = s.world().resource::<Weather>();
+            assert!(!w.events.iter().any(|e| e.key() == "ash_fall"));
+        }
+    }
+
+    #[test]
+    fn the_rift_fault_slips_and_steps_the_ground() {
+        let mut s = rift(5);
+        s.world_mut().resource_mut::<WeatherBias>().quake = 5_000_000;
+        let before = s.world().resource::<Land>().elevation.clone();
+        let mut slipped = false;
+        for _ in 0..DAYS_PER_YEAR * 2 {
+            s.step();
+            let w = s.world().resource::<Weather>();
+            if w.events.iter().any(|e| e.key() == "fault_slip") {
+                slipped = true;
+            }
+        }
+        assert!(slipped, "no quake broke the surface");
+        let land = s.world().resource::<Land>();
+        assert!(land.reshaped > 0);
+        assert_ne!(land.elevation, before);
     }
 
     #[test]

@@ -31,6 +31,9 @@ pub mod kind {
     pub const SODA: u8 = 1 << 6;
 }
 
+/// Share of the groundwater coming from beyond the map that one fresh crack brings up.
+const CRACK_SHARE: f64 = 0.02;
+
 /// Seconds in an average month.
 const MONTH_S: f64 = 30.4375 * 86_400.0;
 
@@ -298,6 +301,43 @@ pub fn water(land: &Land) -> Water {
         }
     }
 
+    // Groundwater from beyond the map comes down the valley's floor. Fresh cracks a quake
+    // opened tap it: each takes a share and brings it up as a spring, at most half of it all
+    // between them; the rest still reaches the brook where it comes in. A crack's water keeps
+    // the upland's rhythm and salt.
+    let cracks: Vec<usize> = (0..g.len())
+        .filter(|&i| land.has(i, super::flag::CRACKED) && !land.is_sea(i))
+        .collect();
+    let mut cracked = vec![0.0f64; g.len()];
+    if !cracks.is_empty() {
+        let regional: f64 = emerge.iter().map(|e| e.iter().sum::<f64>() / 12.0).sum();
+        let tapped = (regional * CRACK_SHARE * cracks.len() as f64).min(regional * 0.5);
+        if regional > 0.0 {
+            let frac = tapped / regional;
+            let each = frac / cracks.len() as f64;
+            let mut month = [0.0f64; 12];
+            for e in emerge.iter_mut() {
+                for m in 0..12 {
+                    month[m] += e[m];
+                    e[m] *= 1.0 - frac;
+                }
+            }
+            for s in emerge_salt.iter_mut() {
+                s[0] *= 1.0 - frac;
+                s[1] *= 1.0 - frac;
+            }
+            for &c in &cracks {
+                for m in 0..12 {
+                    emerge[c][m] += month[m] * each;
+                }
+                let mean = regional * each;
+                emerge_salt[c][0] += mean * upland_solutes;
+                emerge_salt[c][1] += mean * upland_soda;
+                cracked[c] += mean;
+            }
+        }
+    }
+
     // 2. Groundwater follows the slope through rock that lets it pass. Where it runs into
     //    rock that does not (or a fault), it comes up as a spring. Where it reaches a stream it
     //    feeds it from below. Upstream first. It keeps the salt of the rock it soaked into.
@@ -312,7 +352,7 @@ pub fn water(land: &Land) -> Water {
             [salt, if soda_rock(i) { salt } else { 0.0 }]
         })
         .collect();
-    let mut spring = vec![0.0f64; g.len()];
+    let mut spring = cracked;
     for &i in d.order.iter().rev() {
         let r = d.to[i];
         let carried = ground[i];

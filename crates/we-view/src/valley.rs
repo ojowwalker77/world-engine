@@ -181,6 +181,13 @@ fn event_text(e: &WeatherEvent, size: u32) -> String {
         }
         WeatherEvent::DroughtBegan => "A drought began".into(),
         WeatherEvent::DroughtEnded => "The drought broke".into(),
+        WeatherEvent::AshFall { tenths_mm } => {
+            format!("Ash fell, {:.1} mm deep", tenths_mm as f64 / 10.0)
+        }
+        WeatherEvent::FaultSlip {
+            offset_cm,
+            new_springs,
+        } => format!("The fault slipped {offset_cm} cm; {new_springs} new springs"),
         WeatherEvent::DustStorm { cells } => format!("The wind raised dust off {cells} cells"),
     }
 }
