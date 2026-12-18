@@ -258,7 +258,7 @@ impl ValleyView {
     fn start_valley(&mut self) {
         self.thread = None;
         self.asked = 0;
-        let mut land = if self.land.to_string() == "rift_floor" {
+        let mut land = if self.land == "rift_floor" {
             LandConfig::rift_floor()
         } else {
             LandConfig::patch()

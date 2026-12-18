@@ -281,6 +281,7 @@ struct Plan {
 /// tilting south, the stream leaving at the south edge, and a small fault crossing it.
 /// The valley's broad shape is old (an older, bigger river cut it); the present stream and
 /// its side gullies are carved into it by the erosion steps, with slow uplift keeping pace.
+#[allow(clippy::needless_range_loop)]
 fn valley(
     g: Grid,
     lift_max: f64,
@@ -331,6 +332,7 @@ fn valley(
 
 /// A region tens of kilometres across: sea on the west, an upland rising to a wobbly fault, a
 /// sinking rift floor beyond it, a far shoulder, and a volcano.
+#[allow(clippy::needless_range_loop)]
 fn rift_coast(g: Grid, lift_max: f64, rough: &[f64], rng: &mut Rng) -> Plan {
     let n = g.n;
     let nf = n as f64;
@@ -392,6 +394,7 @@ fn rift_coast(g: Grid, lift_max: f64, rough: &[f64], rng: &mut Rng) -> Plan {
 /// A river comes in from the north along the floor. Water leaves over a low sill at the south
 /// end, so the floor holds a lake if the river brings more than the sun takes, and a salt pan
 /// if it does not.
+#[allow(clippy::needless_range_loop)]
 fn rift_floor(
     g: Grid,
     lift_max: f64,
