@@ -16,6 +16,11 @@ uniform vec3 bed : source_color = vec3(0.50, 0.55, 0.42);
 uniform vec3 soil : source_color = vec3(0.40, 0.27, 0.18);
 // The sim's bare-ground colour per cell (soil, or rock where it is thin), over the window.
 uniform sampler2D soil_tex : source_color, filter_linear, repeat_disable;
+// The sim's soil kind per cell (R = kind / 255: 3 red earth, 4 black clay, 5 river silt,
+// 6 salt crust, 7 soda crust, 8 calcrete), over the same window.
+uniform sampler2D soil_kind_tex : filter_nearest, repeat_disable;
+// 1 draws the bare soil everywhere, as if every plant were lifted off (the --soil view).
+uniform float soil_only = 0.0;
 uniform vec2 origin = vec2(-28.0);
 uniform float span = 56.0;
 // 0 draws stone faces bare, for looking at a rock on its own.
@@ -46,21 +51,6 @@ void vertex() {
 	kind = COLOR.a;
 }
 
-vec3 grass_top(vec3 c) {
-	// c: r cover, g greenness, b wet.
-	vec2 t = floor(wp.xz / 0.05);
-	float n = hash(t);
-	float patch = vnoise(wp.xz * 0.45) * 0.65 + vnoise(wp.xz * 1.7) * 0.35;
-	vec3 base = mix(dry_grass, lush_grass, clamp(c.g * 1.1 - 0.05, 0.0, 1.0));
-	base = mix(base, gold, smoothstep(0.55, 0.8, patch) * 0.55);
-	base = mix(base, deep_grass, smoothstep(0.42, 0.2, patch) * 0.5 + c.b * 0.35);
-	vec3 col = base * (n < 0.33 ? 0.86 : (n < 0.8 ? 1.0 : 1.12));
-	// Bare ground where the grass is thin: the sim's soil, or its rock where soil is thin.
-	vec3 ground = texture(soil_tex, (wp.xz - origin) / span).rgb;
-	float bare = smoothstep(0.35, 0.05, c.r + (n - 0.5) * 0.15);
-	col = mix(col, ground * (0.88 + 0.24 * n), bare);
-	return col;
-}
 
 vec2 hash2(vec2 p) {
 	return vec2(hash(p), hash(p + vec2(17.3, 41.9)));
@@ -142,6 +132,86 @@ vec3 salt_crust() {
 	return mix(plate, salt_white * 1.06, rim);
 }
 
+// The soil kind under a point. Looked up a little off, by smooth noise, so the borders between
+// kinds wander like real ones instead of following the 4 m sim cells.
+float soil_kind() {
+	vec2 j = vec2(vnoise(wp.xz * 0.6), vnoise(wp.xz * 0.6 + 19.1)) - 0.5;
+	return floor(texture(soil_kind_tex, (wp.xz + j * 3.0 - origin) / span).r * 255.0 + 0.5);
+}
+
+// Distance to the nearest crack in a net of polygons `size` m across (cellular noise).
+float cracks(float size, out vec2 id) {
+	vec2 p = (floor(wp.xz / 0.05) * 0.05 + 0.025) / size;
+	vec2 cell = floor(p);
+	float f1 = 9.0;
+	float f2 = 9.0;
+	for (int j = -1; j <= 1; j++) {
+		for (int i = -1; i <= 1; i++) {
+			vec2 cc = cell + vec2(float(i), float(j));
+			vec2 o = cc + 0.15 + 0.7 * hash2(cc);
+			float d = length(p - o);
+			if (d < f1) { f2 = f1; f1 = d; id = cc; }
+			else if (d < f2) { f2 = d; }
+		}
+	}
+	return f2 - f1;
+}
+
+// Bare soil in the grain of its kind. `wet` is how wet the top is (0..1), `n` a 5 cm speckle.
+vec3 soil_face(vec3 ground, float wet, float n) {
+	float k = soil_kind();
+	vec3 col = ground * (0.88 + 0.24 * n);
+	if (abs(k - 3.0) < 0.5) {
+		// Red earth: loose crumbs, a few darker clods.
+		float clod = step(0.82, hash(floor(wp.xz / 0.15)));
+		col = ground * (0.84 + 0.3 * n) * (1.0 - 0.18 * clod);
+	} else if (abs(k - 4.0) < 0.5) {
+		// Black clay: dry, it splits into plates with deep dark cracks; wet, it swells shut
+		// into a smooth dark sheen.
+		vec2 id;
+		float e = cracks(0.55, id);
+		float gap = 1.0 - smoothstep(0.03, 0.08, e);
+		vec3 plate = ground * (0.9 + 0.2 * hash(id)) * (0.95 + 0.1 * n);
+		vec3 dry = mix(plate * 1.12, ground * 0.25, gap);
+		vec3 sticky = ground * 0.72 * (0.96 + 0.06 * n);
+		col = mix(dry, sticky, smoothstep(0.45, 0.75, wet));
+	} else if (abs(k - 5.0) < 0.5) {
+		// River silt: fine and even, in faint bands where floods laid it down.
+		float band = vnoise(vec2(wp.x * 0.4, wp.z * 3.0));
+		col = ground * (0.92 + 0.08 * n) * (0.94 + 0.12 * band);
+	} else if (abs(k - 6.0) < 0.5) {
+		col = salt_crust();
+	} else if (abs(k - 7.0) < 0.5) {
+		// Soda: the same crust, greyer, the plates stained with the ground's own colour.
+		col = mix(salt_crust(), ground, 0.35);
+	} else if (abs(k - 8.0) < 0.5) {
+		// Calcrete: chalky ground with pale lumps of the hard pan breaking through.
+		float lump = hash(floor(wp.xz / 0.1));
+		float sides = hash(floor(wp.xz / 0.1) + vec2(0.0, 1.0));
+		col = ground * (0.9 + 0.16 * n);
+		if (lump > 0.86) col = vec3(0.95, 0.93, 0.86) * (0.92 + 0.1 * n);
+		else if (sides > 0.86) col *= 0.82;
+	}
+	return col;
+}
+
+vec3 grass_top(vec3 c) {
+	// c: r cover, g greenness, b wet.
+	vec2 t = floor(wp.xz / 0.05);
+	float n = hash(t);
+	float patch = vnoise(wp.xz * 0.45) * 0.65 + vnoise(wp.xz * 1.7) * 0.35;
+	vec3 base = mix(dry_grass, lush_grass, clamp(c.g * 1.1 - 0.05, 0.0, 1.0));
+	base = mix(base, gold, smoothstep(0.55, 0.8, patch) * 0.55);
+	base = mix(base, deep_grass, smoothstep(0.42, 0.2, patch) * 0.5 + c.b * 0.35);
+	vec3 col = base * (n < 0.33 ? 0.86 : (n < 0.8 ? 1.0 : 1.12));
+	// Bare ground where the grass is thin: the sim's soil, or its rock where soil is thin,
+	// in the grain of its soil kind.
+	vec3 ground = soil_face(texture(soil_tex, (wp.xz - origin) / span).rgb, c.b, n);
+	float bare = soil_only > 0.5 ? 1.0 : smoothstep(0.35, 0.05, c.r + (n - 0.5) * 0.15);
+	col = mix(col, ground, bare);
+	return col;
+}
+
 void fragment() {
 	vec3 c = COLOR.rgb;
 	vec3 col;
@@ -187,7 +257,9 @@ void fragment() {
 		// The cut sides of the block: soil over rock.
 		float below_top = UV.x - wp.y;
 		float n = hash(floor(vec2((abs(wn.x) > 0.5 ? wp.z : wp.x), wp.y) / 0.12));
-		col = below_top < 0.12 ? lush_grass : (below_top < 1.0 ? soil : stone_dark * 0.8);
+		vec3 earth = texture(soil_tex, (wp.xz - origin) / span).rgb * 0.8;
+		vec3 turf = soil_only > 0.5 ? earth : lush_grass;
+		col = below_top < 0.12 ? turf : (below_top < 1.0 ? earth : stone_dark * 0.8);
 		// On a salt flat the crust caps the step, over the grey mud it formed on.
 		if (salt > 0.5) col = below_top < 0.12 ? salt_white * 0.92 : salt_dust * 0.85;
 		col *= 0.85 + 0.2 * n;

@@ -187,6 +187,7 @@ fn main() -> ExitCode {
             ("heat.png", map::heat(land)),
             ("water.png", map::water(land)),
             ("soil.png", map::soil(land)),
+            ("soil-kinds.png", map::soil_kinds(land)),
         ];
         let mut all = all.to_vec();
         const MONTHS: [&str; 12] = [

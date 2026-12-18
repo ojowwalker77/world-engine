@@ -215,7 +215,9 @@ fn golden_world_hash() {
 // stands over each cell's ground), when floods became water standing on each cell (the
 // weather keeps the flood draining away), and when the wind got a field per cell (slower in
 // the lee, faster on crests) that fire spreads by, and when plants got an age (each kind's
-// mean age per cell, which sets how big its plants are drawn), and when water went month by
-// month: groundwater drains out at its rock's pace, dry-country streams lose water into their
-// beds, ponds rise and fall and carry salt (salinity per cell per month).
-const GOLDEN: &str = "6d4a41d1f187cded";
+// mean age per cell, which sets how big its plants are drawn), and when every cell's soil got
+// a kind from its parent rock and history (river silt, red earth, calcrete...) that sets how
+// rain soaks in and drains away, and when water went month by month: groundwater drains out
+// at its rock's pace, dry-country streams lose water into their beds, ponds rise and fall and
+// carry salt (salinity per cell per month).
+const GOLDEN: &str = "a8cff9a3b9e0af70";
