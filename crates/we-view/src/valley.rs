@@ -181,6 +181,7 @@ fn event_text(e: &WeatherEvent, size: u32) -> String {
         }
         WeatherEvent::DroughtBegan => "A drought began".into(),
         WeatherEvent::DroughtEnded => "The drought broke".into(),
+        WeatherEvent::DustStorm { cells } => format!("The wind raised dust off {cells} cells"),
     }
 }
 

@@ -214,5 +214,6 @@ fn golden_world_hash() {
 // drop their leaves in the cold, when the land's water got a level per month (how high it
 // stands over each cell's ground), when floods became water standing on each cell (the
 // weather keeps the flood draining away), and when the wind got a field per cell (slower in
-// the lee, faster on crests) that fire spreads by.
-const GOLDEN: &str = "91601c51e5c27c32";
+// the lee, faster on crests) that fire spreads by, and when the wind began raising dust off
+// dry bare ground (the weather keeps the dust and the haze it leaves).
+const GOLDEN: &str = "f4c40863ea933ade";
