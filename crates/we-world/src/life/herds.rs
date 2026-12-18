@@ -266,7 +266,7 @@ impl Herds {
             h.u8(d.species as u8);
             h.write(&d.count.to_le_bytes());
             h.u32(d.cell);
-            h.u32(d.goal.map_or(u32::MAX, |g| g));
+            h.u32(d.goal.unwrap_or(u32::MAX));
             h.u32(d.hours);
             h.u32(d.stay_hours);
             h.write(&d.thirst.to_le_bytes());
