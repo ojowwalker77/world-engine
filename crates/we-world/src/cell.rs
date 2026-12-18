@@ -1,0 +1,136 @@
+//! One cell as everything outside the sim sees it, worked out in one place.
+//!
+//! The sim keeps its facts in separate stores (land, water, soil, weather, plants). Views, sound
+//! and other plugins need the same few answers about a cell: is it wet, how much water stands on
+//! it, is there snow, did it burn. Each answer is written once here, and every reader calls it,
+//! so a rule cannot drift apart between the view, the sound and the sim. When a new condition
+//! changes a cell (wind, ice, a new kind of water), it joins [`Cell`] and every reader sees it.
+//!
+//! Rules here only read. A rule that changes the world lives in its own plugin and writes its
+//! own store; this module just answers what that store means for a cell.
+
+use crate::land::Land;
+use crate::land::rock::Rock;
+use crate::land::water::kind;
+use crate::life::plants::{self, Layer, Plants};
+use crate::weather::Weather;
+
+/// Ground wet at the surface the year round: in or beside water that never dries up (the sea,
+/// a stream, pond, marsh or spring that is not seasonal).
+pub fn soaked(land: &Land, i: usize) -> bool {
+    land.is_sea(i)
+        || land
+            .water
+            .is(i, kind::STREAM | kind::POND | kind::MARSH | kind::SPRING)
+            && !land.water.is(i, kind::SEASONAL)
+}
+
+/// Ground that stays green through the dry months: the water table within reach of roots
+/// (under 1.2 m), a marsh or a spring.
+pub fn stays_green(land: &Land, i: usize) -> bool {
+    land.water.table[i] < 120 || land.water.is(i, kind::MARSH | kind::SPRING)
+}
+
+/// How deep running water is for a flow, cm. Depth grows as about flow^0.4, as rivers do
+/// (Leopold and Maddock's hydraulic geometry): about 10 cm at 50 l/s. Under 2 l/s it is a
+/// trickle that does not cover the bed.
+pub fn stream_depth_cm(flow_l_s: u32) -> f64 {
+    let m3 = flow_l_s as f64 / 1000.0;
+    if m3 > 0.002 { 30.0 * m3.powf(0.4) } else { 0.0 }
+}
+
+/// What a cell is on a given day, in plain terms.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Cell {
+    pub rock: Rock,
+    /// Soil over the rock, cm.
+    pub soil_cm: f64,
+    /// Sand and clay shares of the soil, percent.
+    pub sand: f64,
+    pub clay: f64,
+    /// Organic matter, percent.
+    pub humus: f64,
+    /// Depth down to the water table, cm.
+    pub table_cm: f64,
+    /// Water [`kind`] flags.
+    pub kind: u8,
+    /// Water standing or running over the ground this month, cm: a pond's depth or the
+    /// stream's, before any flood.
+    pub water_cm: f64,
+    /// Flood water on top of that today, cm.
+    pub flood_cm: f64,
+    /// Snow lying, mm of water.
+    pub snow_mm: f64,
+    /// Air temperature today, °C.
+    pub temp_c: f64,
+    /// Fire: 0 unburnt, 255 burning now, otherwise days since it burned.
+    pub burn: u8,
+    /// Water in the root zone as a share of what it holds, 0..1 (none without plants).
+    pub roots_wet: Option<f64>,
+    /// Ground-layer plant cover (grass, reed), 0..1.
+    pub stems: f64,
+}
+
+impl Cell {
+    /// Reads cell `i`. Weather and plants are optional so bare land can still be asked about;
+    /// without weather it is a mild July day.
+    pub fn at(land: &Land, weather: Option<&Weather>, plants: Option<&Plants>, i: usize) -> Self {
+        let soil = &land.soil;
+        let water = &land.water;
+        let month = weather.map_or(6, |w| w.month as usize % 12);
+        Cell {
+            rock: land.rock[i],
+            soil_cm: soil.depth[i] as f64,
+            sand: soil.sand[i] as f64,
+            clay: soil.clay[i] as f64,
+            humus: soil.humus[i] as f64 / 10.0,
+            table_cm: water.table[i] as f64,
+            kind: water.kind[i],
+            water_cm: (water.depth[i] as f64).max(stream_depth_cm(water.flow[i][month])),
+            flood_cm: weather.map_or(0.0, |w| w.flood.get(i).copied().unwrap_or(0) as f64),
+            snow_mm: weather.map_or(0.0, |w| w.snow[i] as f64),
+            temp_c: weather.map_or(15.0, |w| w.temperature as f64 / 10.0),
+            burn: weather.map_or(0, |w| w.burn[i]),
+            roots_wet: plants.map(|p| p.wetness(i).clamp(0.0, 1.0)),
+            stems: plants.map_or(0.0, |p| {
+                p.layer(Layer::Ground, i) as f64 / plants::FULL as f64
+            }),
+        }
+    }
+
+    pub fn is(&self, k: u8) -> bool {
+        self.kind & k != 0
+    }
+
+    /// All the water over the ground today, cm.
+    pub fn water_over_cm(&self) -> f64 {
+        self.water_cm + self.flood_cm
+    }
+
+    /// How wet the top of the ground is, 0 (dust dry) to 1 (soaked): a near water table, a
+    /// marsh, a full root zone after rain, or water over it.
+    pub fn surface_wet(&self) -> f64 {
+        let table = (1.0 - self.table_cm / 120.0).clamp(0.0, 1.0);
+        let marsh = if self.is(kind::MARSH) { 0.9 } else { 0.0 };
+        let roots = self.roots_wet.unwrap_or(0.0) * 0.8;
+        let under = if self.flood_cm > 0.0 { 1.0 } else { 0.0 };
+        table.max(marsh).max(roots).max(under)
+    }
+
+    pub fn is_burning(&self) -> bool {
+        self.burn == 255
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stream_depth_follows_flow() {
+        assert_eq!(stream_depth_cm(1), 0.0);
+        let d = stream_depth_cm(50);
+        assert!((9.0..12.0).contains(&d), "{d}");
+        assert!(stream_depth_cm(500) > 2.0 * d);
+    }
+}

@@ -129,7 +129,7 @@ impl Scene {
             .collect();
 
         let wet: Vec<bool> = (0..cells)
-            .map(|i| w.table[i] < 120 || w.is(i, kind::MARSH | kind::SPRING))
+            .map(|i| we_world::cell::stays_green(land, i))
             .collect();
 
         let water: Vec<[u8; 12]> = (0..cells)

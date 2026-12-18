@@ -19,6 +19,7 @@ we-scene = { path = "crates/we-scene" }
 we-sound = { path = "crates/we-sound" }
 bevy_ecs = { version = "0.20", default-features = false, features = ["std", "multi_threaded"] }
 serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 postcard = { version = "1", default-features = false, features = ["use-std"] }
 godot = { version = "0.5.6", features = ["api-4-6"] }
 
