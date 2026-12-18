@@ -11,6 +11,7 @@
 
 use crate::land::Land;
 use crate::land::rock::Rock;
+use crate::land::soil::SoilKind;
 use crate::land::water::kind;
 use crate::life::plants::{self, Layer, Plants};
 use crate::weather::Weather;
@@ -58,6 +59,8 @@ pub fn fertility(land: &Land, weather: Option<&Weather>, i: usize) -> f64 {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Cell {
     pub rock: Rock,
+    /// What kind of soil it is (red earth, black clay, river silt, a salt crust...).
+    pub soil: SoilKind,
     /// Soil over the rock, cm.
     pub soil_cm: f64,
     /// Sand and clay shares of the soil, percent.
@@ -89,6 +92,8 @@ pub struct Cell {
     pub roots_wet: Option<f64>,
     /// Ground-layer plant cover (grass, reed), 0..1.
     pub stems: f64,
+    /// Dust the wind lifts off this cell today, 0..1.
+    pub dust: f64,
     /// Volcanic ash lying on the ground, mm.
     pub ash_mm: f64,
     /// Sunlight the ash in the air takes today, 0..1.
@@ -107,6 +112,7 @@ impl Cell {
         let month = weather.map_or(6, |w| w.month as usize % 12);
         Cell {
             rock: land.rock[i],
+            soil: soil.kind[i],
             soil_cm: soil.depth[i] as f64,
             sand: soil.sand[i] as f64,
             clay: soil.clay[i] as f64,
@@ -124,6 +130,7 @@ impl Cell {
             stems: plants.map_or(0.0, |p| {
                 p.layer(Layer::Ground, i) as f64 / plants::FULL as f64
             }),
+            dust: weather.map_or(0.0, |w| w.dust[i] as f64 / 255.0),
             ash_mm: weather.map_or(0.0, |w| w.ash.lying_mm(i)),
             ash_sky: weather.map_or(0.0, |w| w.ash.sky as f64 / 1000.0),
             fertility: fertility(land, weather, i),

@@ -19,6 +19,7 @@
 
 use std::sync::Arc;
 
+use we_world::land::soil::SoilKind;
 use we_world::land::water::kind;
 use we_world::land::{Land, Rock};
 use we_world::life::plants::{FULL, Kind, Plants};
@@ -81,6 +82,8 @@ pub struct Scene {
     pub height: Vec<f32>,
     /// Colour of the bare ground on top of each cell (soil, or rock where there is none).
     pub top: Vec<[u8; 3]>,
+    /// Kind of soil on each cell ([`SoilKind`] as a number), for the ground's texture.
+    pub soil: Vec<u8>,
     /// Colour of the rock showing on each cell's sides.
     pub side: Vec<[u8; 3]>,
     /// How much could grow, 0..=255.
@@ -115,15 +118,33 @@ impl Scene {
         let top = (0..cells)
             .map(|i| {
                 let rock = f3(side[i]);
-                let soil = if s.salt[i] >= 150 {
-                    [240.0, 236.0, 224.0]
-                } else if s.is_peat(i) {
-                    [74.0, 56.0, 40.0]
-                } else {
-                    // Sandy and poor is pale, rich loam is dark brown, clay is reddish.
-                    let fert = s.fertility[i] as f64 / 200.0;
-                    let base = mix([200.0, 184.0, 150.0], [118.0, 98.0, 76.0], fert);
-                    mix(base, [160.0, 112.0, 88.0], s.clay[i] as f64 / 100.0 * 0.3)
+                let soil = match s.kind[i] {
+                    SoilKind::SodaCrust => [226.0, 220.0, 204.0],
+                    SoilKind::SaltCrust => [240.0, 236.0, 224.0],
+                    _ if s.salt[i] >= 150 => [240.0, 236.0, 224.0],
+                    SoilKind::Peat => [74.0, 56.0, 40.0],
+                    // Iron rusted red; richer is deeper red.
+                    SoilKind::RedEarth => mix(
+                        [176.0, 96.0, 62.0],
+                        [140.0, 66.0, 42.0],
+                        s.fertility[i] as f64 / 200.0,
+                    ),
+                    // Black cotton soil: near black, a little warmer where it holds less clay.
+                    SoilKind::BlackClay => mix(
+                        [84.0, 72.0, 62.0],
+                        [52.0, 46.0, 42.0],
+                        s.clay[i] as f64 / 70.0,
+                    ),
+                    // Grey-brown silt the floods laid.
+                    SoilKind::RiverSilt => [146.0, 128.0, 104.0],
+                    // Pale lime showing through a thin soil.
+                    SoilKind::Calcrete => [212.0, 198.0, 168.0],
+                    SoilKind::Thin | SoilKind::Loam => {
+                        // Sandy and poor is pale, rich loam is dark brown, clay is reddish.
+                        let fert = s.fertility[i] as f64 / 200.0;
+                        let base = mix([200.0, 184.0, 150.0], [118.0, 98.0, 76.0], fert);
+                        mix(base, [160.0, 112.0, 88.0], s.clay[i] as f64 / 100.0 * 0.3)
+                    }
                 };
                 // Thin soil lets the rock show through.
                 u3(mix(rock, soil, s.depth[i] as f64 / 40.0))
@@ -194,6 +215,7 @@ impl Scene {
             level: w.level.clone(),
             height: land.elevation.iter().map(|&e| e as f32 / 100.0).collect(),
             top,
+            soil: s.kind.iter().map(|&k| k as u8).collect(),
             side,
             cover,
             wet,
@@ -459,6 +481,10 @@ pub struct Day {
     pub snow: Rle,
     /// Ice on water per cell, cm (capped at 255).
     pub ice: Rle,
+    /// Dust the wind lifts off each cell, 0..=255.
+    pub dust: Rle,
+    /// Dust hanging in the valley's air, 0..=1000.
+    pub haze: u32,
     pub events: Vec<WeatherEvent>,
     /// The plants that day, if the world has them.
     pub plants: Option<Arc<PlantFrame>>,
@@ -501,6 +527,8 @@ impl History {
             burn: Rle::encode(&w.burn),
             snow: Rle::encode(&w.snow.iter().map(|&d| d.min(255) as u8).collect::<Vec<_>>()),
             ice: Rle::encode(&w.ice),
+            dust: Rle::encode(&w.dust),
+            haze: w.haze,
             events: w.events.clone(),
             plants,
         });

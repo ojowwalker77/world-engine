@@ -47,6 +47,11 @@ impl Rock {
         }
     }
 
+    /// Lava or ash.
+    pub fn volcanic(self) -> bool {
+        matches!(self, Rock::Basalt | Rock::Tuff)
+    }
+
     /// How easily running water cuts it, relative to sandstone.
     pub fn erodibility(self) -> f64 {
         match self {

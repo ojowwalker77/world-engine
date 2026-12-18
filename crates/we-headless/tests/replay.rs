@@ -214,8 +214,11 @@ fn golden_world_hash() {
 // drop their leaves in the cold, when the land's water got a level per month (how high it
 // stands over each cell's ground), when floods became water standing on each cell (the
 // weather keeps the flood draining away), and when the wind got a field per cell (slower in
-// the lee, faster on crests) that fire spreads by, and when plants got an age (each kind's
-// mean age per cell, which sets how big its plants are drawn), and when the weather began to
-// keep volcanic ash and the land to count its reshapings and open cracks (this land has no
-// volcanoes and no quake in the run: only the newly hashed fields moved it).
-const GOLDEN: &str = "7cf094120bac9adf";
+// the lee, faster on crests) that fire spreads by, when plants got an age (each kind's mean
+// age per cell, which sets how big its plants are drawn), when every cell's soil got a kind
+// from its parent rock and history (river silt, red earth, calcrete...) that sets how rain
+// soaks in and drains away, and when the wind began raising dust off dry bare ground (the
+// weather keeps the dust and the haze it leaves), and when the weather began to keep volcanic
+// ash and the land to count its reshapings and open cracks (this land has no volcanoes and no
+// quake in the run: only the newly hashed fields moved it).
+const GOLDEN: &str = "3973f370f91c5a56";

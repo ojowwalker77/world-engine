@@ -26,6 +26,8 @@ const BLOCK := 4           ## ledge outlines step in blocks of this many fine co
 const FALL_SLOPE := 0.25  ## the sim's ground must be this steep (rise over run) for the brook to fall
 const BANK := 0.45         ## how far the brook bed sits below its banks
 const WATER_DEPTH := 0.3   ## water surface above the bed
+const STRIKE_EVERY := 4.0  ## a live strike shows again this often, seconds
+const FLOOD_RISE_S := 3.0  ## live flood water takes this long to rise to its level
 const VOX := 0.18          ## voxel size for trees, bushes and boulders, metres
 const LOW_RES := Vector2i(640, 360)
 const ZOOMS := [8.0, 12.0, 16.0, 22.0, 30.0, 44.0]  ## low-res pixels per metre
@@ -39,6 +41,7 @@ var capture_dir := ""
 var clip_frames := 0  ## with --capture: also save this many frames of the close view, 1/12 s apart
 var bench_s := 0.0
 var bare := false  ## debug: ground only, no scatter
+var soil_only := false  ## --soil: ground only, plants lifted off so the bare soil shows
 ## "rock:sandstone", "plant:oak"...: draw one element alone on a small plinth, with the same
 ## code that draws it in the corner, and nothing else from the world.
 var specimen := ""
@@ -61,6 +64,7 @@ var marsh := PackedFloat32Array()
 var rock_img: Image
 var emerged := {}
 var soil_img: Image
+var soil_kind_img: Image  ## the sim's soil kind per cell, R = kind / 255
 var ice_img: Image  ## ice on water per sim cell, R = cm / 100
 var wind_tex: ImageTexture  ## the sim's wind near the ground per cell, R = m/s
 var wind_to := Vector2(1, 0)  ## the way today's wind blows, world xz
@@ -107,11 +111,20 @@ var zoom_acc := 0.0
 var zoom_last_ms := 0
 var built := false
 var corner_root: Node3D            ## everything the corner built for the shown day
+var at_cell := Vector2i(-1, -1)    ## --at X,Z: show the corner whose north-west cell is this
 var keep_window := false           ## stepping through days keeps the same corner and camera
 var hud: Label                     ## the date, weather and what lies in this corner
 var panel: PanelContainer          ## land inputs, to rebuild the land from them
 var busy := false
-var quake_live := 0.0              ## seconds of shaking left from today's quake, live corner only
+## The day's weather events, played live in the corner (a capture holds them until its clip).
+var events_on := false
+var event_t := 0.0                 ## seconds since the day's events started playing
+var live_bolt: Node3D              ## today's lightning bolt in this corner, if one landed here
+var live_flash: OmniLight3D
+var live_flood: Node3D             ## today's flood water, risen from below its level
+var live_flood_rise := 0.0         ## how far it rises, metres as drawn
+var live_flood_at := Vector3.ZERO  ## the middle of the flooded ground
+var live_plants: Array = []        ## [plant node, spring stiffness] for every tree and bush drawn
 var fps_label: Label
 var ui_scale := 1.0                  ## screen points to pixels, for the text and controls
 var stats := {}
@@ -134,10 +147,16 @@ func _ready() -> void:
 			"--upstream": land_inputs["upstream_ha"] = int(args[i + 1])
 			"--erodibility": land_inputs["erodibility_pct"] = int(args[i + 1])
 			"--day": day = int(args[i + 1])
+			"--at":
+				var xz: PackedStringArray = args[i + 1].split(",")
+				at_cell = Vector2i(int(xz[0]), int(xz[1]))
 			"--capture": capture_dir = args[i + 1]
 			"--clip": clip_frames = int(args[i + 1])
 			"--bench": bench_s = float(args[i + 1])
 			"--bare": bare = true
+			"--soil":
+				bare = true
+				soil_only = true
 			"--specimen": specimen = args[i + 1]
 			"--mound": mound_m = float(args[i + 1])
 			"--moss": moss = true
@@ -201,12 +220,8 @@ func _process(delta: float) -> void:
 	if Input.is_key_pressed(KEY_S) or Input.is_key_pressed(KEY_DOWN): mv.y += 1
 	if mv != Vector2.ZERO:
 		_pan(mv * delta * 12.0)
-	if quake_live > 0.0:
-		quake_live -= delta
-		_place_camera()
-		if quake_live > 0.0:
-			var k := minf(quake_live, 1.0) * 0.25
-			cam.position += Vector3(sin(Time.get_ticks_msec() * 0.071), sin(Time.get_ticks_msec() * 0.053) * 0.5, cos(Time.get_ticks_msec() * 0.067)) * k
+	if events_on:
+		_play_live_events(delta)
 	if fps_label.visible:
 		fps_label.text = "%d fps  ·  %.1f ms  ·  %dk triangles  ·  %d draw calls" % [
 			Engine.get_frames_per_second(), 1000.0 / maxf(Engine.get_frames_per_second(), 1.0),
@@ -420,7 +435,9 @@ func _build_corner() -> void:
 	trees.resize(n * n)
 	for i in n * n:
 		trees[i] = oak[i] + willow[i]
-	if not keep_window:
+	if at_cell.x >= 0:
+		window = at_cell
+	elif not keep_window:
 		window = _choose_window(n, heights, frame, trees, springs)
 	print("corner: cells ", window, " to ", window + Vector2i(CELLS, CELLS), ", day ", day, " ", view.get_day(day).get("month_name"))
 
@@ -432,6 +449,7 @@ func _build_corner() -> void:
 	var ms := _sample(n, func(i): return 1.0 if frame[i * 4 + 1] == 48 else 0.0)
 	rock_img = _colour_image(n, view.get_side_colors())
 	soil_img = _colour_image(n, view.get_top_colors())
+	soil_kind_img = _soil_kind_image(n, view.get_soil_kinds())
 	var snow_cells: PackedByteArray = view.get_snow(day)
 	var m := CELLS + 2
 	snow_img = Image.create(m, m, false, Image.FORMAT_RGB8)
@@ -479,7 +497,8 @@ func _build_corner() -> void:
 	_make_fine_grid(hs, ws, cs, gs, bs, ms)
 	var t2 := Time.get_ticks_msec()
 
-	var root := Node3D.new()
+	# On a quake day the whole corner is a body the ground's shaking moves, stones rolling off it.
+	var root: Node3D = AnimatableBody3D.new() if float(view.get_day(day).get("quake", 0.0)) > 0.0 else Node3D.new()
 	sub.add_child(root)
 	corner_root = root
 	_build_ground(root)
@@ -491,12 +510,14 @@ func _build_corner() -> void:
 	_build_water(root, hs, speeds, depths)
 	var t3 := Time.get_ticks_msec()
 	rng.seed = seed * 7919 + window.x * 131 + window.y
-	_build_trees(root, n, oak, willow, shrub)
+	if not soil_only:
+		_build_trees(root, n, oak, willow, shrub)
 	_build_boulders(root, n, outcrop)
 	_build_springs(root, n, springs)
 	if not bare:
 		_build_scatter(root, cs, _sample(n, func(i): return float(outcrop[i])))
 	_build_live_events(root, n, frame)
+	_build_dust(root, n, wind_cells)
 	_report_sizes()
 	if ruler:
 		_build_rulers(root)
@@ -532,6 +553,8 @@ func _build_corner() -> void:
 	print("corner emerged: ", JSON.stringify(emerged))
 
 	_update_hud()
+	if capture_dir == "":
+		_start_events()
 	if keep_window:
 		return
 	# Look up the slope: the camera stands downhill, so ledge faces turn toward it.
@@ -639,6 +662,17 @@ func _bilerp(f: PackedFloat32Array, fx: float, fz: float) -> float:
 
 
 ## The window's colours (plus margin) as a small image, one texel per sim cell.
+## The sim's soil kind per cell over the window (R = kind / 255), for the ground's grain.
+func _soil_kind_image(n: int, kinds: PackedByteArray) -> Image:
+	var m := CELLS + 2
+	var img := Image.create(m, m, false, Image.FORMAT_R8)
+	for z in m:
+		for x in m:
+			var i := clampi(window.y - 1 + z, 0, n - 1) * n + clampi(window.x - 1 + x, 0, n - 1)
+			img.set_pixel(x, z, Color(kinds[i] / 255.0 if i < kinds.size() else 1.0 / 255.0, 0, 0))
+	return img
+
+
 func _colour_image(n: int, rgb: PackedByteArray) -> Image:
 	var m := CELLS + 2
 	var img := Image.create(m, m, false, Image.FORMAT_RGB8)
@@ -1033,6 +1067,11 @@ func _build_ground(root: Node3D) -> void:
 	gm.set_shader_parameter("origin", Vector2(-L * 0.5 - 4.0, -L * 0.5 - 4.0))
 	gm.set_shader_parameter("span", 4.0 * (CELLS + 2))
 	gm.set_shader_parameter("snow_tex", ImageTexture.create_from_image(snow_img))
+	gm.set_shader_parameter("soil_only", 1.0 if soil_only else 0.0)
+	if soil_only:
+		gm.set_shader_parameter("moss_on", 0.0)
+	if soil_kind_img != null:
+		gm.set_shader_parameter("soil_kind_tex", ImageTexture.create_from_image(soil_kind_img))
 	var dry_now: bool = specimen == "weather:drought_began" or (specimen == "" and bool(view.get_day(day).get("drought", false)))
 	gm.set_shader_parameter("drought", 1.0 if dry_now else 0.0)
 	if specimen != "" and not moss:
@@ -1395,7 +1434,7 @@ func _boulder(r: float, tint := Color(-1, 0, 0), snow := 0.0) -> Dictionary:
 	return vox
 
 
-func _place_voxels(root: Node3D, vox: Dictionary, at: Vector3, yaw: float) -> void:
+func _place_voxels(root: Node3D, vox: Dictionary, at: Vector3, yaw: float) -> MeshInstance3D:
 	var mi := MeshInstance3D.new()
 	mi.mesh = _voxel_mesh(vox, VOX)
 	mi.material_override = _mat("res://corner/voxel.gdshader")
@@ -1403,6 +1442,7 @@ func _place_voxels(root: Node3D, vox: Dictionary, at: Vector3, yaw: float) -> vo
 	mi.transform = Transform3D(Basis(Vector3.UP, snappedf(yaw, PI * 0.5)), at)
 	root.add_child(mi)
 	stats["voxel_tris"] = stats.get("voxel_tris", 0) + (mi.mesh as ArrayMesh).surface_get_array_index_len(0) / 3
+	return mi
 
 
 ## Trees and bushes where the sim has canopy. Each one's age comes from its cell's stand (the
@@ -1459,7 +1499,8 @@ func _build_trees(root: Node3D, n: int, oak: PackedFloat32Array, willow: PackedF
 				"oak": vox = _season(_tree(scale, LEAVES), "oak")
 				"willow": vox = _season(_tree(scale, WILLOW_LEAVES), "willow")
 				_: vox = _bush(scale)
-			_place_voxels(root, vox, p, rng.randf() * TAU)
+			# Trees sway slower on their springs than bushes when the ground shakes.
+			live_plants.append([_place_voxels(root, vox, p, rng.randf() * TAU), 14.0 if kind == "shrub" else 6.0])
 			_measure_voxels(kind, vox, p)
 			count += 1
 		stats[kind] = "%d, %.0f m2 of cover left unplaced" % [count, maxf(total, 0.0)]
@@ -1828,6 +1869,22 @@ func _capture() -> void:
 		zoom_i = 5
 		yaw_deg = base_yaw
 		focus = base_focus
+		# On a day with weather in this corner, the clip watches it happen from the start.
+		if specimen == "" and (live_bolt != null or live_flood != null or quake_body != null):
+			zoom_i = 2
+			if live_bolt != null:
+				focus = live_flash.position - Vector3(0, 1.5, 0)
+			elif live_flood != null:
+				zoom_i = 3
+				focus = live_flood_at
+			elif not quake_stones.is_empty():
+				# Watch the bare rock, where the stones come loose.
+				zoom_i = 3
+				focus = Vector3.ZERO
+				for st in quake_stones:
+					focus += (st[0] as Node3D).position
+				focus /= quake_stones.size()
+			_start_events()
 		_place_camera()
 		DirAccess.make_dir_recursive_absolute(capture_dir.path_join("clip"))
 		for k in clip_frames:
@@ -1989,15 +2046,17 @@ var quake_vel := Vector3.ZERO
 var quake_stones: Array = []
 var quake_sway: Array = []   ## [node, angle velocity Vector2, angle Vector2, stiffness]
 var quake_dust: ShaderMaterial
+var quake_floor := 0.0  ## a stone that falls this far below the lowest ground has left the corner
 
 
 func _quake_strength() -> float:
 	return clampf((quake_mag / 10.0 - 3.5) / 2.5, 0.1, 1.0)
 
 
-func _build_quake(root: Node3D) -> void:
+func _build_quake(root: Node3D, live := false) -> void:
 	quake_body = root as AnimatableBody3D
 	quake_body.sync_to_physics = false
+	shake_t = 0.0
 	# The ground collides as it is drawn.
 	for ch in root.get_children():
 		if ch is MeshInstance3D and (ch as MeshInstance3D).mesh != null:
@@ -2017,6 +2076,9 @@ func _build_quake(root: Node3D) -> void:
 				if nx >= 0 and nz >= 0 and nx < F and nz < F:
 					drop = maxf(drop, H[i] - H[nz * F + nx])
 			if drop < 1.0 or rng.randf() > 0.5:
+				continue
+			# In the world, loose stones lie only where the sim has bare rock.
+			if live and _bilerp(rocky_s, x, z) < 0.5:
 				continue
 			var r := rng.randf_range(1.2, 2.6)
 			var body := RigidBody3D.new()
@@ -2039,8 +2101,12 @@ func _build_quake(root: Node3D) -> void:
 			body.rotation.y = rng.randf() * TAU
 			sub.add_child(body)
 			quake_stones.append([body, Vector3.ZERO, false])
-	# Trees and bushes on the knoll, swaying on springs as the ground moves under them.
-	var plants := [[_tree(0.8, LEAVES), Vector3(-2.0, 0, 2.5), 6.0], [_bush(1.0), Vector3(3.0, 0, -2.0), 14.0], [_bush(0.8), Vector3(-4.0, 0, -3.5), 14.0]]
+	# Trees and bushes, swaying on springs as the ground moves under them: in the world the
+	# ones the corner drew, on the specimen's knoll three of its own.
+	if live:
+		for pl in live_plants:
+			quake_sway.append([pl[0], Vector2.ZERO, Vector2.ZERO, pl[1]])
+	var plants := [] if live else [[_tree(0.8, LEAVES), Vector3(-2.0, 0, 2.5), 6.0], [_bush(1.0), Vector3(3.0, 0, -2.0), 14.0], [_bush(0.8), Vector3(-4.0, 0, -3.5), 14.0]]
 	for pl in plants:
 		var at: Vector3 = pl[1]
 		var pivot := Node3D.new()
@@ -2052,10 +2118,15 @@ func _build_quake(root: Node3D) -> void:
 	quake_home = root.position
 	quake_prev = root.position
 	stats["loose_stones"] = quake_stones.size()
+	quake_floor = 0.0
+	if live:
+		quake_floor = 1e9
+		for h in H:
+			quake_floor = minf(quake_floor, h)
 
 
 func _physics_process(delta: float) -> void:
-	if quake_body == null or not built:
+	if quake_body == null or not built or (specimen == "" and not events_on):
 		return
 	shake_t += delta
 	var strength := _quake_strength()
@@ -2088,8 +2159,8 @@ func _physics_process(delta: float) -> void:
 		if not is_instance_valid(st[0]):
 			continue
 		var b: RigidBody3D = st[0]
-		# Off the edge of the specimen's plinth: gone.
-		if b.global_position.y < -6.0:
+		# Off the edge of the plinth or the corner: gone.
+		if b.global_position.y < quake_floor - 6.0:
 			b.queue_free()
 			continue
 		var was: Vector3 = st[1]
@@ -2257,6 +2328,8 @@ func _build_strike(root: Node3D, at := Vector3.ZERO) -> void:
 	flash.omni_range = 9.0
 	flash.position = top + Vector3(0, 1.5, 0)
 	root.add_child(flash)
+	live_bolt = mi
+	live_flash = flash
 	stats["bolt_voxels"] = bolt.size()
 
 
@@ -2434,6 +2507,7 @@ func _build_specimen() -> void:
 	rock_img = Image.create(m, m, false, Image.FORMAT_RGB8)
 	rock_img.fill(plinth)
 	soil_img = rock_img
+	soil_kind_img = null
 	if key == "landslide":
 		# Torn ground shows raw wet earth, not the plinth's stone.
 		soil_img = Image.create(m, m, false, Image.FORMAT_RGB8)
@@ -2535,7 +2609,7 @@ func _next_event() -> void:
 func _rebuild_corner(same_place: bool) -> void:
 	busy = true
 	env.background_color = Color(0.93, 0.80, 0.55)
-	quake_live = 0.0
+	_clear_live()
 	hud.text = "Building day %d..." % day
 	await get_tree().process_frame
 	await get_tree().process_frame
@@ -2728,6 +2802,7 @@ func _regrow(sliders: Dictionary) -> void:
 		if k != "seed":
 			land_inputs[k] = int(sliders[k].value)
 			view.set(k, land_inputs[k])
+	_clear_live()
 	if corner_root != null:
 		corner_root.queue_free()
 		corner_root = null
@@ -2739,9 +2814,10 @@ func _regrow(sliders: Dictionary) -> void:
 
 
 
-## What the day's weather did inside this corner, drawn live: a lightning strike that landed here,
-## flood water over the cells the sim flooded, and a quake shakes the view.
-func _build_live_events(root: Node3D, n: int, frame: PackedByteArray) -> void:
+## What the day's weather did inside this corner, drawn live from what the sim wrote for the day:
+## a lightning strike that landed here, the flood water standing on each cell, a quake.
+## Nothing here decides whether or where an event happens; it only draws what the sim says.
+func _build_live_events(root: Node3D, n: int, _frame: PackedByteArray) -> void:
 	var info: Dictionary = view.get_day(day)
 	for cell in info.get("lightning", PackedInt32Array()):
 		var cx: int = cell % n - window.x
@@ -2759,36 +2835,189 @@ func _build_live_events(root: Node3D, n: int, frame: PackedByteArray) -> void:
 		_build_strike(root, best)
 		stats["live_strike"] = true
 		break
-	# Flood: shallow brown water over every fine column of a flooded cell, grass tips showing through.
+	_build_live_flood(root, n)
+	var mag: float = info.get("quake", 0.0)
+	if mag > 0.0 and root is AnimatableBody3D:
+		quake_mag = roundi(mag * 10.0)
+		_build_quake(root, true)
+		stats["live_quake"] = mag
+
+
+## Flood: the sim's flood water per cell (cm standing on the ground). Water finds its level, so
+## each cell's water stands flat at its lowest ground plus that depth (drawn with the corner's
+## height exaggeration), and higher ground in the cell stands out of it. The brook itself is not
+## flood. Drift (twigs, torn grass) rides on it.
+func _build_live_flood(root: Node3D, n: int) -> void:
+	var flood: PackedByteArray = view.get_flood(day)
+	if flood.is_empty():
+		return
+	var level := PackedFloat32Array()
+	level.resize(CELLS * CELLS)
+	var deepest := 0.0
+	for cz in CELLS:
+		for cx in CELLS:
+			var cm := flood[(window.y + cz) * n + window.x + cx]
+			if cm == 0:
+				level[cz * CELLS + cx] = -1e9
+				continue
+			var lo := 1e9
+			for z in range(cz * SUB, cz * SUB + SUB):
+				for x in range(cx * SUB, cx * SUB + SUB):
+					lo = minf(lo, H[z * F + x])
+			var depth := cm / 100.0 * EXAG
+			level[cz * CELLS + cx] = lo + depth
+			deepest = maxf(deepest, depth)
 	var q := Quads.new()
 	var hc := C * 0.5
-	var flooded := 0
+	var under: Array[Vector3] = []
 	for z in F:
 		for x in F:
 			var i := z * F + x
-			if wet[i] == 1:
-				continue
-			var cell := (window.y + z / SUB) * n + window.x + x / SUB
-			if frame[cell * 4 + 1] != 112:
+			var lv := level[(z / SUB) * CELLS + x / SUB]
+			if wet[i] == 1 or H[i] >= lv:
 				continue
 			var p := _pos(x, z)
-			var y := H[i] + 0.28
+			var d := clampf((lv - H[i]) / 1.5, 0.0, 1.0)
 			# It runs off downhill, slowly: the crests drift that way.
-			q.add(Vector3(p.x - hc, y, p.z - hc), Vector3(p.x + hc, y, p.z - hc), Vector3(p.x + hc, y, p.z + hc), Vector3(p.x - hc, y, p.z + hc), Vector3.UP, Color(0.6, 0.15, 0, 1), -uphill.normalized() * 0.35)
-			flooded += 1
-	if flooded > 0:
-		var mi := MeshInstance3D.new()
-		mi.mesh = q.mesh()
-		var mat := _mat("res://corner/water.gdshader")
-		_muddy(mat)
-		mi.material_override = mat
-		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		root.add_child(mi)
-		stats["live_flooded_columns"] = flooded
-	var mag: float = info.get("quake", 0.0)
-	if mag > 0.0 and capture_dir == "":
-		quake_live = 2.0 + mag
-		stats["live_quake"] = mag
+			q.add(Vector3(p.x - hc, lv, p.z - hc), Vector3(p.x + hc, lv, p.z - hc), Vector3(p.x + hc, lv, p.z + hc), Vector3(p.x - hc, lv, p.z + hc), Vector3.UP, Color(d, 0.15, 0, 1), -uphill.normalized() * 0.35)
+			under.append(Vector3(p.x, lv, p.z))
+	if under.is_empty():
+		return
+	var holder := Node3D.new()
+	root.add_child(holder)
+	var mi := MeshInstance3D.new()
+	mi.mesh = q.mesh()
+	var mat := _mat("res://corner/water.gdshader")
+	_muddy(mat)
+	mi.material_override = mat
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	holder.add_child(mi)
+	var drift := {}
+	for _k in under.size() / 40:
+		var a: Vector3 = under[rng.randi() % under.size()]
+		var at := Vector3i(roundi(a.x / VOX), roundi((a.y + 0.02) / VOX), roundi(a.z / VOX))
+		var along := Vector3i(1, 0, 0) if rng.randf() < 0.5 else Vector3i(0, 0, 1)
+		for j in rng.randi_range(2, 6):
+			var col := Color(0.42, 0.30, 0.20) if rng.randf() < 0.6 else Color(0.62, 0.58, 0.30)
+			drift[at + along * j] = col * (0.9 + 0.2 * rng.randf())
+	if not drift.is_empty():
+		_place_voxels(holder, drift, Vector3.ZERO, 0.0)
+	live_flood = holder
+	live_flood_rise = deepest
+	live_flood_at = Vector3.ZERO
+	for a in under:
+		live_flood_at += a
+	live_flood_at /= under.size()
+	stats["live_flooded_columns"] = under.size()
+	stats["live_flood_deepest_m"] = snappedf(deepest / EXAG, 0.01)
+
+
+## Start the day's events from their beginning.
+func _start_events() -> void:
+	events_on = true
+	event_t = 0.0
+	shake_t = 0.0
+
+
+## Each frame of a live event. A strike flickers (a leader, a dark gap, the main stroke) and
+## lights the ground, then comes again every few seconds so it is not missed; flood water rises
+## to its level over a few seconds and stays; the quake runs in _physics_process.
+func _play_live_events(delta: float) -> void:
+	event_t += delta
+	if live_bolt != null:
+		var t := fmod(event_t, STRIKE_EVERY)
+		var on := t < 0.07 or (t > 0.14 and t < 0.42)
+		live_bolt.visible = on
+		live_flash.light_energy = (6.0 if t < 0.07 else 9.0 * (1.0 - smoothstep(0.14, 0.42, t)) + 1.0) if on else 0.0
+		live_flash.omni_range = 18.0 if on else 9.0
+	if live_flood != null:
+		live_flood.position.y = -live_flood_rise * (1.0 - smoothstep(0.0, FLOOD_RISE_S, event_t))
+
+
+## Forget the shown day's events before another day is built.
+func _clear_live() -> void:
+	events_on = false
+	event_t = 0.0
+	live_bolt = null
+	live_flash = null
+	live_flood = null
+	live_plants = []
+	for st in quake_stones:
+		if is_instance_valid(st[0]):
+			(st[0] as Node).queue_free()
+	quake_stones = []
+	quake_sway = []
+	quake_body = null
+
+
+## Dust: the sim works out how much the wind lifts off each cell (dry, bare, fine ground and
+## wind past the speed that starts grains moving) and how much hangs in the valley's air. Here
+## low sheets over the ground show it drifting downwind on each cell's own wind, and the air's
+## haze dims the far ground toward the colour of the soil it came off. Nothing is placed by hand.
+func _build_dust(root: Node3D, n: int, wind_cells: PackedFloat32Array) -> void:
+	var dust: PackedByteArray = view.get_dust(day)
+	var haze: float = view.get_haze(day)
+	post.set_shader_parameter("dust_haze", 0.0)
+	if dust.is_empty():
+		return
+	# The colour of the dust: the top soil of the cells it comes off, weighted by how much
+	# each gives, paled (fine dry grains scatter light).
+	var tops: PackedByteArray = view.get_top_colors()
+	var sum := Vector3.ZERO
+	var w := 0.0
+	for i in n * n:
+		if dust[i] > 0:
+			sum += Vector3(tops[i * 3], tops[i * 3 + 1], tops[i * 3 + 2]) * float(dust[i])
+			w += dust[i]
+	if w <= 0.0:
+		return
+	var c := sum / (w * 255.0)
+	var col := Color(c.x, c.y, c.z).lerp(Color(0.95, 0.88, 0.76), 0.5)
+	post.set_shader_parameter("dust_colour", Vector3(col.r, col.g, col.b))
+	post.set_shader_parameter("dust_haze", clampf(haze, 0.0, 1.0) * 0.5)
+	# The dust over the window and its margin, as the sim gives it.
+	var m := CELLS + 2
+	var img := Image.create(m, m, false, Image.FORMAT_RF)
+	var lifted := 0.0
+	for z in m:
+		for x in m:
+			var i := clampi(window.y - 1 + z, 0, n - 1) * n + clampi(window.x - 1 + x, 0, n - 1)
+			var d := dust[i] / 255.0
+			img.set_pixel(x, z, Color(d, 0, 0))
+			if x > 0 and z > 0 and x <= CELLS and z <= CELLS:
+				lifted += d
+	stats["dust_here"] = snappedf(lifted, 0.01)
+	stats["haze"] = snappedf(haze, 0.001)
+	if lifted <= 0.0 and haze < 0.05:
+		return
+	# Three sheets over the ground, 1 m blocks following its height.
+	var q := Quads.new()
+	var hb := BLOCK * C * 0.5
+	for k in 3:
+		var up: float = [0.45, 1.0, 1.8][k]
+		for z in range(0, F, BLOCK):
+			for x in range(0, F, BLOCK):
+				var hi := -1e9
+				for zz in range(z, z + BLOCK):
+					for xx in range(x, x + BLOCK):
+						hi = maxf(hi, H[zz * F + xx])
+				var p := _pos(x, z) + Vector3(hb - C * 0.5, hi + up, hb - C * 0.5)
+				q.add(p + Vector3(-hb, 0, -hb), p + Vector3(hb, 0, -hb), p + Vector3(hb, 0, hb), p + Vector3(-hb, 0, hb), Vector3.UP, Color(1, 1, 1, k / 2.0))
+	var mi := MeshInstance3D.new()
+	mi.mesh = q.mesh()
+	var mat := _mat("res://corner/drift.gdshader")
+	mat.set_shader_parameter("dust_tex", ImageTexture.create_from_image(img))
+	mat.set_shader_parameter("wind_tex", wind_tex)
+	mat.set_shader_parameter("field_origin", Vector2(-L * 0.5 - 4.0, -L * 0.5 - 4.0))
+	mat.set_shader_parameter("field_span", 4.0 * m)
+	mat.set_shader_parameter("wind_to", wind_to)
+	mat.set_shader_parameter("dust_colour", col)
+	mat.set_shader_parameter("cell", C)
+	mat.set_shader_parameter("haze", clampf(haze, 0.0, 1.0))
+	mi.material_override = mat
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	root.add_child(mi)
+	stats["dust_sheets"] = q.v.size() / 4
 
 
 func _muddy(mat: ShaderMaterial) -> void:

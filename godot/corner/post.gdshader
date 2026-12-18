@@ -11,6 +11,10 @@ uniform float glow = 0.18;
 uniform float saturation = 0.94;
 uniform float contrast = 1.04;
 uniform bool grade = true;
+// Dust hanging in the valley's air (the sim's haze, 0..1) and the colour of the ground it came
+// off. Thicker toward the far edge, where there is more air between the eye and the ground.
+uniform float dust_haze = 0.0;
+uniform vec3 dust_colour = vec3(0.80, 0.68, 0.50);
 
 const vec2 DISK[12] = vec2[](
 	vec2(-0.326, -0.406), vec2(-0.840, -0.074), vec2(-0.696, 0.457), vec2(-0.203, 0.621),
@@ -31,6 +35,10 @@ void fragment() {
 		vec3 acc = col;
 		for (int i = 0; i < 12; i++) acc += tap(TEXTURE, uv + DISK[i] * px);
 		col = acc / 13.0;
+	}
+	if (dust_haze > 0.0) {
+		float far = floor(4.0 * (1.0 - uv.y) + 0.5) / 4.0;
+		col = mix(col, dust_colour, dust_haze * (0.18 + 0.32 * far));
 	}
 	if (grade) {
 		// Glow: bright neighbours bleed a little warm light.

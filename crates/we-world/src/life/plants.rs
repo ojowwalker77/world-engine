@@ -25,6 +25,7 @@
 
 use crate::ash::Ash;
 use crate::land::Land;
+use crate::land::soil::{Drainage, SoilKind};
 use crate::land::water::kind as water;
 use crate::weather::{Calendar, DAYS_PER_MONTH, DAYS_PER_YEAR, Fuel, Weather};
 use we_core::prelude::*;
@@ -366,6 +367,20 @@ struct Site {
     fertility: Vec<u8>,
     /// The land's [`Land::reshaped`] count this was worked out for.
     shape: u32,
+    /// How each cell's soil takes in and lets go of water.
+    drainage: Vec<Drainage>,
+    /// The soil splits open as it dries (black clay), so the first rain pours in.
+    cracks: Vec<bool>,
+}
+
+/// Water that gets into the soil out of `arrives`, given how full the root zone is (0..1).
+fn soil_intake(soil: Drainage, cracks: bool, full: f64, arrives: f64) -> f64 {
+    let mut got = Stat::new(arrives).with("soil", Op::Times(soil.intake));
+    if cracks && full < 0.5 {
+        // Open cracks swallow the first rain whole, until the clay swells shut.
+        got.push("cracks", Op::Set(arrives));
+    }
+    got.value()
 }
 
 fn site(land: &Land) -> Site {
@@ -436,6 +451,8 @@ fn site(land: &Land) -> Site {
         }),
         fertility: s.fertility.clone(),
         shape: land.reshaped,
+        drainage: (0..n).map(|i| s.kind[i].drainage()).collect(),
+        cracks: (0..n).map(|i| s.kind[i] == SoilKind::BlackClay).collect(),
         reach: std::array::from_fn(|k| {
             let t = &TRAITS[k];
             (0..n)
@@ -538,7 +555,7 @@ impl Plants {
         // Clay and silt hold water; sand lets it through. Roots work the top metre and a half.
         let holds = (0..n)
             .map(|i| {
-                let depth = (s.depth[i] as f64).min(150.0);
+                let depth = (s.depth[i] as f64).min(s.kind[i].drainage().roots_cm);
                 let per_cm = 0.6 + 0.012 * s.clay[i] as f64 + 0.010 * s.silt(i) as f64;
                 // Tenths of mm: mm of water per cm of soil, times ten.
                 (depth * per_cm * 10.0).max(30.0) as u16
@@ -601,7 +618,15 @@ impl Plants {
                 Some(v) => v[i] as f64,
                 None => day.rain * s.rain_share[i],
             };
-            let mut w = self.water[i] as f64 + arrives;
+            // The soil decides how much of it gets in; the rest runs off.
+            let soil = s.drainage[i];
+            let mut w = self.water[i] as f64
+                + soil_intake(
+                    soil,
+                    s.cracks[i],
+                    self.water[i] as f64 / holds.max(1.0),
+                    arrives,
+                );
             let pet = s.pet[i] * pet_day;
             // Leaves pull water up; bare ground only loses the top.
             let green = self.leaf[i] as f64 / 1000.0;
@@ -611,6 +636,11 @@ impl Plants {
             let table = s.table[i] as f64;
             if table < 150.0 {
                 w += pet * (150.0 - table) / 150.0 * 0.8;
+            }
+            // What the soil cannot hold against gravity drains away, fast or slow by kind.
+            let keep = holds * soil.hold_share;
+            if w > keep {
+                w -= (w - keep) * soil.drain;
             }
             let w = w.clamp(0.0, holds);
             self.water[i] = w as u16;
@@ -929,6 +959,20 @@ mod tests {
     use super::*;
     use crate::land::{LandConfig, LandPlugin};
     use crate::weather::WeatherPlugin;
+
+    #[test]
+    fn black_clay_drinks_through_its_cracks_then_sheds_rain() {
+        let clay = SoilKind::BlackClay.drainage();
+        // Dry and cracked: the first rain pours in whole.
+        assert_eq!(soil_intake(clay, true, 0.2, 100.0), 100.0);
+        // Swollen shut: most of it runs off.
+        assert_eq!(soil_intake(clay, true, 0.8, 100.0), 35.0);
+        // Plain loam takes it all.
+        assert_eq!(
+            soil_intake(SoilKind::Loam.drainage(), false, 0.8, 100.0),
+            100.0
+        );
+    }
 
     fn sim(seed: u64, years: u32) -> Sim<NoGame> {
         SimBuilder::new(seed)

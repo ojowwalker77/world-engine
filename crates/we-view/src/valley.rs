@@ -188,6 +188,7 @@ fn event_text(e: &WeatherEvent, size: u32) -> String {
             offset_cm,
             new_springs,
         } => format!("The fault slipped {offset_cm} cm; {new_springs} new springs"),
+        WeatherEvent::DustStorm { cells } => format!("The wind raised dust off {cells} cells"),
     }
 }
 
@@ -440,6 +441,21 @@ impl ValleyView {
             .unwrap_or_default()
     }
 
+    /// Dust the wind lifts off each cell on a recorded day, 0..=255. The sim works it out
+    /// (dry, bare, fine ground and wind past the starting speed); the view only draws it.
+    #[func]
+    fn get_dust(&self, day: i64) -> PackedByteArray {
+        self.with_day(day, |_, d| d.dust.iter().collect::<PackedByteArray>())
+            .unwrap_or_default()
+    }
+
+    /// Dust hanging in the valley's air on a recorded day, 0..1.
+    #[func]
+    fn get_haze(&self, day: i64) -> f32 {
+        self.with_day(day, |_, d| d.haze as f32 / 1000.0)
+            .unwrap_or_default()
+    }
+
     /// Flood water standing on each cell on a recorded day, cm (capped at 255).
     #[func]
     fn get_flood(&self, day: i64) -> PackedByteArray {
@@ -472,6 +488,15 @@ impl ValleyView {
     fn get_top_colors(&self) -> PackedByteArray {
         self.scene()
             .map(|s| s.top.iter().flatten().copied().collect())
+            .unwrap_or_default()
+    }
+
+    /// Kind of soil per cell: 0 thin, 1 loam, 2 peat, 3 red earth, 4 black clay, 5 river silt,
+    /// 6 salt crust, 7 soda crust, 8 calcrete.
+    #[func]
+    fn get_soil_kinds(&self) -> PackedByteArray {
+        self.scene()
+            .map(|s| s.soil.iter().copied().collect())
             .unwrap_or_default()
     }
 
