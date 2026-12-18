@@ -28,6 +28,9 @@ extends Control
 ## the odds of ash falls and quakes as a card would (permille); `--after-event KEY` opens a few
 ## days (`--plus N`, default 3) after the first event of that key, e.g. `ash_fall`.
 ## `--zoom N` starts at zoom stop N (0 the widest, about 80 m across; pan to see the rest of the land).
+## Herds walk in and out over the land's edges (see the sim's herds): `--find-herd zebra` (or
+## `gazelle`, `any`) opens on the first corner with such a herd in it at the shown hour, from
+## `--day` on; `--herd-push N` makes herds come N permille more often, as a card would.
 ## `--touch` adds the phone's touch controls on a computer (to try them, or in a test).
 
 var CELLS := 12            ## corner side, in sim cells (4 m); a specimen uses a smaller block
@@ -87,6 +90,7 @@ var rocky_s := PackedFloat32Array()   ## bare bedrock per sim cell (margin inclu
 var level_s := PackedFloat32Array()   ## water over ground per sim cell, metres; empty for specimens
 var surf := PackedFloat32Array()      ## water surface per fine column, where the land's level puts one
 const SkyLight := preload("res://corner/sky.gd")
+const HerdShapes := preload("res://corner/herds.gd")
 const STEP := 0.25                     ## soft ground is drawn in steps this tall (the voxel look)
 var spring_cols := {}                  ## fine columns under a spring's pool or trickle: no grass
 var marsh := PackedFloat32Array()
@@ -193,6 +197,14 @@ var scarp := false                 ## the window sits on the fault scarp and the
 var ash_push := 0
 var quake_push := 0
 var after_event := ""
+var herd_push := 0                 ## --herd-push N: herds come this many permille more often (as a card would push)
+var find_herd := ""                ## --find-herd SPECIES (or any): from the given day on, show the first corner with such a herd in it
+var herd_root: Node3D              ## the herd animals drawn for the shown hour
+var herd_meshes := {}              ## "species:pose" -> voxel mesh
+var far_h := PackedFloat32Array()  ## the whole land's ground at cell corners, as drawn around the corner
+var herd_marks: Array = []         ## per herd at the shown hour: [its middle in corner coordinates, species, count, doing]
+var marks_layer: Control           ## a marker over each herd on screen, or at the screen's edge pointing to it
+var herd_next := 0                 ## which herd B jumps to next
 var after_plus := 3
 var beds := PackedFloat32Array()   ## the sim's rock beds, 8 (base m, rock) pairs per cell
 var bed_cols: Array = []           ## rock colour by rock index
@@ -246,6 +258,8 @@ func _ready() -> void:
 			"--ash-push": ash_push = int(args[i + 1])
 			"--quake-push": quake_push = int(args[i + 1])
 			"--after-event": after_event = args[i + 1]
+			"--herd-push": herd_push = int(args[i + 1])
+			"--find-herd": find_herd = args[i + 1]
 			"--plus": after_plus = int(args[i + 1])
 	if not ClassDB.class_exists("ValleyView"):
 		var l := Label.new()
@@ -270,6 +284,7 @@ func _ready() -> void:
 	view.set("land", land_name)
 	view.set("ash_push", ash_push)
 	view.set("quake_push", quake_push)
+	view.set("herd_push", herd_push)
 	for k in land_inputs:
 		view.set(k, land_inputs[k])
 	add_child(view)
@@ -311,6 +326,7 @@ func _process(delta: float) -> void:
 	pan_idle += delta
 	if pan_idle > RECENTRE_S and not busy and map_n > 0 and specimen == "" and capture_dir == "" and (absf(focus.x) > L * 0.4 or absf(focus.z) > L * 0.4):
 		_recentre()
+	_update_marks()
 	if fps_label.visible:
 		fps_label.text = "%d fps  ·  %.1f ms  ·  %dk triangles  ·  %d draw calls" % [
 			Engine.get_frames_per_second(), 1000.0 / maxf(Engine.get_frames_per_second(), 1.0),
@@ -388,6 +404,9 @@ func _build_render() -> void:
 	fps_label.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.8))
 	fps_label.visible = capture_dir == "" and specimen == ""
 	add_child(fps_label)
+	marks_layer = Control.new()
+	marks_layer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(marks_layer)
 	_fit()
 
 
@@ -551,6 +570,7 @@ func _step_hour(d: float) -> void:
 	var h: float = hour if hour >= 0.0 else SkyLight.sunset_hour(date) - 2.5
 	hour = fposmod(roundf(h + d), 24.0)
 	_relight()
+	_build_herds()
 
 
 func _unhandled_input(e: InputEvent) -> void:
@@ -597,6 +617,8 @@ func _unhandled_input(e: InputEvent) -> void:
 				_go_to_day(day + (30 if e.shift_pressed else 1))
 			KEY_BRACKETLEFT, KEY_COMMA:
 				_go_to_day(day - (30 if e.shift_pressed else 1))
+			KEY_B:
+				_go_to_herd()
 			KEY_N:
 				_next_event()
 			KEY_T:
@@ -674,9 +696,12 @@ func _build_corner() -> void:
 		else:
 			print("corner: no ", after_event, " in 60 years")
 		after_event = ""
-	while view.get_days_recorded() <= day and Time.get_ticks_msec() - t0 < 120000:
-		view.request_days(mini(400, day + 1 - view.get_days_recorded()))
+	# One day past the shown one: a day's herds are known in full once the next has begun.
+	while view.get_days_recorded() <= day + 1 and Time.get_ticks_msec() - t0 < 120000:
+		view.request_days(mini(400, day + 2 - view.get_days_recorded()))
 		OS.delay_msec(10)
+	if find_herd != "" and specimen == "":
+		_find_herd(t0)
 	var t_sim := Time.get_ticks_msec() - t0
 	var n: int = view.get_size()
 	var heights: PackedFloat32Array = view.get_heights()
@@ -808,6 +833,7 @@ func _build_corner() -> void:
 	_build_far(root, n, heights, frame, levels, snow_cells, stands)
 	t_far = Time.get_ticks_msec() - t_far
 	_relight()
+	_build_herds()
 	_report_sizes()
 	if ruler:
 		_build_rulers(root)
@@ -1395,6 +1421,7 @@ func _build_far(root: Node3D, n: int, heights: PackedFloat32Array, frame: Packed
 						sum += top[cz * n + cx]
 						k += 1
 			corner_h[vz * m + vx] = sum / k
+	far_h = corner_h
 	var dirs := [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]
 	for cz0 in range(0, n, FAR_CHUNK):
 		for cx0 in range(0, n, FAR_CHUNK):
@@ -3447,7 +3474,12 @@ func _update_hud() -> void:
 		lines.append("%02d:%02d   %s" % [int(hh), int(fposmod(hh, 1.0) * 60.0), sky])
 	if ash_sky > 0.02:
 		lines.append("Ash in the air: %d%% of the sunlight" % int(ash_sky * 100.0))
-	lines.append("[ ]  day    shift+[ ]  month    T  hour    N  next weather event    V  scarp    H  settings and land")
+	if not herd_marks.is_empty():
+		var hs := []
+		for m in herd_marks:
+			hs.append("%d %s %s" % [m[2], _herd_name(m[1], m[2]), DOING[m[3]]])
+		lines.append("Herds on the land: " + ", ".join(hs))
+	lines.append("[ ]  day    shift+[ ]  month    T  hour    N  next weather event    B  next herd    V  scarp    H  settings and land")
 	hud.text = "\n".join(lines)
 
 
@@ -3992,3 +4024,193 @@ func _build_rulers(root: Node3D) -> void:
 		xf.append(Transform3D(Basis.from_scale(p[1]), p[0]))
 		cols.append(p[2])
 	_multimesh(root, box, xf, cols, true, "res://corner/voxel.gdshader")
+
+
+## The hour of the day the corner shows on `d`: --hour, or two and a half hours before sunset.
+func _shown_hour(d: int) -> float:
+	return hour if hour >= 0.0 else SkyLight.sunset_hour(view.get_day(d)) - 2.5
+
+
+## --find-herd: run on from the given day until a herd is on the land at the shown hour (up to
+## two years), and put the corner where it stands.
+func _find_herd(t0: int) -> void:
+	var want := find_herd
+	find_herd = ""
+	var names: PackedStringArray = view.herd_species()
+	var n: int = view.get_size()
+	view.set_ground(view.get_heights())
+	for d in range(day, day + 720):
+		while view.get_days_recorded() <= d + 1 and Time.get_ticks_msec() - t0 < 300000:
+			view.request_days(200)
+			OS.delay_msec(10)
+		var a: PackedFloat32Array = view.get_herds(d, int(_shown_hour(d)))
+		var k := 0
+		while k < a.size() and want != "any" and names[int(a[k + 4])] != want:
+			k += 8
+		if k >= a.size():
+			continue
+		day = d
+		var c := Vector2i(int(a[k] + n * 0.5), int(a[k + 2] + n * 0.5))
+		at_cell = (c - Vector2i(CELLS / 2, CELLS / 2)).clamp(Vector2i.ZERO, Vector2i(n - CELLS, n - CELLS))
+		print("corner: a herd on day ", d, " at ", c)
+		return
+	print("corner: no herd on the land in two years from day ", day)
+
+
+## Ground height as drawn around the corner, at a point in sim cells.
+func _far_height(gx: float, gz: float) -> float:
+	var m := map_n + 1
+	var x := clampf(gx, 0.0, map_n - 0.001)
+	var z := clampf(gz, 0.0, map_n - 0.001)
+	var cx := int(x)
+	var cz := int(z)
+	var fx := x - cx
+	var fz := z - cz
+	return lerpf(lerpf(far_h[cz * m + cx], far_h[cz * m + cx + 1], fx), lerpf(far_h[(cz + 1) * m + cx], far_h[(cz + 1) * m + cx + 1], fx), fz)
+
+
+## The herds on the land at the shown hour, each animal where the sim's herd spreads it: lying
+## at rest, heads down feeding (a few looking up), heads up walking. Rebuilt when the hour
+## steps; cheap (a few multimeshes).
+func _build_herds() -> void:
+	if is_instance_valid(herd_root):
+		herd_root.queue_free()
+	herd_root = null
+	herd_marks = []
+	if specimen != "" or map_n == 0 or not is_instance_valid(corner_root) or far_h.is_empty():
+		return
+	var n := map_n
+	var a: PackedFloat32Array = view.get_herds(day, int(float(light.get("hour", _shown_hour(day)))))
+	var names: PackedStringArray = view.herd_species()
+	herd_root = Node3D.new()
+	herd_root.name = "herds"
+	corner_root.add_child(herd_root)
+	var xfs := {}
+	var cols := {}
+	var count := 0
+	var here := 0
+	var mids := {}  # herd id -> [sum of positions, animals, species, doing]
+	for k in range(0, a.size(), 8):
+		var gx := a[k] + n * 0.5
+		var gz := a[k + 2] + n * 0.5
+		var p := Vector3((gx - window.x) * 4.0 - L * 0.5, 0.0, (gz - window.y) * 4.0 - L * 0.5)
+		var inside := absf(p.x) < L * 0.5 - 0.5 and absf(p.z) < L * 0.5 - 0.5
+		var hid := int(a[k + 7])
+		if not mids.has(hid):
+			mids[hid] = [Vector3.ZERO, 0, names[int(a[k + 4])], int(a[k + 5])]
+		mids[hid][0] += Vector3(p.x, _height_at(p) if inside else _far_height(gx, gz), p.z)
+		mids[hid][1] += 1
+		if inside and _wet_at(p):
+			continue
+		p.y = _height_at(p) if inside else _far_height(gx, gz)
+		var doing := int(a[k + 5])
+		var pose := HerdShapes.HEAD_UP
+		if doing == 0:
+			pose = HerdShapes.LYING
+		elif (doing == 1 and a[k + 6] < 0.75) or doing == 3:
+			pose = HerdShapes.HEAD_DOWN
+		var key := "%s:%d" % [names[int(a[k + 4])], pose]
+		if not xfs.has(key):
+			xfs[key] = []
+			cols[key] = []
+		# Quarter turns only, like the trees, so voxel faces stay on the grid.
+		xfs[key].append(Transform3D(Basis(Vector3.UP, snappedf(a[k + 3], PI * 0.5)), p))
+		var v := 0.9 + 0.2 * a[k + 6]
+		cols[key].append(Color(v, v, v))
+		count += 1
+		if inside:
+			here += 1
+	for key in xfs:
+		if not herd_meshes.has(key):
+			var parts: PackedStringArray = key.split(":")
+			herd_meshes[key] = _voxel_mesh(HerdShapes.animal(parts[0], int(parts[1])), HerdShapes.VOX)
+		_multimesh(herd_root, herd_meshes[key], xfs[key], cols[key], true, "res://corner/voxel.gdshader")
+	stats["herd_animals"] = "%d on the land, %d in the corner" % [count, here]
+	herd_marks = []
+	var ids := mids.keys()
+	ids.sort()
+	for hid in ids:
+		var e: Array = mids[hid]
+		herd_marks.append([e[0] / e[1], e[2], e[1], e[3]])
+	_update_hud()
+
+
+const DOING := ["resting", "feeding", "walking", "drinking"]
+
+
+func _herd_name(species: String, count: int) -> String:
+	return species + ("s" if species == "gazelle" and count != 1 else "")
+
+
+## B: glide the view to the next herd on the land (the corner follows once it gets there).
+func _go_to_herd() -> void:
+	if herd_marks.is_empty() or busy:
+		return
+	herd_next = herd_next % herd_marks.size()
+	var p: Vector3 = herd_marks[herd_next][0]
+	herd_next += 1
+	focus = Vector3(p.x, p.y, p.z)
+	pan_idle = 0.0
+	_place_camera()
+
+
+## Markers for the herds: over each one on screen, a small tag with what and how many; for one
+## off screen, the tag sits at the screen's edge with an arrow toward it and how far it is.
+func _update_marks() -> void:
+	if marks_layer == null or cam == null:
+		return
+	var tags := marks_layer.get_children()
+	while tags.size() < herd_marks.size():
+		var tag := Control.new()
+		tag.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		var arrow := Polygon2D.new()
+		arrow.polygon = PackedVector2Array([Vector2(-9, -8), Vector2(9, -8), Vector2(0, 8)])
+		arrow.color = Color(1, 0.97, 0.88)
+		tag.add_child(arrow)
+		var label := Label.new()
+		label.add_theme_color_override("font_color", Color(1, 0.97, 0.88))
+		label.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.85))
+		label.add_theme_constant_override("shadow_offset_x", 1)
+		label.add_theme_constant_override("shadow_offset_y", 1)
+		label.add_theme_font_size_override("font_size", roundi(18 * ui_scale))
+		tag.add_child(label)
+		marks_layer.add_child(tag)
+		tags.append(tag)
+	var scr := get_viewport_rect().size
+	var k := scr / Vector2(LOW_RES)
+	var margin := 34.0 * ui_scale
+	var inner := Rect2(Vector2.ZERO, scr).grow(-margin)
+	for j in tags.size():
+		var tag: Control = tags[j]
+		tag.visible = j < herd_marks.size() and is_instance_valid(herd_root)
+		if not tag.visible:
+			continue
+		var m: Array = herd_marks[j]
+		var at: Vector3 = m[0] + Vector3(0, 2.5, 0)
+		var s := cam.unproject_position(at) * k
+		var arrow: Polygon2D = tag.get_child(0)
+		var label: Label = tag.get_child(1)
+		arrow.scale = Vector2.ONE * ui_scale
+		var what := "%d %s" % [m[2], _herd_name(m[1], m[2])]
+		if inner.has_point(s) and not cam.is_position_behind(at):
+			# Over the herd: the arrow points down at it, the tag above.
+			tag.position = s
+			arrow.rotation = 0.0
+			label.text = what
+			label.position = Vector2(-label.get_combined_minimum_size().x * 0.5, -label.get_combined_minimum_size().y - 8.0 * ui_scale)
+		else:
+			# Off screen: on the edge, toward it.
+			var c := scr * 0.5
+			var d := (s - c)
+			if d.length() < 1.0:
+				d = Vector2(0, 1)
+			var t := minf(absf(inner.size.x * 0.5 / maxf(absf(d.x), 0.001)), absf(inner.size.y * 0.5 / maxf(absf(d.y), 0.001)))
+			var e := c + d * t
+			tag.position = e
+			arrow.rotation = d.angle() - PI * 0.5
+			var far_m := Vector2(at.x - focus.x, at.z - focus.z).length()
+			label.text = "%s  %d m" % [what, roundi(far_m / 10.0) * 10]
+			var ls := label.get_combined_minimum_size()
+			# Text on the screen side of the arrow.
+			var inward := -d.normalized()
+			label.position = inward * (ls.length() * 0.5 + 10.0 * ui_scale) - ls * 0.5
