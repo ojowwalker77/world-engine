@@ -27,6 +27,9 @@ pub mod kind {
     pub const MARSH: u8 = 1 << 5;
 }
 
+/// Share of the groundwater coming from beyond the map that one fresh crack brings up.
+const CRACK_SHARE: f64 = 0.02;
+
 /// Seconds in an average month.
 const MONTH_S: f64 = 30.4375 * 86_400.0;
 
@@ -171,8 +174,26 @@ pub fn water(land: &Land) -> Water {
     let channel: Vec<bool> = (0..g.len()).map(|i| area[i] >= channel_start).collect();
     let fault = |i: usize| land.has(i, super::flag::FAULT);
     let mut ground = recharge.clone();
-    let mut emerge = inflow_base;
+    // Groundwater from beyond the map comes down the valley's floor. Fresh cracks a quake
+    // opened tap it: each takes a share and brings it up as a spring, at most half of it all
+    // between them; the rest still reaches the brook where it comes in.
+    let cracks: Vec<usize> = (0..g.len())
+        .filter(|&i| land.has(i, super::flag::CRACKED) && !land.is_sea(i))
+        .collect();
     let mut spring = vec![0.0f64; g.len()];
+    if !cracks.is_empty() {
+        let regional: f64 = inflow_base.iter().sum();
+        let tapped = (regional * CRACK_SHARE * cracks.len() as f64).min(regional * 0.5);
+        for &c in &cracks {
+            spring[c] += tapped / cracks.len() as f64;
+        }
+        if regional > 0.0 {
+            for b in inflow_base.iter_mut() {
+                *b *= 1.0 - tapped / regional;
+            }
+        }
+    }
+    let mut emerge: Vec<f64> = (0..g.len()).map(|i| inflow_base[i] + spring[i]).collect();
     for &i in d.order.iter().rev() {
         let r = d.to[i];
         let carried = ground[i];

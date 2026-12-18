@@ -23,6 +23,7 @@
 //! Same determinism rule as the land: `+ - * / sqrt`, one seeded stream, fixed order, integers
 //! stored.
 
+use crate::ash::Ash;
 use crate::land::Land;
 use crate::land::water::kind as water;
 use crate::weather::{Calendar, DAYS_PER_MONTH, DAYS_PER_YEAR, Fuel, Weather};
@@ -66,6 +67,18 @@ pub enum Layer {
     Ground,
     Shrub,
     Canopy,
+}
+
+impl Layer {
+    /// Ash this deep buries the layer outright, mm: grass and reeds under a few centimetres,
+    /// scrub under tens; trees stand above any fall.
+    pub fn buried_by_mm(self) -> f64 {
+        match self {
+            Layer::Ground => 50.0,
+            Layer::Shrub => 400.0,
+            Layer::Canopy => f64::INFINITY,
+        }
+    }
 }
 
 /// What a kind needs and how it lives.
@@ -349,6 +362,10 @@ struct Site {
     ground: [Vec<f32>; KINDS],
     /// Per kind and cell, the water its roots get from the water table, 0..1.
     reach: [Vec<f32>; KINDS],
+    /// What the soil could feed plants, 0..=255.
+    fertility: Vec<u8>,
+    /// The land's [`Land::reshaped`] count this was worked out for.
+    shape: u32,
 }
 
 fn site(land: &Land) -> Site {
@@ -417,6 +434,8 @@ fn site(land: &Land) -> Site {
                 })
                 .collect()
         }),
+        fertility: s.fertility.clone(),
+        shape: land.reshaped,
         reach: std::array::from_fn(|k| {
             let t = &TRAITS[k];
             (0..n)
@@ -448,6 +467,15 @@ struct Day {
     rain: f64,
     /// Storm wind, tenths of m/s (0: no storm).
     gale: u32,
+}
+
+/// How much better a kind grows on soil of fertility `fertility` (0..=255) once weathered ash
+/// adds `points` to it: the same rule the site uses for fertility, (0.3 + 0.7 f), before and
+/// after.
+fn richer(fertility: u8, points: f64) -> f64 {
+    let f = fertility as f64;
+    let after = (f + points).min(255.0);
+    (0.3 + 0.7 * after / 255.0) / (0.3 + 0.7 * f / 255.0)
 }
 
 fn smooth(lo: f64, hi: f64, x: f64) -> f64 {
@@ -541,6 +569,7 @@ impl Plants {
         day: Day,
         burnt: Option<&[u8]>,
         water_in: Option<&[u16]>,
+        ash: Option<&Ash>,
         rng: &mut Rng,
     ) -> bool {
         // Leaves: deciduous kinds lose them over about three weeks once days stay under 5 °C
@@ -598,7 +627,7 @@ impl Plants {
 
         self.days += day.days;
         if self.days.is_multiple_of(day.grow_every) {
-            self.grow(s, day, rng);
+            self.grow(s, day, ash, rng);
             changed = true;
         }
         changed
@@ -648,7 +677,7 @@ impl Plants {
 
     /// Growth, spread, crowding and death since the last growth step.
     #[allow(clippy::needless_range_loop)]
-    fn grow(&mut self, s: &Site, day: Day, rng: &mut Rng) {
+    fn grow(&mut self, s: &Site, day: Day, ash: Option<&Ash>, rng: &mut Rng) {
         let n = self.water.len();
         let side = (n as f64).sqrt() as usize;
         let span = day.grow_every as f64;
@@ -666,6 +695,7 @@ impl Plants {
             let canopy = cov(self, Kind::Oak, i) + cov(self, Kind::Willow, i);
             let shrub = cov(self, Kind::Shrub, i);
             let ground = cov(self, Kind::Grass, i) + cov(self, Kind::Reed, i);
+            let (ash_mm, ash_rich) = ash.map_or((0.0, 0.0), |a| (a.lying_mm(i), a.rich_points(i)));
             for k in ALL {
                 let t = k.traits();
                 let (light, room) = match t.layer {
@@ -675,7 +705,17 @@ impl Plants {
                 };
                 let lit = (light / t.light).min(1.0);
                 let home = habitat(k as usize, s, i, wetness);
-                let vigor = home * lit * warm;
+                let mut vigor = Stat::new(home * lit * warm);
+                // Fresh ash smothers what is short enough to be buried; once it weathers, it
+                // feeds the soil.
+                let buried = (ash_mm / t.layer.buried_by_mm()).clamp(0.0, 1.0);
+                if buried > 0.0 {
+                    vigor.push("buried by ash", Op::Times(1.0 - buried));
+                }
+                if ash_rich > 0.0 {
+                    vigor.push("weathered ash", Op::Times(richer(s.fertility[i], ash_rich)));
+                }
+                let vigor = vigor.value();
                 let c = self.cover[k as usize][i] as f64;
                 let grow = t.growth * vigor * c * room.max(0.0);
                 // Dying: old age, plus fast when the place cannot keep it (dry spells only
@@ -685,7 +725,7 @@ impl Plants {
                 } else {
                     t.die_back * (1.0 - smooth(0.0, 0.25, home * lit))
                 };
-                let die = c * (1.0 / t.lifespan + failing);
+                let die = c * (1.0 / t.lifespan + failing + 3.0 * buried);
                 let mut dc = (grow - die) * dt;
                 // New plants from seed.
                 let seeded = (seed[k as usize][i] / full + SEED_RAIN).min(1.0);
@@ -823,7 +863,7 @@ impl Plugin for PlantsPlugin {
                 rain,
                 gale: 0,
             };
-            p.live_day(&s, day, None, None, &mut rng);
+            p.live_day(&s, day, None, None, None, &mut rng);
         }
         p.days = 0;
         let fuel = Fuel((0..n).map(|i| p.fuel(i)).collect());
@@ -842,17 +882,23 @@ impl Plugin for PlantsPlugin {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn live(
     tick: Res<Tick>,
     calendar: Res<Calendar>,
+    land: Res<Land>,
     weather: Res<Weather>,
-    site: Res<Site>,
+    mut site: ResMut<Site>,
     mut stream: ResMut<Stream<PlantsStream>>,
     mut plants: ResMut<Plants>,
     mut fuel: ResMut<Fuel>,
 ) {
     if !tick.0.is_multiple_of(calendar.ticks_per_day.max(1) as u64) {
         return;
+    }
+    // The ground moved (a quake, a new ash bed): what each cell offers is worked out again.
+    if site.shape != land.reshaped {
+        *site = self::site(&land);
     }
     let day = Day {
         days: 1,
@@ -869,6 +915,7 @@ fn live(
         day,
         Some(&weather.burn),
         Some(&weather.water_in),
+        Some(&weather.ash),
         &mut stream.rng,
     ) {
         for (i, f) in fuel.0.iter_mut().enumerate() {
@@ -1047,5 +1094,28 @@ mod tests {
         };
         assert_eq!(hash(2), hash(2));
         assert_ne!(hash(2), hash(3));
+    }
+
+    #[test]
+    fn deep_ash_buries_the_grass_and_its_soil_feeds_it_later() {
+        let mut s = sim(3, 20);
+        let grass = |s: &Sim<NoGame>| {
+            let p = s.world().resource::<Plants>();
+            (0..p.water.len())
+                .map(|i| p.get(Kind::Grass, i) as u64)
+                .sum::<u64>()
+        };
+        let before = grass(&s);
+        {
+            let world = s.world_mut();
+            let land = world.resource::<Land>().clone();
+            crate::ash::fall(&mut world.resource_mut::<Weather>().ash, &land, 150.0);
+        }
+        for _ in 0..90 {
+            s.step();
+        }
+        let buried = grass(&s);
+        assert!(buried * 10 < before * 8, "{before} -> {buried}");
+        assert!(richer(100, 20.0) > 1.05 && richer(100, 0.0) == 1.0);
     }
 }

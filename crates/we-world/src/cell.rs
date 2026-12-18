@@ -14,6 +14,7 @@ use crate::land::rock::Rock;
 use crate::land::water::kind;
 use crate::life::plants::{self, Layer, Plants};
 use crate::weather::Weather;
+use we_core::stat::{Op, Stat};
 
 /// Ground wet at the surface the year round: in or beside water that never dries up (the sea,
 /// a stream, pond, marsh or spring that is not seasonal).
@@ -41,6 +42,16 @@ pub fn stream_depth_cm(flow_l_s: u32) -> f64 {
     } else {
         0.0
     }
+}
+
+/// What the soil of cell `i` could feed plants, 0..=255: the soil's own fertility, plus the
+/// nutrients weathered ash has added.
+pub fn fertility(land: &Land, weather: Option<&Weather>, i: usize) -> f64 {
+    let mut f = Stat::new(land.soil.fertility[i] as f64);
+    if let Some(w) = weather {
+        f.push("weathered ash", Op::Add(w.ash.rich_points(i)));
+    }
+    f.with("fertility scale", Op::Clamp(0.0, 255.0)).value()
 }
 
 /// What a cell is on a given day, in plain terms.
@@ -78,6 +89,13 @@ pub struct Cell {
     pub roots_wet: Option<f64>,
     /// Ground-layer plant cover (grass, reed), 0..1.
     pub stems: f64,
+    /// Volcanic ash lying on the ground, mm.
+    pub ash_mm: f64,
+    /// Sunlight the ash in the air takes today, 0..1.
+    pub ash_sky: f64,
+    /// What the soil could feed plants, 0..=255: the soil's own, plus what weathered ash has
+    /// added and the rain not yet leached.
+    pub fertility: f64,
 }
 
 impl Cell {
@@ -106,6 +124,9 @@ impl Cell {
             stems: plants.map_or(0.0, |p| {
                 p.layer(Layer::Ground, i) as f64 / plants::FULL as f64
             }),
+            ash_mm: weather.map_or(0.0, |w| w.ash.lying_mm(i)),
+            ash_sky: weather.map_or(0.0, |w| w.ash.sky as f64 / 1000.0),
+            fertility: fertility(land, weather, i),
         }
     }
 
