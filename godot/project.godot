@@ -7,6 +7,8 @@ config_version=5
 config/name="world-engine valley"
 config/description="The valley from world-engine: land, water and weather over time."
 run/main_scene="res://valley/valley.tscn"
+; Phones and tablets open the look-target corner, which has touch controls.
+run/main_scene.mobile="res://corner/corner.tscn"
 config/features=PackedStringArray("4.6", "GL Compatibility")
 
 [display]
@@ -14,12 +16,15 @@ config/features=PackedStringArray("4.6", "GL Compatibility")
 window/size/viewport_width=1280
 window/size/viewport_height=720
 window/dpi/allow_hidpi=true
+window/handheld/orientation=4
 
 [rendering]
 
 renderer/rendering_method="gl_compatibility"
 renderer/rendering_method.mobile="gl_compatibility"
 textures/canvas_textures/default_texture_filter=0
+; Required by the iOS export; the project has no image files to compress.
+textures/vram_compression/import_etc2_astc=true
 
 [shader_globals]
 

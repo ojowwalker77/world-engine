@@ -3,3 +3,5 @@
 godot/.godot/
 godot/addons/world_engine/bin/
 maps/
+godot/ios/
+build/
