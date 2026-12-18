@@ -759,6 +759,8 @@ impl ValleyView {
             out.set("flood_cm", d.flood_cm as i64);
             out.set("burning", d.burning as i64);
             out.set("ash_sky", d.ash_sky as f64 / 1000.0);
+            out.set("cloud", d.cloud as f64 / 1000.0);
+            out.set("cloud_base_m", d.cloud_base as i64);
             let mut lightning = PackedInt32Array::new();
             let mut quake = 0.0f64;
             let mut texts = PackedStringArray::new();

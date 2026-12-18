@@ -207,6 +207,11 @@ pub struct Weather {
     /// Rain over the last 90 days against normal, permille.
     pub rain_90: u32,
     pub drought: bool,
+    /// Share of the sky under cloud today, permille. See [`clouds`].
+    pub cloud: u32,
+    /// How high the cloud base stands above the valley floor today, m: where air rising off
+    /// the warm ground cools to its dew point.
+    pub cloud_base: u32,
     /// Drifting temperature anomaly, tenths of °C.
     anomaly: i32,
     wet: bool,
@@ -614,6 +619,11 @@ fn next_day(
         heat > 0.0 && roll < w.storm_chance / 5
     };
 
+    // Clouds: from today's rain, storm, heat and how damp the air still is.
+    let (cloud, base) = clouds(p, w.wet, w.rain, w.storm, w.temperature, w.dry_days);
+    w.cloud = cloud;
+    w.cloud_base = base;
+
     // Wind: mostly from the prevailing side, wandering, strong in storms.
     let turn = rng.below(5) as i32 - 2;
     let home = vc.prevailing as i32;
@@ -719,6 +729,59 @@ fn next_day(
     if settled.new_tuff > 0 {
         land.reshaped();
     }
+}
+
+/// Today's clouds: (share of the sky covered, permille; cloud base above the valley, m).
+///
+/// The air's dampness comes from the season (`season_wet`, the chance of a wet day this month)
+/// and how long ago it last rained: a wet day leaves the air near saturated, and it dries over
+/// a few days. The cloud base is where rising air cools to its dew point: about 125 m for each
+/// degree between the air and its dew point (the lifting condensation level), so dry air puts it
+/// high and damp air low. Cover: a wet day is mostly overcast, more so the more it rains, and a
+/// storm fills the sky. On a dry day only the warm ground lifting damp air makes clouds: fair-
+/// weather cumulus, scattered, more on hot days in damp air, none in cool dry air. A hot dry
+/// afternoon that builds a thunderhead covers about half the sky. Takes no dice, so it never
+/// changes what else the day draws.
+pub fn clouds(
+    season_wet: f64,
+    wet: bool,
+    rain: u32,
+    storm: bool,
+    temperature: i32,
+    dry_days: u32,
+) -> (u32, u32) {
+    let t = temperature as f64 / 10.0;
+    let rh = if wet {
+        0.95
+    } else {
+        Stat::new(0.30)
+            .with("season", Op::Add(0.45 * season_wet.clamp(0.0, 1.0)))
+            .with(
+                "after rain",
+                Op::Add(0.30 * (-(dry_days as f64) / 3.0).exp()),
+            )
+            .with("share", Op::Clamp(0.05, 0.95))
+            .value()
+    };
+    // Dew point (Magnus) and the lifting condensation level.
+    let g = rh.ln() + 17.62 * t / (243.12 + t);
+    let dew = 243.12 * g / (17.62 - g);
+    let base = Stat::new(125.0 * (t - dew))
+        .with("cloud base", Op::Clamp(200.0, 4000.0))
+        .value();
+    let warm = ((t - 12.0) / 16.0).clamp(0.0, 1.0);
+    let mut cover = Stat::new(if wet {
+        0.55 + 0.45 * (rain as f64 / 100.0).min(1.0)
+    } else {
+        0.55 * warm * rh * rh
+    });
+    if storm && wet {
+        cover = cover.with("storm", Op::Set(1.0));
+    } else if storm {
+        cover = cover.with("thunderhead", Op::Add(0.45));
+    }
+    let cover = cover.with("share", Op::Clamp(0.0, 1.0)).value();
+    ((cover * 1000.0).round() as u32, base.round() as u32)
 }
 
 /// Wind near the ground, m/s, below which no grain moves even on the loosest dry soil.
@@ -1186,6 +1249,29 @@ mod tests {
         assert!(far > 0, "never reached the east edge");
         let burnt = w.burn.iter().filter(|&&b| b != 0).count();
         assert!(burnt > n * n / 2, "{burnt} of {}", n * n);
+    }
+
+    #[test]
+    fn clouds_follow_rain_heat_and_damp_air() {
+        // A storm fills the sky; steady rain is mostly overcast with a low base.
+        assert_eq!(clouds(0.5, true, 300, true, 220, 0).0, 1000);
+        let (rain_cover, rain_base) = clouds(0.5, true, 80, false, 200, 0);
+        assert!(
+            rain_cover > 800 && rain_base < 400,
+            "{rain_cover} {rain_base}"
+        );
+        // A hot day just after the rains builds scattered cumulus; weeks into the dry season
+        // the sky is nearly clear and the base climbs.
+        let (damp, damp_base) = clouds(0.4, false, 0, false, 280, 1);
+        let (dry, dry_base) = clouds(0.02, false, 0, false, 280, 40);
+        assert!(damp > 150 && damp < 450, "{damp}");
+        assert!(dry < 60, "{dry}");
+        assert!(dry_base > damp_base + 800, "{dry_base} {damp_base}");
+        // Cool dry air makes no cumulus.
+        assert_eq!(clouds(0.1, false, 0, false, 80, 20).0, 0);
+        // A dry thunderhead covers about half.
+        let (head, _) = clouds(0.02, false, 0, true, 320, 30);
+        assert!((400..700).contains(&head), "{head}");
     }
 
     #[test]

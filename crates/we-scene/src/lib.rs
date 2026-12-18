@@ -518,6 +518,10 @@ pub struct Day {
     pub ash: Rle,
     /// Sunlight the ash in the air takes, permille.
     pub ash_sky: u32,
+    /// Share of the sky under cloud, permille.
+    pub cloud: u32,
+    /// Cloud base above the valley floor, m.
+    pub cloud_base: u32,
     pub events: Vec<WeatherEvent>,
     /// The plants that day, if the world has them.
     pub plants: Option<Arc<PlantFrame>>,
@@ -572,6 +576,8 @@ impl History {
                     .collect::<Vec<_>>(),
             ),
             ash_sky: w.ash.sky,
+            cloud: w.cloud,
+            cloud_base: w.cloud_base,
             events: w.events.clone(),
             plants,
             herds: Vec::new(),
