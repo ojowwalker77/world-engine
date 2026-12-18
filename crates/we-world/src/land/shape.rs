@@ -21,6 +21,10 @@ pub struct Shaped {
     pub outlets: Vec<usize>,
     /// Where a brook from upstream comes in, if any.
     pub inlet: Option<usize>,
+    /// The rock beds under each cell, top down: the height of each bed's base, metres, and
+    /// its rock. Below the last lies the basement.
+    pub beds: Vec<Vec<(f64, Rock)>>,
+    pub basement: Rock,
 }
 
 /// The rock column, top down, in metres of thickness at each cell, over a basement rock.
@@ -215,6 +219,18 @@ pub fn shape(cfg: &LandConfig, rng: &mut Rng) -> Shaped {
             col.rock_at(i, (column_top(i, &lifted) - h[i]).max(0.0))
         };
     }
+    let beds = (0..g.len())
+        .map(|i| {
+            let mut base = column_top(i, &lifted);
+            col.layers
+                .iter()
+                .map(|(t, r)| {
+                    base -= t[i];
+                    (base, *r)
+                })
+                .collect()
+        })
+        .collect();
     Shaped {
         h,
         rock,
@@ -224,6 +240,8 @@ pub fn shape(cfg: &LandConfig, rng: &mut Rng) -> Shaped {
         sea,
         outlets,
         inlet,
+        beds,
+        basement: col.basement,
     }
 }
 

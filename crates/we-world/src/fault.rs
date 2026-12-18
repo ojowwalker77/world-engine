@@ -174,10 +174,10 @@ pub fn slip(land: &mut Land, at: usize, mag: f64) -> Option<Slip> {
     let n = g.n;
     let down = offset_cm * 4 / 5;
     let up = offset_cm - down;
-    for (e, s) in land.elevation.iter_mut().zip(&side) {
+    for (i, s) in side.iter().enumerate() {
         match s {
-            -1 => *e -= down,
-            1 => *e += up,
+            -1 => land.shift(i, -down),
+            1 => land.shift(i, up),
             _ => {}
         }
     }

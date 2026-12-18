@@ -9,12 +9,16 @@ extends Control
 ## and pebbles, a warm low sun with soft shadows, then a low-resolution render blown up with hard
 ## pixels, a tilt-shift blur, a glow and a golden grade.
 ##
-## Keys: Q/E turn, mouse wheel or +/- zoom, drag or WASD to pan, G toggle the grade and blur,
+## Keys: Q/E turn, mouse wheel, pinch or +/- zoom (a quick glide between stops), drag or WASD to pan, G toggle the grade and blur,
 ## F toggle the frame-rate readout, [ and ] step a day (with shift, a month), N jump to the next
-## weather event, H show the land inputs to grow a new land from.
+## weather event, V look at the fault scarp (and back), H show the land inputs to grow a new land
+## from.
 ##
 ## Command line (after `--`): `--seed N`, `--day N`, `--capture DIR` saves stills and quits,
 ## `--bench SECONDS` pans the camera for that long with vsync off and prints frame times.
+## `--scarp` opens on the fault scarp, looking at its wall. `--ash-push N` / `--quake-push N` push
+## the odds of ash falls and quakes as a card would (permille); `--after-event KEY` opens a few
+## days (`--plus N`, default 3) after the first event of that key, e.g. `ash_fall`.
 
 var CELLS := 12            ## corner side, in sim cells (4 m); a specimen uses a smaller block
 const SUB := 16            ## fine columns per sim cell: 0.25 m columns
@@ -31,7 +35,14 @@ const FLOOD_RISE_S := 3.0  ## live flood water takes this long to rise to its le
 const VOX := 0.18          ## voxel size for trees, bushes and boulders, metres
 const LOW_RES := Vector2i(640, 360)
 const ZOOMS := [8.0, 12.0, 16.0, 22.0, 30.0, 44.0]  ## low-res pixels per metre
-const PITCH_DEG := 38.0
+const PITCH_DEG := 38.0   ## specimens; the corner's pitch goes with the zoom (PITCH_FAR..PITCH_NEAR)
+const PITCH_FAR := 56.0   ## the widest view looks down steeply, like a map
+const PITCH_NEAR := 34.0  ## the closest leans over, so trunks and slopes stand up
+const PPU_NEAR := 44.0    ## low-res pixels per metre at the closest stop
+const EDGE_M := 1.0       ## the view stops this far inside the block's cut edges, metres
+const ZOOM_RATE := 14.0   ## how fast the view glides to a new zoom stop, per second
+const Framing := preload("res://shared/framing.gd")
+const SCARP_PITCH_DEG := 22.0  ## lower, so a scarp's wall faces the camera
 const EDGE_BLUR := 2.5
 
 var view: Node
@@ -66,6 +77,7 @@ var emerged := {}
 var soil_img: Image
 var soil_kind_img: Image  ## the sim's soil kind per cell, R = kind / 255
 var ice_img: Image  ## ice on water per sim cell, R = cm / 100
+var brine_img: Image  ## salt in the water per sim cell, R = sqrt(g/L / 300), G = 1 where it is soda
 var wind_tex: ImageTexture  ## the sim's wind near the ground per cell, R = m/s
 var wind_to := Vector2(1, 0)  ## the way today's wind blows, world xz
 var leaves := {}  ## per kind: Vector2(share of leaves on, 1 while turning), from the sim
@@ -100,6 +112,14 @@ var cam: Camera3D
 var sun: DirectionalLight3D
 var yaw_deg := 45.0
 var zoom_i := 3
+## Pixels per metre at each zoom stop. Specimens keep ZOOMS; the corner works its stops out from
+## its own size and relief (see shared/framing.gd), so the screen is always full of land.
+var stops: Array = ZOOMS.duplicate()
+var framed := false
+var ppu_glide := -1.0               ## the zoom shown while gliding to stops[zoom_i]; -1 when there
+var h_lo := 0.0                     ## lowest and highest ground in the block, metres
+var h_hi := 0.0
+var tilt_on := true
 var focus := Vector3.ZERO
 var dragging := false
 ## Trackpad and wheel feel. pan_speed scales two-finger and drag panning; zoom steps need this
@@ -132,6 +152,18 @@ var ruler := false                 ## --ruler: stand a 1.7 m figure and a banded
 var measured := {}                 ## kind -> [[where, height m, width m], ..] of what was drawn
 var ruler_at := {}                 ## kind -> where its ruler stands
 var rng := RandomNumberGenerator.new()
+var scarp := false                 ## the window sits on the fault scarp and the camera faces its wall
+var ash_push := 0
+var quake_push := 0
+var after_event := ""
+var after_plus := 3
+var ground_lo := 0.0               ## sim height drawn at 0, metres
+var beds := PackedFloat32Array()   ## the sim's rock beds, 8 (base m, rock) pairs per cell
+var bed_cols: Array = []           ## rock colour by rock index
+var ash_img: Image                 ## volcanic ash lying per sim cell, R = mm / 255
+var ash_sky := 0.0                 ## sunlight the ash in the air takes today, 0..1
+const TEPHRA := Color(0.66, 0.64, 0.60)
+const ROCK_KEYS := ["granite", "sandstone", "shale", "limestone", "basalt", "alluvium", "evaporite", "tuff"]
 
 
 func _ready() -> void:
@@ -168,6 +200,11 @@ func _ready() -> void:
 			"--flood": flood_cm = int(args[i + 1])
 			"--mag": quake_mag = int(args[i + 1])
 			"--ruler": ruler = true
+			"--scarp": scarp = true
+			"--ash-push": ash_push = int(args[i + 1])
+			"--quake-push": quake_push = int(args[i + 1])
+			"--after-event": after_event = args[i + 1]
+			"--plus": after_plus = int(args[i + 1])
 	if not ClassDB.class_exists("ValleyView"):
 		var l := Label.new()
 		l.text = "The world-engine library is not built yet.\n\nFrom the repo root run:\n  ./scripts/valley.sh\n\nthen open this project again."
@@ -189,6 +226,8 @@ func _ready() -> void:
 		return
 	view.set("seed", seed)
 	view.set("land", land_name)
+	view.set("ash_push", ash_push)
+	view.set("quake_push", quake_push)
 	for k in land_inputs:
 		view.set(k, land_inputs[k])
 	add_child(view)
@@ -213,6 +252,7 @@ func _process(delta: float) -> void:
 			elif bench_s > 0.0:
 				_bench.call_deferred()
 		return
+	_glide(delta)
 	var mv := Vector2.ZERO
 	if Input.is_key_pressed(KEY_A) or Input.is_key_pressed(KEY_LEFT): mv.x -= 1
 	if Input.is_key_pressed(KEY_D) or Input.is_key_pressed(KEY_RIGHT): mv.x += 1
@@ -282,6 +322,18 @@ func _build_render() -> void:
 	cam.far = 600.0
 	sub.add_child(cam)
 
+	# Outlines: a full-screen quad drawn last, from the render's depth (corner/outline.gdshader).
+	var quad := QuadMesh.new()
+	var outline := MeshInstance3D.new()
+	outline.mesh = quad
+	outline.extra_cull_margin = 16384.0
+	outline.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var om := _mat("res://corner/outline.gdshader")
+	om.render_priority = Material.RENDER_PRIORITY_MAX
+	outline.material_override = om
+	outline.position = Vector3(0, 0, -5)
+	cam.add_child(outline)
+
 	fps_label = Label.new()
 	fps_label.position = Vector2(16, 12)
 	fps_label.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.8))
@@ -297,11 +349,54 @@ func _fit() -> void:
 	screen.size = get_viewport_rect().size
 
 
+## Pixels per metre on screen now.
+func _ppu() -> float:
+	return ppu_glide if ppu_glide > 0.0 else float(stops[zoom_i])
+
+
+## The pitch now, in degrees.
+func _pitch() -> float:
+	if scarp:
+		return SCARP_PITCH_DEG
+	if not framed:
+		return PITCH_DEG
+	return Framing.pitch_at(_ppu(), stops[0], stops[-1], PITCH_FAR, PITCH_NEAR)
+
+
+## A zoom stop by its place on the old six-stop scale (0 widest, 5 closest).
+func _zi(old: int) -> int:
+	return roundi(old * (stops.size() - 1) / 5.0)
+
+
+## Work out the zoom stops from the block's size and relief.
+func _frame_block() -> void:
+	framed = specimen == ""
+	if not framed:
+		return
+	h_lo = INF
+	h_hi = -INF
+	for h in H:
+		h_lo = minf(h_lo, h)
+		h_hi = maxf(h_hi, h)
+	# The scarp view looks across a wall taller than the block is wide, so it keeps the fixed
+	# stops instead of framing the block to fill the screen.
+	stops = ZOOMS.duplicate() if scarp else Framing.stops(L * 0.5, h_hi - h_lo, Vector2(LOW_RES), yaw_deg, PPU_NEAR, PITCH_FAR, EDGE_M)
+	zoom_i = clampi(zoom_i, 0, stops.size() - 1)
+	print("corner: zoom stops ", stops)
+
+
 func _place_camera() -> void:
-	var ppu: float = ZOOMS[zoom_i]
+	var ppu := _ppu()
 	cam.size = LOW_RES.y / ppu
 	var yaw := deg_to_rad(yaw_deg)
-	var pitch := deg_to_rad(PITCH_DEG)
+	var pitch := deg_to_rad(_pitch())
+	if framed and not scarp:
+		focus = Framing.clamp_focus(focus, L * 0.5, h_lo, h_hi, Vector2(LOW_RES), ppu, yaw_deg, _pitch(), EDGE_M)
+		# Tilt-shift: the wider the view, the narrower the sharp band, so the far view reads
+		# as a miniature.
+		var t := inverse_lerp(float(stops[0]), float(stops[-1]), ppu) if stops.size() > 1 else 1.0
+		post.set_shader_parameter("blur_px", lerpf(3.4, EDGE_BLUR, t) if tilt_on else 0.0)
+		post.set_shader_parameter("focus_band", lerpf(0.15, 0.2, t))
 	var back := Vector3(sin(yaw) * cos(pitch), sin(pitch), cos(yaw) * cos(pitch))
 	var basis := Basis.looking_at(-back, Vector3.UP)
 	# Snap the focus to whole low-res pixels across the screen, so edges never crawl when panning.
@@ -309,6 +404,8 @@ func _place_camera() -> void:
 	var ty := focus.dot(basis.y)
 	var snapped := focus + basis.x * (snappedf(tx, 1.0 / ppu) - tx) + basis.y * (snappedf(ty, 1.0 / ppu) - ty)
 	cam.transform = Transform3D(basis, snapped + back * 70.0)
+	# Shaders keep their patterns at least a pixel wide (corner/pixel.gdshaderinc).
+	RenderingServer.global_shader_parameter_set("px_m", 1.0 / ppu)
 	if specimen != "":
 		# A specimen has no calendar. Keep its original display light.
 		sun.rotation_degrees = Vector3(-32.0, yaw_deg - 65.0, 0.0)
@@ -333,6 +430,16 @@ func _afternoon(date: Dictionary) -> void:
 	var low := 1.0 - smoothstep(0.05, 0.35, up)
 	env.ambient_light_color = Color(0.53, 0.50, 0.77).lerp(Color(0.70, 0.75, 0.86), low)
 	env.ambient_light_energy = lerpf(0.60, 0.85, low)
+	# Ash in the air: the sim says how much sunlight it takes. The sun dims and dulls, the sky
+	# goes a flat grey-brown and the shade loses its blue.
+	ash_sky = float(date.get("ash_sky", 0.0))
+	if ash_sky > 0.0:
+		sun.light_energy *= 1.0 - 0.75 * ash_sky
+		sun.light_color = sun.light_color.lerp(Color(0.86, 0.78, 0.68), ash_sky)
+		env.ambient_light_color = env.ambient_light_color.lerp(Color(0.62, 0.60, 0.58), ash_sky)
+		env.background_color = Color(0.93, 0.80, 0.55).lerp(Color(0.56, 0.53, 0.49), ash_sky)
+	else:
+		env.background_color = Color(0.93, 0.80, 0.55)
 	print("corner: daylight ", date.daylight_minutes, " minutes, sun elevation ", rad_to_deg(asin(clampf(up, -1.0, 1.0))))
 
 
@@ -347,12 +454,12 @@ func _unhandled_input(e: InputEvent) -> void:
 			dragging = mb.pressed
 	elif e is InputEventMouseMotion and (dragging or (e as InputEventMouseMotion).button_mask != 0):
 		# The ground follows the pointer, one to one.
-		var k: float = ZOOMS[zoom_i] * get_viewport_rect().size.y / LOW_RES.y
+		var k: float = _ppu() * get_viewport_rect().size.y / LOW_RES.y
 		_pan(-(e as InputEventMouseMotion).relative / k)
 	elif e is InputEventMagnifyGesture:
 		_zoom_by(((e as InputEventMagnifyGesture).factor - 1.0) * 6.0)
 	elif e is InputEventPanGesture:
-		_pan((e as InputEventPanGesture).delta * 4.0 * pan_speed / ZOOMS[zoom_i])
+		_pan((e as InputEventPanGesture).delta * 4.0 * pan_speed / _ppu())
 	elif e is InputEventKey and e.pressed and not e.echo:
 		match e.keycode:
 			KEY_Q:
@@ -369,6 +476,8 @@ func _unhandled_input(e: InputEvent) -> void:
 				var on: bool = post.get_shader_parameter("grade")
 				post.set_shader_parameter("grade", not on)
 				post.set_shader_parameter("blur_px", 0.0 if on else EDGE_BLUR)
+				tilt_on = not on
+				_place_camera()
 			KEY_F:
 				fps_label.visible = not fps_label.visible
 			KEY_BRACKETRIGHT, KEY_PERIOD:
@@ -377,6 +486,10 @@ func _unhandled_input(e: InputEvent) -> void:
 				_go_to_day(day - (30 if e.shift_pressed else 1))
 			KEY_N:
 				_next_event()
+			KEY_V:
+				if not busy and built and specimen == "":
+					scarp = not scarp
+					_rebuild_corner(false)
 			KEY_H, KEY_TAB:
 				if panel != null:
 					panel.visible = not panel.visible
@@ -394,7 +507,20 @@ func _zoom_by(amount: float) -> void:
 
 
 func _zoom(d: int) -> void:
-	zoom_i = clampi(zoom_i + d, 0, ZOOMS.size() - 1)
+	var from := _ppu()
+	zoom_i = clampi(zoom_i + d, 0, stops.size() - 1)
+	# Glide there: a quick ease between stops reads as a smooth zoom and settles on a clean stop.
+	ppu_glide = from if framed and capture_dir == "" else -1.0
+	_place_camera()
+
+
+func _glide(delta: float) -> void:
+	if ppu_glide <= 0.0:
+		return
+	var to: float = stops[zoom_i]
+	ppu_glide = lerpf(ppu_glide, to, 1.0 - exp(-ZOOM_RATE * delta))
+	if absf(ppu_glide - to) < to * 0.004:
+		ppu_glide = -1.0
 	_place_camera()
 
 
@@ -403,7 +529,7 @@ func _pan(d: Vector2) -> void:
 	var yaw := deg_to_rad(yaw_deg)
 	var right := Vector3(cos(yaw), 0, -sin(yaw))
 	var fwd := Vector3(-sin(yaw), 0, -cos(yaw))
-	focus += right * d.x - fwd * d.y / sin(deg_to_rad(PITCH_DEG))
+	focus += right * d.x - fwd * d.y / sin(deg_to_rad(_pitch()))
 	focus.x = clampf(focus.x, -L * 0.6, L * 0.6)
 	focus.z = clampf(focus.z, -L * 0.6, L * 0.6)
 	_place_camera()
@@ -415,6 +541,19 @@ func _pan(d: Vector2) -> void:
 
 func _build_corner() -> void:
 	var t0 := Time.get_ticks_msec()
+	if after_event != "":
+		# Run the sim on until the event first happens (up to 60 years), then a few days on.
+		var found := -1
+		while found < 0 and view.get_days_recorded() < 360 * 60 and Time.get_ticks_msec() - t0 < 600000:
+			view.request_days(400)
+			OS.delay_msec(20)
+			found = view.find_event(after_event, 0)
+		if found >= 0:
+			day = found + after_plus
+			print("corner: first ", after_event, " on day ", found)
+		else:
+			print("corner: no ", after_event, " in 60 years")
+		after_event = ""
 	while view.get_days_recorded() <= day and Time.get_ticks_msec() - t0 < 120000:
 		view.request_days(mini(400, day + 1 - view.get_days_recorded()))
 		OS.delay_msec(10)
@@ -435,10 +574,15 @@ func _build_corner() -> void:
 	trees.resize(n * n)
 	for i in n * n:
 		trees[i] = oak[i] + willow[i]
+	beds = view.get_beds()
+	var colours: Dictionary = view.get_rock_colours()
+	bed_cols = []
+	for k in ROCK_KEYS:
+		bed_cols.append(colours.get(k, Color.GRAY))
 	if at_cell.x >= 0:
 		window = at_cell
 	elif not keep_window:
-		window = _choose_window(n, heights, frame, trees, springs)
+		window = _choose_scarp_window(n, heights) if scarp else _choose_window(n, heights, frame, trees, springs)
 	print("corner: cells ", window, " to ", window + Vector2i(CELLS, CELLS), ", day ", day, " ", view.get_day(day).get("month_name"))
 
 	# Sample the sim fields over the window, one sim cell of margin for the fine grid's blending.
@@ -461,6 +605,12 @@ func _build_corner() -> void:
 			var salt := 1.0 if frame[si * 4 + 1] == 80 else 0.0
 			# B: fire, the frame's own code (255 burning, else days since it burned).
 			snow_img.set_pixel(x, z, Color(v, salt, frame[si * 4 + 2] / 255.0))
+	var ash_cells: PackedByteArray = view.get_ash(day)
+	ash_img = Image.create(m, m, false, Image.FORMAT_RGB8)
+	for z in m:
+		for x in m:
+			var ai := clampi(window.y - 1 + z, 0, n - 1) * n + clampi(window.x - 1 + x, 0, n - 1)
+			ash_img.set_pixel(x, z, Color(ash_cells[ai] / 255.0 if ai < ash_cells.size() else 0.0, 0, 0))
 	leaves = view.get_leaves(day)
 	var ice_cells: PackedByteArray = view.get_ice(day)
 	ice_img = Image.create(m, m, false, Image.FORMAT_RGB8)
@@ -468,6 +618,13 @@ func _build_corner() -> void:
 		for x in m:
 			var ii := clampi(window.y - 1 + z, 0, n - 1) * n + clampi(window.x - 1 + x, 0, n - 1)
 			ice_img.set_pixel(x, z, Color(minf(ice_cells[ii] / 100.0, 1.0) if ii < ice_cells.size() else 0.0, 0, 0))
+	var salt_cells: PackedFloat32Array = view.get_salinity(day)
+	brine_img = Image.create(m, m, false, Image.FORMAT_RGB8)
+	for z in m:
+		for x in m:
+			var bi := clampi(window.y - 1 + z, 0, n - 1) * n + clampi(window.x - 1 + x, 0, n - 1)
+			var g: float = salt_cells[bi] if bi < salt_cells.size() else 0.0
+			brine_img.set_pixel(x, z, Color(sqrt(minf(absf(g) / 300.0, 1.0)), 1.0 if g < 0.0 else 0.0, 0))
 	var wind_cells: PackedFloat32Array = view.get_wind(day)
 	var wind_img := Image.create(m, m, false, Image.FORMAT_RF)
 	for z in m:
@@ -555,15 +712,27 @@ func _build_corner() -> void:
 	_update_hud()
 	if capture_dir == "":
 		_start_events()
+	_frame_block()
 	if keep_window:
+		_place_camera()
 		return
 	# Look up the slope: the camera stands downhill, so ledge faces turn toward it.
 	var a := rad_to_deg(atan2(uphill.x, uphill.y))
+	if scarp:
+		# Square on to the wall: the camera stands on the low block and faces the high one.
+		yaw_deg = a + 180.0
+		# Aim at the upper part of the wall, where the bare rock stands, a little toward the high
+		# block: the talus at its foot is ground like any other.
+		var up2 := uphill * L * 0.12
+		focus = Vector3(up2.x, float(stats.get("corner_relief_m", 0.0)) * EXAG * 0.62, up2.y)
+		_place_camera()
+		return
 	yaw_deg = 45.0 + 90.0 * round((a + 180.0 - 45.0) / 90.0)
-	# Keep the first view inside the block, so its cut edges stay out of frame.
+	_frame_block()
+	# Open on the widest view, over the water if there is some; the framing keeps the block's cut
+	# edges out of the picture.
+	zoom_i = 0
 	focus = _water_centre()
-	focus.x = clampf(focus.x, -L * 0.12, L * 0.12)
-	focus.z = clampf(focus.z, -L * 0.12, L * 0.12)
 	_place_camera()
 
 
@@ -627,6 +796,61 @@ func _choose_window(n: int, h: PackedFloat32Array, f: PackedByteArray, trees: Pa
 				best_score = score
 				best = Vector2i(x0, z0)
 	return best if best_score > -1e9 else fallback
+
+
+## The window on the fault where its scarp stands tallest: fault cells through the middle, the
+## most fall across it.
+func _choose_scarp_window(n: int, h: PackedFloat32Array) -> Vector2i:
+	var faults: PackedByteArray = view.get_faults()
+	var best := Vector2i(n / 2 - CELLS / 2, n / 2 - CELLS / 2)
+	var best_score := -1e9
+	for z0 in range(1, n - CELLS - 1):
+		for x0 in range(1, n - CELLS - 1):
+			var mid := 0
+			for z in range(z0 + 3, z0 + CELLS - 3):
+				for x in range(x0 + 3, x0 + CELLS - 3):
+					if faults.size() > z * n + x and faults[z * n + x] == 1:
+						mid += 1
+			if mid < 3:
+				continue
+			var lo := 1e9
+			var hi := -1e9
+			for z in range(z0, z0 + CELLS):
+				for x in range(x0, x0 + CELLS):
+					lo = minf(lo, h[z * n + x])
+					hi = maxf(hi, h[z * n + x])
+			if hi - lo > best_score:
+				best_score = hi - lo
+				best = Vector2i(x0, z0)
+	return best
+
+
+## The rock beds a face from drawn height `top` down to `foot` crosses at `p`, as
+## [upper, lower, colour, rock index] bands, top down. Without the sim's beds (a specimen) the face
+## is one band of the rock image's colour.
+func _bands(p: Vector3, top: float, foot: float) -> Array:
+	var rc := _img_at(rock_img, p)
+	if beds.is_empty() or specimen != "":
+		return [[top, foot, rc, -1]]
+	var n: int = view.get_size()
+	var cx := clampi(window.x + int(floor((p.x + L * 0.5) / 4.0)), 0, n - 1)
+	var cz := clampi(window.y + int(floor((p.z + L * 0.5) / 4.0)), 0, n - 1)
+	var base := (cz * n + cx) * 16
+	var out := []
+	var upper := top
+	for k in 8:
+		var bed_foot := (beds[base + k * 2] - ground_lo) * EXAG
+		var rock := int(beds[base + k * 2 + 1])
+		if bed_foot >= upper:
+			continue
+		var lower := maxf(bed_foot, foot)
+		out.append([upper, lower, bed_cols[rock], rock])
+		upper = lower
+		if upper <= foot:
+			break
+	if out.is_empty():
+		out.append([top, foot, rc, -1])
+	return out
 
 
 ## A field over the window plus one cell of margin, (CELLS + 2)^2 values, clamped at the map edge.
@@ -725,6 +949,7 @@ func _make_fine_grid(hs: PackedFloat32Array, ws: PackedFloat32Array, cs: PackedF
 	# Gentle ground is drawn taller so its ledges read; steep ground is drawn true to height,
 	# with ledges as tall as it takes to keep their number small.
 	var relief := hi - lo
+	ground_lo = lo
 	EXAG = clampf(DRAWN_MAX / maxf(relief, 0.1), 1.0, EXAG_MAX)
 	LEDGE = maxf(LEDGE_MIN, relief * EXAG / LEDGES_MAX)
 	stats["corner_relief_m"] = snappedf(relief, 0.1)
@@ -1037,13 +1262,31 @@ func _build_ground(root: Node3D) -> void:
 				var side := Vector3(-d.y, 0, d.x) * hc
 				var a := Vector3(cx, h, cz) - side
 				var b := Vector3(cx, h, cz) + side
-				# The face shows the sim's rock for this spot.
+				# The face shows the sim's rock beds at their heights: lava flows as dark columns,
+				# ash beds as pale layers, the rest as stacked stone. The alpha tells the shader which.
 				var rc := _img_at(rock_img, p)
-				var k := Color(rc.r, rc.g, rc.b, 0.95 if edge and specimen == "" else 0.75)
-				q.add(a, b, Vector3(b.x, hn, b.z), Vector3(a.x, hn, a.z), nrm, k, Vector2(h, hn))
+				# A low step in soft ground (where no stones stand out) is the grass's own turf
+				# edge, not a rock face: it takes the top's cover, greenness and damp.
+				if not edge and top_kind == 0.0 and h - hn <= 0.6:
+					q.add(a, b, Vector3(b.x, hn, b.z), Vector3(a.x, hn, a.z), nrm, Color(cover[i], green[i], damp, 0.15), Vector2(h, hn))
+				else:
+					for band in _bands(p, h, hn):
+						var bc: Color = band[2]
+						var style := 0.75
+						if edge and specimen == "":
+							style = 0.95
+						elif band[3] == 4:
+							style = 0.80
+						elif band[3] == 7:
+							style = 0.70
+						var ya: float = band[0]
+						var yb: float = band[1]
+						q.add(Vector3(a.x, ya, a.z), Vector3(b.x, ya, b.z), Vector3(b.x, yb, b.z), Vector3(a.x, yb, a.z), nrm, Color(bc.r, bc.g, bc.b, style), Vector2(h, hn))
 				# Stones standing proud of the face, so a ledge reads as stacked rock with a
 				# ragged outline rather than a flat built wall.
-				if not edge and h - hn > 0.6 and not (wet[i] == 1 and wet[nz * F + nx] == 1):
+				# Not on lava: its columns stand flush, they are not stacked stones.
+				var columns: bool = not beds.is_empty() and specimen == "" and _bands(p, h - 0.3, h - 0.31)[0][3] == 4
+				if not edge and h - hn > 0.6 and not columns and not (wet[i] == 1 and wet[nz * F + nx] == 1):
 					var count := int((h - hn) * 0.9 + srng.randf())
 					for _k in count:
 						var sw := srng.randf_range(0.3, 0.75)
@@ -1054,7 +1297,9 @@ func _build_ground(root: Node3D) -> void:
 						var along := Vector3(-d.y, 0, d.x) * srng.randf_range(-hc, hc)
 						var c := Vector3(cx, y, cz) + along + nrm * (sd * 0.5 - 0.06)
 						stone_xf.append(Transform3D(Basis(Vector3(-d.y, 0, d.x) * sw, Vector3(0, sh, 0), Vector3(d.x, 0, d.y) * sd), c))
-						var col: Color = rc * (0.85 + 0.3 * srng.randf())
+						var bands := _bands(p, y, y - 0.01)
+						var sc: Color = bands[0][2] if not bands.is_empty() else rc
+						var col: Color = sc * (0.85 + 0.3 * srng.randf())
 						if y > h - 0.35 and srng.randf() < 0.55 and (specimen == "" or moss):
 							col = MOSS * (0.85 + 0.3 * srng.randf())
 						if y > h - 0.3 and srng.randf() < clampf(_snow_at(p) / 20.0, 0.0, 0.9):
@@ -1081,6 +1326,8 @@ func _build_ground(root: Node3D) -> void:
 		gm.set_shader_parameter("moss_on", 0.0)
 	if soil_kind_img != null:
 		gm.set_shader_parameter("soil_kind_tex", ImageTexture.create_from_image(soil_kind_img))
+	if ash_img != null and specimen == "":
+		gm.set_shader_parameter("ash_tex", ImageTexture.create_from_image(ash_img))
 	var dry_now: bool = specimen == "weather:drought_began" or (specimen == "" and bool(view.get_day(day).get("drought", false)))
 	gm.set_shader_parameter("drought", 1.0 if dry_now else 0.0)
 	if specimen != "" and not moss:
@@ -1174,6 +1421,12 @@ func _build_water(root: Node3D, hs := PackedFloat32Array(), speeds := PackedFloa
 	var mi := MeshInstance3D.new()
 	mi.mesh = q.mesh()
 	mi.material_override = _mat("res://corner/water.gdshader")
+	if brine_img != null:
+		# The salt the sim worked out for this water, per cell: fresh, jade soda water, red brine.
+		var wm: ShaderMaterial = mi.material_override
+		wm.set_shader_parameter("brine_tex", ImageTexture.create_from_image(brine_img))
+		wm.set_shader_parameter("origin", Vector2(-L * 0.5 - 4.0, -L * 0.5 - 4.0))
+		wm.set_shader_parameter("span", 4.0 * (CELLS + 2))
 	if specimen == "" and int(view.get_day(day).get("flood_cm", 0)) > 0:
 		# In flood the brook carries the soil it tore up.
 		_muddy(mi.material_override)
@@ -1315,7 +1568,11 @@ func _clump(vox: Dictionary, c: Vector3, r: float, palette: Array) -> void:
 				if d > 0.94 + rng.randf() * 0.08:
 					continue
 				var yn := clampf(dy / (r * sq), -1.0, 1.0)
-				var tone := yn + (rng.randf() - 0.5) * 0.14
+				# Leaves bunch in sprays of about three voxels: each spray shares one lift, so the
+				# crown breaks into lit and shaded clusters rather than single speckled voxels.
+				var k := Vector3i(roundi(c.x) + dx, roundi(c.y) + dy, roundi(c.z) + dz)
+				var spray := _spray_lift(Vector3i(floori(k.x / 3.0), floori(k.y / 3.0), floori(k.z / 3.0)))
+				var tone := yn + spray * 0.45 + (rng.randf() - 0.5) * 0.08
 				var col: Color
 				if tone > 0.5:
 					col = palette[0]
@@ -1325,9 +1582,15 @@ func _clump(vox: Dictionary, c: Vector3, r: float, palette: Array) -> void:
 					col = palette[2]
 				else:
 					col = palette[3]
-				col = col * (0.96 + 0.08 * rng.randf())
+				col = col * (0.97 + 0.06 * rng.randf())
 				col.a = 1.0
-				vox[Vector3i(roundi(c.x) + dx, roundi(c.y) + dy, roundi(c.z) + dz)] = col
+				vox[k] = col
+
+
+## A fixed lift in -0.5..0.5 for a spray of leaves, the same wherever crowns overlap.
+func _spray_lift(k: Vector3i) -> float:
+	var h := (k.x * 73856093) ^ (k.y * 19349663) ^ (k.z * 83492791)
+	return float(posmod(h, 1000)) / 1000.0 - 0.5
 
 
 const LEAVES := [Color(0.92, 0.92, 0.32), Color(0.58, 0.82, 0.20), Color(0.24, 0.60, 0.18), Color(0.10, 0.36, 0.18)]
@@ -1811,6 +2074,9 @@ func _build_scatter(root: Node3D, grass: PackedFloat32Array, rock := PackedFloat
 				blade = blade.lerp(gold, (1.0 - patch) * (1.0 - growth) * 0.48)
 				blade = blade.lerp(deep, patch * growth * 0.68)
 				blade = blade.lerp(SNOW, 1.0 - exposed)
+				# Ash settles on the blades: a few mm greys them, a couple of cm buries their colour.
+				if ash_img != null and specimen == "":
+					blade = blade.lerp(TEPHRA, clampf(_cell_at(ash_img, p).r * 255.0 / 20.0, 0.0, 0.85))
 				# Burnt: black stubble, browning back toward the grass as the scar ages.
 				var bc := _burn_at(p)
 				if bc > 0:
@@ -1852,15 +2118,18 @@ func _build_scatter(root: Node3D, grass: PackedFloat32Array, rock := PackedFloat
 func _capture() -> void:
 	DirAccess.make_dir_recursive_absolute(capture_dir)
 	var shots := [
-		["corner", 3, 0.0, Vector2.ZERO],
-		["corner-turned", 3, 90.0, Vector2.ZERO],
-		["close", 5, 0.0, Vector2.ZERO],
-		["whole", 1, 0.0, Vector2.ZERO],
+		["corner", _zi(3), 0.0, Vector2.ZERO],
+		["corner-turned", _zi(3), 90.0, Vector2.ZERO],
+		["close", _zi(5), 0.0, Vector2.ZERO],
+		["whole", _zi(1), 0.0, Vector2.ZERO],
+		["far", 0, 0.0, Vector2.ZERO],
 	]
 	for kind in ruler_at:
-		shots.append(["ruler-" + kind, 4, 0.0, Vector2.ZERO])
+		shots.append(["ruler-" + kind, _zi(4), 0.0, Vector2.ZERO])
 	if specimen != "":
 		shots = [["specimen", zoom_i, 0.0, Vector2.ZERO], ["turned", zoom_i, 90.0, Vector2.ZERO], ["close", 5, 0.0, Vector2.ZERO]]
+	elif scarp:
+		shots = [["scarp", _zi(0), 0.0, Vector2.ZERO], ["scarp-wall", _zi(2), 0.0, Vector2.ZERO], ["scarp-close", _zi(4), 0.0, Vector2.ZERO], ["scarp-turned", _zi(0), 45.0, Vector2.ZERO]]
 	# Close-up on a fall if there is one.
 	var fall_at := Vector3.ZERO
 	if not falls.is_empty():
@@ -1889,20 +2158,20 @@ func _capture() -> void:
 		post.set_shader_parameter("grade", true)
 		post.set_shader_parameter("blur_px", EDGE_BLUR if specimen == "" else 0.0)
 	if clip_frames > 0:
-		zoom_i = 5
+		zoom_i = _zi(5)
 		yaw_deg = base_yaw
 		focus = base_focus
 		# On a day with weather in this corner, the clip watches it happen from the start.
 		if specimen == "" and (live_bolt != null or live_flood != null or quake_body != null):
-			zoom_i = 2
+			zoom_i = _zi(2)
 			if live_bolt != null:
 				focus = live_flash.position - Vector3(0, 1.5, 0)
 			elif live_flood != null:
-				zoom_i = 3
+				zoom_i = _zi(3)
 				focus = live_flood_at
 			elif not quake_stones.is_empty():
 				# Watch the bare rock, where the stones come loose.
-				zoom_i = 3
+				zoom_i = _zi(3)
 				focus = Vector3.ZERO
 				for st in quake_stones:
 					focus += (st[0] as Node3D).position
@@ -2669,7 +2938,9 @@ func _update_hud() -> void:
 		lines.append("Water cells here: " + ", ".join(here))
 	var lv: Vector2 = leaves.get("oak", Vector2(1, 0))
 	lines.append("Oak leaves %d%%%s" % [int(lv.x * 100.0), ", turning" if lv.y > 0.5 else ""])
-	lines.append("[ ]  day    shift+[ ]  month    N  next weather event    H  settings and land")
+	if ash_sky > 0.02:
+		lines.append("Ash in the air: %d%% of the sunlight" % int(ash_sky * 100.0))
+	lines.append("[ ]  day    shift+[ ]  month    N  next weather event    V  scarp    H  settings and land")
 	hud.text = "\n".join(lines)
 
 

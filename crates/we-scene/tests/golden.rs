@@ -98,6 +98,9 @@ fn golden_look() {
 // its own cell (the lee and crests change where it runs), when soils got kinds: the ground
 // takes its colour from its kind, the scene hands each cell's kind to the view, and the plants
 // drawn follow how each kind drains, and when each day began to carry the dust the wind lifts
-// per cell and the haze it leaves, and when rock faces and red earth took warmer, brighter
-// colours.
-const GOLDEN_LOOK: &str = "5eba7e3193f30f83";
+// per cell and the haze it leaves, and when ponds took their depth month by month (a shrinking
+// pond's bare floor is a dry bed) and a trickle that does not cover its bed is drawn as a dry
+// bed, and when a thin skin of soil (under 25 cm) on ground steeper than one in two began to
+// read as bare rock (cell::bare_rock), and when rock faces and red earth took warmer,
+// brighter colours.
+const GOLDEN_LOOK: &str = "ff791c5fa718e2c4";

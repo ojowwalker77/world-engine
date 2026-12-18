@@ -3,6 +3,7 @@
 shader_type spatial;
 render_mode cull_back, specular_disabled;
 #include "res://corner/look.gdshaderinc"
+#include "res://corner/pixel.gdshaderinc"
 
 uniform vec3 dry_grass : source_color = vec3(0.86, 0.68, 0.22);
 uniform vec3 lush_grass : source_color = vec3(0.46, 0.66, 0.17);
@@ -29,6 +30,11 @@ uniform float moss_on = 1.0;
 uniform sampler2D snow_tex : filter_linear, repeat_disable;
 uniform vec3 snow_lit : source_color = vec3(0.95, 0.96, 1.0);
 uniform vec3 snow_shade : source_color = vec3(0.70, 0.76, 0.92);
+// Volcanic ash lying per sim cell (R, mm / 255), over the same window.
+uniform sampler2D ash_tex : filter_linear, repeat_disable;
+uniform vec3 tephra : source_color = vec3(0.66, 0.64, 0.60);
+uniform vec3 tephra_dark : source_color = vec3(0.42, 0.41, 0.40);
+uniform vec3 rust : source_color = vec3(0.55, 0.34, 0.20);
 
 varying vec3 wp;
 varying vec3 wn;
@@ -61,7 +67,7 @@ vec2 hash2(vec2 p) {
 // between stones where moss creeps in. Snapped to 5 cm so it stays pixel art.
 vec3 stone_face(vec3 rockc, out float gap) {
 	float along = abs(wn.x) > 0.5 ? wp.z : wp.x;
-	vec2 q = floor(vec2(along, wp.y) / 0.05) * 0.05 + 0.025;
+	vec2 q = px_snap(vec2(along, wp.y), 0.05);
 	vec2 p = q / vec2(0.62, 0.38);
 	vec2 cell = floor(p);
 	float f1 = 9.0;
@@ -99,6 +105,44 @@ vec3 stone_face(vec3 rockc, out float gap) {
 	return col;
 }
 
+// A lava flow's face: the cooled flow split into upright columns about half a metre across,
+// each its own tone, lit on one side and shaded on the other, with dark joints between and a
+// few cross-cracks; iron weathers out of it in rusty streaks. Snapped to 5 cm.
+vec3 basalt_face(vec3 rockc, out float gap) {
+	float along = abs(wn.x) > 0.5 ? wp.z : wp.x;
+	vec2 q = floor(vec2(along, wp.y) / 0.05) * 0.05 + 0.025;
+	float w = 0.45 + 0.2 * hash(vec2(floor(q.x / 0.55), 3.0));
+	float col_id = floor(q.x / w);
+	float u = fract(q.x / w);
+	float h = hash(vec2(col_id, 7.0));
+	// Cross-cracks every metre or so, staggered between columns.
+	float rows = fract((q.y + h * 0.9) / (0.8 + 0.5 * h));
+	gap = max(1.0 - smoothstep(0.05, 0.12, u), 1.0 - smoothstep(0.0, 0.05, rows));
+	vec3 c = mix(rockc * 1.18, rockc * 0.82, h);
+	// Rounded edges: lit on one side, shaded on the other.
+	c *= 0.86 + 0.3 * smoothstep(0.0, 1.0, u) * (1.0 - smoothstep(0.75, 1.0, u));
+	// Rust streaks run down from some joints.
+	float streak = step(0.75, hash(vec2(col_id, floor(q.y / 1.2)))) * (1.0 - smoothstep(0.1, 0.4, u));
+	c = mix(c, rust * 0.9, streak * 0.45);
+	c = mix(c, c * 0.45, gap);
+	return c;
+}
+
+// An ash bed's face: soft, pale and finely layered, each fall its own band, worn back a little
+// between harder bands. Snapped to 5 cm.
+vec3 tuff_face(vec3 rockc) {
+	float along = abs(wn.x) > 0.5 ? wp.z : wp.x;
+	vec2 q = floor(vec2(along, wp.y) / 0.05) * 0.05 + 0.025;
+	float layer = floor(q.y / 0.15);
+	float t = hash(vec2(layer, 11.0));
+	vec3 c = rockc * (0.9 + 0.2 * t);
+	c = mix(c, c * vec3(1.04, 0.98, 0.9), step(0.7, t) * 0.5);
+	// The thin partings between falls.
+	c *= fract(q.y / 0.15) < 0.2 ? 0.84 : 1.0;
+	c *= 0.95 + 0.1 * hash(floor(q / 0.1));
+	return c;
+}
+
 // A salt flat: a white crust cracked into polygons whose rims push up as ridges, the plates
 // between them a little grey with dust, snapped to 5 cm like the rest.
 // Fire, in the sim's own code (snow_tex B): 255 burning now, else days since it burned.
@@ -109,7 +153,7 @@ uniform float drought = 0.0;
 uniform vec3 salt_white : source_color = vec3(0.97, 0.96, 0.92);
 uniform vec3 salt_dust : source_color = vec3(0.72, 0.68, 0.62);
 vec3 salt_crust() {
-	vec2 q = floor(wp.xz / 0.05) * 0.05 + 0.025;
+	vec2 q = px_snap(wp.xz, 0.05);
 	vec2 p = q / 0.9;
 	vec2 cell = floor(p);
 	float f1 = 9.0;
@@ -141,7 +185,7 @@ float soil_kind() {
 
 // Distance to the nearest crack in a net of polygons `size` m across (cellular noise).
 float cracks(float size, out vec2 id) {
-	vec2 p = (floor(wp.xz / 0.05) * 0.05 + 0.025) / size;
+	vec2 p = (px_snap(wp.xz, 0.05)) / size;
 	vec2 cell = floor(p);
 	float f1 = 9.0;
 	float f2 = 9.0;
@@ -163,7 +207,7 @@ vec3 soil_face(vec3 ground, float wet, float n) {
 	vec3 col = ground * (0.88 + 0.24 * n);
 	if (abs(k - 3.0) < 0.5) {
 		// Red earth: loose crumbs, a few darker clods.
-		float clod = step(0.82, hash(floor(wp.xz / 0.15)));
+		float clod = step(0.82, hash(floor(px_snap(wp.xz, 0.15) / 0.15)));
 		col = ground * (0.84 + 0.3 * n) * (1.0 - 0.18 * clod);
 	} else if (abs(k - 4.0) < 0.5) {
 		// Black clay: dry, it splits into plates with deep dark cracks; wet, it swells shut
@@ -186,8 +230,8 @@ vec3 soil_face(vec3 ground, float wet, float n) {
 		col = mix(salt_crust(), ground, 0.35);
 	} else if (abs(k - 8.0) < 0.5) {
 		// Calcrete: chalky ground with pale lumps of the hard pan breaking through.
-		float lump = hash(floor(wp.xz / 0.1));
-		float sides = hash(floor(wp.xz / 0.1) + vec2(0.0, 1.0));
+		float lump = hash(floor(px_snap(wp.xz, 0.1) / 0.1));
+		float sides = hash(floor(px_snap(wp.xz, 0.1) / 0.1) + vec2(0.0, 1.0));
 		col = ground * (0.9 + 0.16 * n);
 		if (lump > 0.86) col = vec3(0.95, 0.93, 0.86) * (0.92 + 0.1 * n);
 		else if (sides > 0.86) col *= 0.82;
@@ -197,13 +241,18 @@ vec3 soil_face(vec3 ground, float wet, float n) {
 
 vec3 grass_top(vec3 c) {
 	// c: r cover, g greenness, b wet.
-	vec2 t = floor(wp.xz / 0.05);
+	// A 5 cm speckle, snapped to whole pixels; it only shows once it is big enough not to
+	// flicker. From farther off the grass reads by its clumps instead.
+	vec2 t = floor(px_snap(wp.xz, 0.05) / max(0.05, px_m));
 	float n = hash(t);
+	float speck = 0.14 * resolves(0.1);
 	float patch = vnoise(wp.xz * 0.45) * 0.65 + vnoise(wp.xz * 1.7) * 0.35;
 	vec3 base = mix(dry_grass, lush_grass, clamp(c.g * 1.1 - 0.05, 0.0, 1.0));
 	base = mix(base, gold, smoothstep(0.55, 0.8, patch) * 0.55);
 	base = mix(base, deep_grass, smoothstep(0.42, 0.2, patch) * 0.5 + c.b * 0.35);
-	vec3 col = base * (n < 0.33 ? 0.86 : (n < 0.8 ? 1.0 : 1.12));
+	// The same clumps the blades standing here are drawn with (corner/tuft.gdshader).
+	vec3 col = base * grass_clump(wp.xz, 0.45);
+	col *= n < 0.33 ? 1.0 - speck : (n < 0.8 ? 1.0 : 1.0 + speck * 0.85);
 	// Bare ground where the grass is thin: the sim's soil, or its rock where soil is thin,
 	// in the grain of its soil kind.
 	vec3 ground = soil_face(texture(soil_tex, (wp.xz - origin) / span).rgb, c.b, n);
@@ -220,14 +269,22 @@ void fragment() {
 		col = salt_crust();
 	} else if (kind < 0.25) {
 		col = grass_top(c);
+		if (wn.y < 0.5) {
+			// The turf edge of a low step: lit like the ground above it, so a gentle slope of
+			// many small steps reads as one slope from far off. Close up, where a step is several
+			// pixels tall, it shows as a slightly darker band.
+			float steps = smoothstep(3.0, 5.0, 0.2 / px_m);
+			NORMAL = normalize((VIEW_MATRIX * vec4(0.0, 1.0, 0.0, 0.0)).xyz);
+			col *= 1.0 - 0.12 * steps;
+		}
 	} else if (kind < 0.45) {
 		// Brook bed: pebbles under the water.
-		vec2 t = floor(wp.xz / 0.12);
+		vec2 t = floor(px_snap(wp.xz, 0.12) / 0.12);
 		float n = hash(t);
 		col = bed * (0.8 + 0.4 * n);
 	} else if (kind < 0.6) {
 		// A dry stream bed: pale gravel and cobbles of the ground around.
-		vec2 t = floor(wp.xz / 0.1);
+		vec2 t = floor(px_snap(wp.xz, 0.1) / 0.1);
 		float n = hash(t);
 		vec3 ground = texture(soil_tex, (wp.xz - origin) / span).rgb;
 		col = mix(ground, vec3(0.82, 0.78, 0.70), 0.45) * (0.78 + 0.4 * n);
@@ -240,8 +297,16 @@ void fragment() {
 		}
 	} else if (kind < 0.9) {
 		// Stone ledge face. UV.x is the height of the top it hangs from, UV.y its foot.
+		// The vertex alpha says which bed it cuts: 0.7 ash, 0.8 lava, else stacked stone.
 		float gap;
-		col = stone_face(c, gap);
+		if (kind > 0.77 && kind < 0.85) {
+			col = basalt_face(c, gap);
+		} else if (kind < 0.72) {
+			col = tuff_face(c);
+			gap = 0.0;
+		} else {
+			col = stone_face(c, gap);
+		}
 		float run = abs(wn.x) > 0.5 ? wp.z : wp.x;
 		float below_top = UV.x - wp.y;
 		float lip = 0.08 + 0.25 * vnoise(vec2(run * 3.0, 1.0));
@@ -251,20 +316,24 @@ void fragment() {
 		else if (moss_on > 0.5 && gap > 0.5 && below_top < lip + 0.7 && spot > 0.45) col = moss * 0.7;
 		// Darker toward the foot.
 		col *= mix(0.72, 1.0, smoothstep(0.0, 0.5, wp.y - UV.y));
+		// The low steps of a salt flat are crusted mud, not stone.
+		if (salt > 0.5 && UV.x - UV.y < 0.5) col = mix(salt_dust, salt_white, 0.35) * mix(0.8, 1.0, smoothstep(0.0, 0.2, wp.y - UV.y));
 	} else {
 		// The cut sides of the block: soil over rock.
 		float below_top = UV.x - wp.y;
-		float n = hash(floor(vec2((abs(wn.x) > 0.5 ? wp.z : wp.x), wp.y) / 0.12));
+		float n = hash(floor(px_snap(vec2((abs(wn.x) > 0.5 ? wp.z : wp.x), wp.y), 0.12) / 0.12)) * resolves(0.12) + 0.5 * (1.0 - resolves(0.12));
 		vec3 earth = texture(soil_tex, (wp.xz - origin) / span).rgb * vec3(0.92, 0.76, 0.62);
 		vec3 turf = soil_only > 0.5 ? earth : lush_grass;
 		col = below_top < 0.12 ? turf : (below_top < 1.0 ? earth : stone_dark * 0.8);
+		// On a salt flat the crust caps the step, over the grey mud it formed on.
+		if (salt > 0.5) col = below_top < 0.12 ? salt_white * 0.92 : salt_dust * 0.85;
 		col *= 0.85 + 0.2 * n;
 	}
 	// Snow: on level ground it covers once a few mm lie and hides everything past ~30 mm; on a
 	// ledge face it only caps the lip and fills the gaps near the top.
 	float snow_mm = texture(snow_tex, (wp.xz - origin) / span).r * 255.0;
 	if (snow_mm > 1.0 && kind < 0.9) {
-		vec2 st = floor(wp.xz / 0.05);
+		vec2 st = floor(px_snap(wp.xz, 0.05) / 0.05);
 		float sn = hash(st + 7.0);
 		vec3 white = mix(snow_shade, snow_lit, 0.55 + 0.45 * sn);
 		if (wn.y > 0.5 && kind < 0.45 && kind >= 0.25) {
@@ -278,11 +347,26 @@ void fragment() {
 			if (below < cap) col = white;
 		}
 	}
+	// Volcanic ash: a grey layer over the ground that hides it once a couple of centimetres lie,
+	// speckled with darker grains; on a ledge face only its lip, and none under the brook.
+	float ash_mm = texture(ash_tex, (wp.xz - origin) / span).r * 255.0;
+	if (ash_mm > 0.3 && kind < 0.9 && !(kind >= 0.25 && kind < 0.45)) {
+		vec2 at = floor(wp.xz / 0.05);
+		float an = hash(at + 31.0);
+		vec3 grey = mix(tephra, tephra_dark, step(0.85, an) * 0.7) * (0.92 + 0.12 * an);
+		if (wn.y > 0.5) {
+			float cover_a = smoothstep(0.3, 20.0, ash_mm + (an - 0.5) * 3.0 + (vnoise(wp.xz * 0.6) - 0.5) * 6.0);
+			col = mix(col, grey, cover_a);
+		} else {
+			float below = UV.x - wp.y;
+			if (below < 0.03 + ash_mm / 300.0) col = grey;
+		}
+	}
 	// Fire: a burning cell is black stubble with embers; a burnt one goes from char to grey ash,
 	// fading over the 240 days the sim keeps the scar.
 	int burn = int(round(texture(snow_tex, (wp.xz - origin) / span).b * 255.0));
 	if (burn > 0 && kind < 0.9 && !(kind >= 0.25 && kind < 0.45)) {
-		vec2 bt = floor(wp.xz / 0.06);
+		vec2 bt = floor(px_snap(wp.xz, 0.06) / 0.06);
 		float bn = hash(bt + 13.0);
 		float patch = vnoise(wp.xz * 0.9);
 		if (burn == 255) {
