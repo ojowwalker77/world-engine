@@ -110,6 +110,7 @@ var panel: PanelContainer          ## land inputs, to rebuild the land from them
 var busy := false
 var quake_live := 0.0              ## seconds of shaking left from today's quake, live corner only
 var fps_label: Label
+var ui_scale := 1.0                  ## screen points to pixels, for the text and controls
 var stats := {}
 var rng := RandomNumberGenerator.new()
 
@@ -260,7 +261,6 @@ func _build_render() -> void:
 
 	fps_label = Label.new()
 	fps_label.position = Vector2(16, 12)
-	fps_label.add_theme_font_size_override("font_size", 14)
 	fps_label.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.8))
 	fps_label.visible = capture_dir == "" and specimen == ""
 	add_child(fps_label)
@@ -2511,25 +2511,73 @@ const INPUTS := [
 const RIFT_DEFAULTS := {"rain_mm": 550, "relief_m": 40, "latitude": 3, "upstream_ha": 6000, "erodibility_pct": 100}
 
 
+## How big the on-screen text and controls are: large enough to read and hit on a laptop,
+## doubled on a high-density (Retina) screen where one point is two pixels.
+func _ui_theme() -> Theme:
+	var s := maxf(1.0, DisplayServer.screen_get_scale())
+	ui_scale = s
+	var t := Theme.new()
+	t.default_font_size = int(20 * s)
+	# Thick slider tracks and big grab handles.
+	var track := StyleBoxFlat.new()
+	track.bg_color = Color(0.25, 0.25, 0.28)
+	track.set_corner_radius_all(int(4 * s))
+	track.content_margin_top = 5 * s
+	track.content_margin_bottom = 5 * s
+	var filled := track.duplicate()
+	filled.bg_color = Color(0.55, 0.7, 0.9)
+	t.set_stylebox("slider", "HSlider", track)
+	t.set_stylebox("grabber_area", "HSlider", filled)
+	t.set_stylebox("grabber_area_highlight", "HSlider", filled)
+	var knob := Image.create(int(26 * s), int(26 * s), false, Image.FORMAT_RGBA8)
+	var r := 13.0 * s
+	for y in knob.get_height():
+		for x in knob.get_width():
+			var d := Vector2(x + 0.5 - r, y + 0.5 - r).length()
+			knob.set_pixel(x, y, Color(0.95, 0.95, 0.97, clampf(r - d, 0.0, 1.0)))
+	var tex := ImageTexture.create_from_image(knob)
+	t.set_icon("grabber", "HSlider", tex)
+	t.set_icon("grabber_highlight", "HSlider", tex)
+	var bg := StyleBoxFlat.new()
+	bg.bg_color = Color(0.08, 0.08, 0.1, 0.88)
+	bg.set_corner_radius_all(int(10 * s))
+	bg.set_content_margin_all(18 * s)
+	t.set_stylebox("panel", "PanelContainer", bg)
+	var btn := StyleBoxFlat.new()
+	btn.bg_color = Color(0.3, 0.45, 0.65)
+	btn.set_corner_radius_all(int(6 * s))
+	btn.set_content_margin_all(10 * s)
+	var btn_hi := btn.duplicate()
+	btn_hi.bg_color = Color(0.38, 0.55, 0.78)
+	t.set_stylebox("normal", "Button", btn)
+	t.set_stylebox("hover", "Button", btn_hi)
+	t.set_stylebox("pressed", "Button", btn_hi)
+	t.set_constant("separation", "VBoxContainer", int(8 * s))
+	t.set_constant("shadow_offset_x", "Label", int(2 * s))
+	t.set_constant("shadow_offset_y", "Label", int(2 * s))
+	return t
+
+
 func _build_controls() -> void:
+	var ui := _ui_theme()
 	var cf := ConfigFile.new()
 	if cf.load("user://feel.cfg") == OK:
 		pan_speed = cf.get_value("input", "pan_speed", pan_speed)
 		zoom_need = cf.get_value("input", "zoom_need", zoom_need)
+	fps_label.theme = ui
+	fps_label.position = Vector2(16, 12) * ui_scale
 	hud = Label.new()
-	hud.position = Vector2(16, 44)
+	hud.theme = ui
+	hud.position = Vector2(16, 52) * ui_scale
 	hud.add_theme_color_override("font_color", Color(1, 1, 1))
 	hud.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.8))
-	hud.add_theme_constant_override("shadow_offset_x", 1)
-	hud.add_theme_constant_override("shadow_offset_y", 1)
 	hud.text = "Growing the land..."
 	add_child(hud)
 
 	panel = PanelContainer.new()
+	panel.theme = ui
 	panel.visible = false
-	panel.set_anchors_preset(Control.PRESET_TOP_RIGHT)
-	panel.position = Vector2(-340, 16)
-	panel.custom_minimum_size = Vector2(320, 0)
+	panel.custom_minimum_size = Vector2(460, 0) * ui_scale
 	add_child(panel)
 	var box := VBoxContainer.new()
 	panel.add_child(box)
@@ -2587,8 +2635,10 @@ func _build_controls() -> void:
 	go.pressed.connect(func(): _regrow(sliders))
 	box.add_child(go)
 	# Keep the panel pinned to the right edge.
-	get_viewport().size_changed.connect(func(): panel.position = Vector2(get_viewport_rect().size.x - 340, 16))
-	panel.position = Vector2(get_viewport_rect().size.x - 340, 16)
+	var pin := func(): panel.position = Vector2(get_viewport_rect().size.x - panel.size.x - 16 * ui_scale, 16 * ui_scale)
+	get_viewport().size_changed.connect(pin)
+	panel.resized.connect(pin)
+	pin.call()
 
 
 func _regrow(sliders: Dictionary) -> void:
