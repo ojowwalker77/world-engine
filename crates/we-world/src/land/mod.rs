@@ -27,6 +27,9 @@ pub enum Template {
     Valley,
     /// A region tens of kilometres across: sea, upland, fault escarpment, dry rift, volcano.
     RiftCoast,
+    /// Half a kilometre of an East African rift valley's floor at the foot of its fault scarp:
+    /// lava and ash beds, a seasonal river, and a lake or salt pan where the floor is lowest.
+    RiftFloor,
 }
 
 /// What to build. Part of the world, so part of the hash.
@@ -105,6 +108,26 @@ impl LandConfig {
             coast_km: 0,
             upstream_ha: 0,
             ..Self::default()
+        }
+    }
+}
+
+impl LandConfig {
+    /// Half a kilometre of an East African rift floor (128 x 128 cells of 4 m) near the equator:
+    /// a 40 m fault scarp, a seasonal river from the highlands, a hot climate with one long dry
+    /// season. Where the first people lived.
+    pub fn rift_floor() -> Self {
+        Self {
+            template: Template::RiftFloor,
+            size: 128,
+            cell_m: 4,
+            latitude: 3,
+            relief_m: 40,
+            erosion_steps: 120,
+            rain_mm: 550,
+            coast_km: 900,
+            upstream_ha: 6000,
+            ..Self::patch()
         }
     }
 }
@@ -399,6 +422,22 @@ mod tests {
         );
         let kinds: std::collections::BTreeSet<_> = l.rock.iter().collect();
         assert!(kinds.len() >= 3, "{kinds:?}");
+    }
+
+    #[test]
+    fn the_rift_floor_has_a_fault_scarp_ash_hills_and_a_lake() {
+        let l = Land::generate(LandConfig::rift_floor(), &mut Rng::from_seed(2));
+        let n = l.size();
+        assert!((0..n * n).any(|i| l.has(i, flag::FAULT)));
+        // Ash beds (tuff) come to the surface on the floor.
+        let tuff = l.rock.iter().filter(|&&r| r == rock::Rock::Tuff).count();
+        assert!(tuff > n * n / 10, "tuff cells {tuff}");
+        // The uplifted shoulder west of the fault stands above the floor east of it.
+        let west = l.elevation[l.index(n / 10, n / 2)];
+        let east = l.elevation[l.index(n * 3 / 4, n / 2)];
+        assert!(west > east, "{west} {east}");
+        // Water gathers in the low ground at the foot of the scarp.
+        assert!((0..n * n).any(|i| l.water.is(i, water::kind::POND)));
     }
 
     #[test]

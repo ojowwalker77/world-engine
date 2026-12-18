@@ -330,7 +330,11 @@ pub fn water(land: &Land) -> Water {
             std::array::from_fn(|m| {
                 let q = flow[i][m] as f64 / 1000.0;
                 let channel = kind[i] & (kind::STREAM | kind::POND) != 0;
-                let stream = if channel && q >= 0.002 { 30.0 * q.powf(0.4) } else { 0.0 };
+                let stream = if channel && q >= 0.002 {
+                    30.0 * q.powf(0.4)
+                } else {
+                    0.0
+                };
                 (stream.round() as u16).max(depth[i])
             })
         })
@@ -375,7 +379,10 @@ mod tests {
         for i in 0..w.kind.len() {
             for m in 0..12 {
                 if w.level[i][m] > 0 {
-                    assert!(w.is(i, kind::STREAM | kind::POND), "water standing on dry ground at {i}");
+                    assert!(
+                        w.is(i, kind::STREAM | kind::POND),
+                        "water standing on dry ground at {i}"
+                    );
                 }
                 assert!(w.level[i][m] >= w.depth[i], "a pond keeps its depth");
             }

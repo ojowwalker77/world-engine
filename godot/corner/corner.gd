@@ -48,6 +48,8 @@ var flat_plinth := false  ## a specimen on level ground: no ledges that are not 
 var env: Environment
 ## Land inputs passed to the sim (see ValleyView); missing ones keep the default patch's.
 var land_inputs := {}
+## Which land the sim starts from: "patch" or "rift_floor".
+var land_name := "patch"
 var chan := PackedByteArray()          ## 1 where a stream bed runs, wet or dry
 var rocky_s := PackedFloat32Array()   ## bare bedrock per sim cell (margin included); empty for specimens
 var level_s := PackedFloat32Array()   ## water over ground per sim cell, metres; empty for specimens
@@ -117,6 +119,7 @@ func _ready() -> void:
 	for i in args.size():
 		match args[i]:
 			"--seed": seed = int(args[i + 1])
+			"--rift-floor": land_name = "rift_floor"
 			"--relief": land_inputs["relief_m"] = int(args[i + 1])
 			"--rain": land_inputs["rain_mm"] = int(args[i + 1])
 			"--latitude": land_inputs["latitude"] = int(args[i + 1])
@@ -157,6 +160,7 @@ func _ready() -> void:
 		_build_specimen.call_deferred()
 		return
 	view.set("seed", seed)
+	view.set("land", land_name)
 	for k in land_inputs:
 		view.set(k, land_inputs[k])
 	add_child(view)
@@ -474,7 +478,7 @@ func _build_corner() -> void:
 	var t4 := Time.get_ticks_msec()
 	print("corner: sim %d ms, fields %d ms, ground+water %d ms, plants+scatter %d ms" % [t_sim, t2 - t1, t3 - t2, t4 - t3])
 	# What emerged, map-wide and in this corner, for labelling stills.
-	var rock_names := ["granite", "sandstone", "shale", "limestone", "basalt", "alluvium", "evaporite"]
+	var rock_names := ["granite", "sandstone", "shale", "limestone", "basalt", "alluvium", "evaporite", "tuff"]
 	var rocks: PackedByteArray = view.get_rocks()
 	var here := {}
 	var water_here := {"open": 0, "dry_bed": 0, "marsh": 0, "salt": 0, "spring": 0}
@@ -565,7 +569,7 @@ func _choose_window(n: int, h: PackedFloat32Array, f: PackedByteArray, trees: Pa
 			if hi - lo > fallback_score:
 				fallback_score = hi - lo
 				fallback = Vector2i(x0, z0)
-			if wat < 8 or wat > CELLS * 4 or mid < 4:
+			if wat < 8 or wat > CELLS * CELLS * 2 / 3 or mid < 4:
 				continue
 			# Most fall, but open ground with a few trees reads better than closed wood.
 			var score := hi - lo - 10.0 * canopy / (CELLS * CELLS)
@@ -2500,9 +2504,11 @@ const INPUTS := [
 	["rain_mm", "Rain, mm a year", 100, 2000, 650],
 	["relief_m", "Relief, m", 5, 120, 14],
 	["latitude", "Latitude", 0, 70, 32],
-	["upstream_ha", "Water from upstream, ha", 0, 2000, 300],
+	["upstream_ha", "Water from upstream, ha", 0, 10000, 300],
 	["erodibility_pct", "Erodibility, %", 10, 300, 100],
 ]
+## The rift floor's own starting values (LandConfig::rift_floor).
+const RIFT_DEFAULTS := {"rain_mm": 550, "relief_m": 40, "latitude": 3, "upstream_ha": 6000, "erodibility_pct": 100}
 
 
 func _build_controls() -> void:
@@ -2560,12 +2566,22 @@ func _build_controls() -> void:
 		sl.min_value = inp[2]
 		sl.max_value = inp[3]
 		sl.step = 1
-		var cur: int = seed if inp[0] == "seed" else int(land_inputs.get(inp[0], view.get(inp[0]) if int(view.get(inp[0])) >= 0 else inp[4]))
+		var dflt: int = RIFT_DEFAULTS.get(inp[0], inp[4]) if land_name == "rift_floor" else inp[4]
+		var cur: int = seed if inp[0] == "seed" else int(land_inputs.get(inp[0], dflt))
 		sl.value = cur
 		row.text = "%s: %d" % [inp[1], cur]
 		sl.value_changed.connect(func(v): row.text = "%s: %d" % [inp[1], int(v)])
 		box.add_child(sl)
 		sliders[inp[0]] = sl
+	var rift := CheckBox.new()
+	rift.text = "East African rift floor"
+	rift.button_pressed = land_name == "rift_floor"
+	rift.toggled.connect(func(on):
+		land_name = "rift_floor" if on else "patch"
+		for inp in INPUTS:
+			if inp[0] != "seed":
+				sliders[inp[0]].value = RIFT_DEFAULTS.get(inp[0], inp[4]) if on else inp[4])
+	box.add_child(rift)
 	var go := Button.new()
 	go.text = "Grow this land"
 	go.pressed.connect(func(): _regrow(sliders))
@@ -2580,6 +2596,7 @@ func _regrow(sliders: Dictionary) -> void:
 		return
 	seed = int(sliders["seed"].value)
 	view.set("seed", seed)
+	view.set("land", land_name)
 	for k in sliders:
 		if k != "seed":
 			land_inputs[k] = int(sliders[k].value)

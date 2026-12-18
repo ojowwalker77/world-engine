@@ -190,6 +190,10 @@ fn event_text(e: &WeatherEvent, size: u32) -> String {
 pub struct ValleyView {
     #[export]
     seed: i64,
+    /// Which land to start from: "patch" (the default stream patch) or "rift_floor" (a stretch of
+    /// an East African rift floor). The inputs below change it from there.
+    #[export]
+    land: GString,
     /// Land inputs; below zero keeps the default patch's value.
     #[export]
     relief_m: i64,
@@ -217,6 +221,7 @@ impl INode for ValleyView {
     fn init(base: Base<Node>) -> Self {
         Self {
             seed: 3,
+            land: GString::from("patch"),
             relief_m: -1,
             rain_mm: -1,
             latitude: -1,
@@ -253,7 +258,11 @@ impl ValleyView {
     fn start_valley(&mut self) {
         self.thread = None;
         self.asked = 0;
-        let mut land = LandConfig::patch();
+        let mut land = if self.land.to_string() == "rift_floor" {
+            LandConfig::rift_floor()
+        } else {
+            LandConfig::patch()
+        };
         let set = |v: i64, f: &mut u32| {
             if v >= 0 {
                 *f = v as u32;
@@ -481,7 +490,10 @@ impl ValleyView {
     #[func]
     fn get_water_level(&self, day: i64) -> PackedFloat32Array {
         self.with_day(day, |s, d| {
-            s.level.iter().map(|l| l[d.month as usize] as f32 / 100.0).collect()
+            s.level
+                .iter()
+                .map(|l| l[d.month as usize] as f32 / 100.0)
+                .collect()
         })
         .unwrap_or_default()
     }

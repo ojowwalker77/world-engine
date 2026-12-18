@@ -23,29 +23,24 @@ pub struct Shaped {
     pub inlet: Option<usize>,
 }
 
-/// The rock column, top down, in metres of thickness at each cell.
+/// The rock column, top down, in metres of thickness at each cell, over a basement rock.
 struct Column {
     /// Height of the top of the column before any lifting.
     top: Vec<f64>,
-    limestone: Vec<f64>,
-    shale: Vec<f64>,
-    sandstone: Vec<f64>,
+    layers: Vec<(Vec<f64>, Rock)>,
+    basement: Rock,
 }
 
 impl Column {
     fn rock_at(&self, i: usize, depth: f64) -> Rock {
         let mut d = depth;
-        for (t, r) in [
-            (self.limestone[i], Rock::Limestone),
-            (self.shale[i], Rock::Shale),
-            (self.sandstone[i], Rock::Sandstone),
-        ] {
-            if d < t {
-                return r;
+        for (t, r) in &self.layers {
+            if d < t[i] {
+                return *r;
             }
-            d -= t;
+            d -= t[i];
         }
-        Rock::Granite
+        self.basement
     }
 }
 
@@ -59,10 +54,11 @@ pub fn shape(cfg: &LandConfig, rng: &mut Rng) -> Shaped {
     // Rock layer thicknesses scale with the relief, so a small valley still cuts through
     // several layers.
     let scale = cfg.relief_m as f64 / 1500.0
-        * if cfg.template == Template::Valley {
-            2.0
-        } else {
-            1.0
+        * match cfg.template {
+            Template::Valley => 2.0,
+            Template::RiftCoast => 1.0,
+            // A rift's lavas and ashes are thin beds: a 40 m scarp shows several of them.
+            Template::RiftFloor => 4.0,
         };
 
     // The rock column: limestone caprock over a shale band over sandstone over granite.
@@ -73,17 +69,34 @@ pub fn shape(cfg: &LandConfig, rng: &mut Rng) -> Shaped {
             .map(|v| (lo + span * v) * scale)
             .collect::<Vec<_>>()
     };
-    let limestone = thick(140.0, 200.0, rng);
-    let shale = thick(40.0, 70.0, rng);
-    let sandstone = thick(150.0, 200.0, rng);
     let top: Vec<f64> = (0..g.len())
         .map(|i| (30.0 - 120.0 * (g.xy(i).0 as f64 / nf)) * scale)
         .collect();
-    let col = Column {
-        top,
-        limestone,
-        shale,
-        sandstone,
+    let col = match cfg.template {
+        // Limestone caprock over a shale band over sandstone over granite.
+        Template::Valley | Template::RiftCoast => Column {
+            top,
+            layers: vec![
+                (thick(140.0, 200.0, rng), Rock::Limestone),
+                (thick(40.0, 70.0, rng), Rock::Shale),
+                (thick(150.0, 200.0, rng), Rock::Sandstone),
+            ],
+            basement: Rock::Granite,
+        },
+        // Lava flows with ash beds between them, laid on old granite as the rift opened:
+        // an ash fall on top, then flow, ash, flow, ash, a thick flow.
+        Template::RiftFloor => Column {
+            top,
+            layers: vec![
+                (thick(30.0, 40.0, rng), Rock::Tuff),
+                (thick(50.0, 60.0, rng), Rock::Basalt),
+                (thick(25.0, 40.0, rng), Rock::Tuff),
+                (thick(40.0, 60.0, rng), Rock::Basalt),
+                (thick(20.0, 30.0, rng), Rock::Tuff),
+                (thick(90.0, 80.0, rng), Rock::Basalt),
+            ],
+            basement: Rock::Granite,
+        },
     };
 
     let relief = cfg.relief_m as f64;
@@ -92,6 +105,7 @@ pub fn shape(cfg: &LandConfig, rng: &mut Rng) -> Shaped {
     let plan = match cfg.template {
         Template::Valley => valley(g, lift_max, relief, cfg.upstream_ha > 0, &rough, rng),
         Template::RiftCoast => rift_coast(g, lift_max, &rough, rng),
+        Template::RiftFloor => rift_floor(g, lift_max, relief, cfg.upstream_ha > 0, &rough, rng),
     };
     let Plan {
         start,
@@ -360,6 +374,65 @@ fn rift_coast(g: Grid, lift_max: f64, rough: &[f64], rng: &mut Rng) -> Plan {
             plan.sea[i] = true;
             plan.outlets.push(i);
             plan.base.push(-(5.0 + 2.0 * (cx - xf)));
+        }
+    }
+    plan
+}
+
+/// A stretch of a rift valley's floor at the foot of its main fault: to the west the
+/// shoulder, lifted and tilted away; the fault scarp; and the floor, a block that sank and
+/// tilts down toward the fault (a half-graben), so its lowest ground lies at the scarp's foot.
+/// A river comes in from the north along the floor. Water leaves over a low sill at the south
+/// end, so the floor holds a lake if the river brings more than the sun takes, and a salt pan
+/// if it does not.
+fn rift_floor(
+    g: Grid,
+    lift_max: f64,
+    relief: f64,
+    upstream: bool,
+    rough: &[f64],
+    rng: &mut Rng,
+) -> Plan {
+    let n = g.n;
+    let nf = n as f64;
+    let wob = fbm(n, rng, &[(n / 3, 0.7), (n / 10, 0.3)]);
+    let fault_x = |y: usize| nf * (0.28 + 0.10 * (wob[y * n] - 0.5));
+    let river_x = nf * (0.55 + 0.2 * rng.unit_f32() as f64);
+    let mut plan = Plan {
+        start: vec![0.0; g.len()],
+        uplift: vec![0.0; g.len()],
+        fault: vec![false; g.len()],
+        volcanic: vec![false; g.len()],
+        sea: vec![false; g.len()],
+        outlets: Vec::new(),
+        base: Vec::new(),
+        carries_rock: 1.0,
+        inlet: upstream.then(|| river_x.round() as usize),
+    };
+    for i in 0..g.len() {
+        let (x, y) = g.xy(i);
+        let xf = x as f64;
+        let fx = fault_x(y);
+        let r = 0.85 + 0.3 * rough[i];
+        let form = if xf < fx {
+            // The shoulder: highest at the fault, falling gently away west.
+            1.0 - 0.35 * (fx - xf) / fx
+        } else {
+            // The floor: lowest at the fault's foot, rising slowly east and a little north.
+            0.06 + 0.16 * (xf - fx) / (nf - fx) + 0.04 * (1.0 - y as f64 / nf)
+        };
+        plan.start[i] = relief * form * r;
+        plan.uplift[i] = if xf < fx {
+            lift_max * 0.25 * form * r
+        } else {
+            // The floor keeps sinking, fastest against the fault, so its hollow stays open.
+            -lift_max * 0.05 * (1.0 - (xf - fx) / (nf - fx)).powi(2)
+        };
+        plan.fault[i] = (xf - fx).abs() < 1.0;
+        if y == n - 1 && (xf - river_x).abs() < nf * 0.04 {
+            plan.outlets.push(i);
+            // The sill: a little above the floor's lowest ground.
+            plan.base.push(relief * 0.09);
         }
     }
     plan

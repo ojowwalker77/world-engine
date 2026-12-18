@@ -1,6 +1,6 @@
 //! Zero-player run: world-engine alone, headless, no game loaded.
 //!
-//!   we-headless [--seed N] [--ticks N] [--drifters N] [--land N] [--valley | --rift] [--map DIR]
+//!   we-headless [--seed N] [--ticks N] [--drifters N] [--land N] [--valley | --rift | --rift-floor] [--map DIR]
 //!               [--plants YEARS] [--latitude DEG] [--record FILE] [--replay FILE]
 //!
 //! `--land N` makes an N x N cell land (0 for none): a patch about 500 m across (4 m cells), or
@@ -29,6 +29,7 @@ struct Args {
     drifters: u32,
     land: u32,
     rift: bool,
+    rift_floor: bool,
     valley: bool,
     plants: u32,
     latitude: Option<i32>,
@@ -44,6 +45,7 @@ fn parse() -> Result<Args, String> {
         drifters: 64,
         land: 128,
         rift: false,
+        rift_floor: false,
         valley: false,
         plants: PlantsConfig::default().spin_up_years,
         latitude: None,
@@ -60,6 +62,7 @@ fn parse() -> Result<Args, String> {
             "--drifters" => a.drifters = val()?.parse().map_err(|e| format!("--drifters: {e}"))?,
             "--land" => a.land = val()?.parse().map_err(|e| format!("--land: {e}"))?,
             "--rift" => a.rift = true,
+            "--rift-floor" => a.rift_floor = true,
             "--valley" => a.valley = true,
             "--plants" => a.plants = val()?.parse().map_err(|e| format!("--plants: {e}"))?,
             "--latitude" => {
@@ -70,7 +73,7 @@ fn parse() -> Result<Args, String> {
             "--replay" => a.replay = Some(val()?),
             "-h" | "--help" => {
                 return Err("usage: we-headless [--seed N] [--ticks N] [--drifters N] \
-                            [--land N] [--valley] [--rift] [--plants YEARS] [--latitude DEG] [--map DIR] [--record FILE] [--replay FILE]"
+                            [--land N] [--valley] [--rift] [--rift-floor] [--plants YEARS] [--latitude DEG] [--map DIR] [--record FILE] [--replay FILE]"
                     .into());
             }
             other => return Err(format!("unknown argument {other}")),
@@ -86,6 +89,8 @@ fn build(seed: u64, a: &Args) -> Sim<NoGame> {
             size: a.land,
             ..if a.rift {
                 LandConfig::rift_coast()
+            } else if a.rift_floor {
+                LandConfig::rift_floor()
             } else if a.valley {
                 LandConfig::valley()
             } else {

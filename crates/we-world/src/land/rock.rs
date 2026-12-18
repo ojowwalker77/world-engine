@@ -18,10 +18,12 @@ pub enum Rock {
     Alluvium,
     /// Salt and gypsum left by lakes that dried in closed basins.
     Evaporite,
+    /// Volcanic ash laid in beds between lava flows: soft, porous, weathers into rich soil.
+    Tuff,
 }
 
 impl Rock {
-    pub const ALL: [Rock; 7] = [
+    pub const ALL: [Rock; 8] = [
         Rock::Granite,
         Rock::Sandstone,
         Rock::Shale,
@@ -29,6 +31,7 @@ impl Rock {
         Rock::Basalt,
         Rock::Alluvium,
         Rock::Evaporite,
+        Rock::Tuff,
     ];
 
     pub fn key(self) -> &'static str {
@@ -40,6 +43,7 @@ impl Rock {
             Rock::Basalt => "basalt",
             Rock::Alluvium => "alluvium",
             Rock::Evaporite => "evaporite",
+            Rock::Tuff => "tuff",
         }
     }
 
@@ -53,6 +57,7 @@ impl Rock {
             Rock::Basalt => 0.5,
             Rock::Alluvium => 3.0,
             Rock::Evaporite => 3.0,
+            Rock::Tuff => 1.8,
         }
     }
 
@@ -66,6 +71,7 @@ impl Rock {
             Rock::Basalt => 1.0,
             Rock::Alluvium => 0.12,
             Rock::Evaporite => 0.12,
+            Rock::Tuff => 0.8,
         }
     }
 
@@ -79,6 +85,7 @@ impl Rock {
             Rock::Basalt => 0.4,
             Rock::Alluvium => 0.35,
             Rock::Evaporite => 0.1,
+            Rock::Tuff => 0.35,
         }
     }
 
@@ -97,6 +104,7 @@ impl Rock {
             Rock::Basalt => 1.2,
             Rock::Alluvium => 1.5,
             Rock::Evaporite => 0.4,
+            Rock::Tuff => 1.3,
         }
     }
 
@@ -110,6 +118,7 @@ impl Rock {
             Rock::Basalt => 0.95,
             Rock::Alluvium => 0.9,
             Rock::Evaporite => 0.1,
+            Rock::Tuff => 0.85,
         }
     }
 
@@ -123,6 +132,7 @@ impl Rock {
             Rock::Basalt => 35,
             Rock::Alluvium => 25,
             Rock::Evaporite => 20,
+            Rock::Tuff => 20,
         }
     }
 }

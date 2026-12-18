@@ -69,6 +69,7 @@ fn sand_of(rock: Rock) -> f64 {
         Rock::Basalt => 20.0,
         Rock::Alluvium => 35.0,
         Rock::Evaporite => 30.0,
+        Rock::Tuff => 40.0,
     }
 }
 
@@ -82,6 +83,7 @@ fn ph_of(rock: Rock) -> f64 {
         Rock::Evaporite => 82.0,
         Rock::Granite => 58.0,
         Rock::Sandstone => 58.0,
+        Rock::Tuff => 72.0,
     }
 }
 

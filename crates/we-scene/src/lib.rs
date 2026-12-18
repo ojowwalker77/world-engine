@@ -49,6 +49,7 @@ pub fn rock_colour(r: Rock) -> [u8; 3] {
         Rock::Basalt => [84, 78, 82],
         Rock::Alluvium => [164, 138, 108],
         Rock::Evaporite => [238, 232, 216],
+        Rock::Tuff => [214, 196, 160],
     }
 }
 
