@@ -12,7 +12,7 @@ case "$(uname -s)" in
   *) lib=we_view.dll ;;
 esac
 mkdir -p godot/addons/world_engine/bin
-cp "target/release/$lib" godot/addons/world_engine/bin/
+cp "${CARGO_TARGET_DIR:-target}/release/$lib" godot/addons/world_engine/bin/
 echo "Copied $lib into godot/addons/world_engine/bin/"
 
 if [[ "${1:-}" == "--run" ]]; then
