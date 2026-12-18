@@ -8,17 +8,31 @@
 //!
 //! Every field is stored as integers and is part of the world hash.
 
+pub mod climate;
 pub mod grid;
 pub mod rock;
 pub mod shape;
+pub mod soil;
+pub mod water;
 
 use we_core::prelude::*;
 
 pub use rock::Rock;
 
+/// The large-scale shape the land is lifted into before rivers carve it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Template {
+    /// A small valley between two ridges with a stream leaving to the south: a home range for a
+    /// few people. The default.
+    Valley,
+    /// A region tens of kilometres across: sea, upland, fault escarpment, dry rift, volcano.
+    RiftCoast,
+}
+
 /// What to build. Part of the world, so part of the hash.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LandConfig {
+    pub template: Template,
     /// Cells per side.
     pub size: u32,
     /// Metres per cell side.
@@ -31,24 +45,57 @@ pub struct LandConfig {
     pub erosion_steps: u32,
     /// How easily running water cuts rock.
     pub erodibility: f64,
+    /// Rain a year the west wind brings to the map's edge, mm (before the land wrings it out).
+    pub rain_mm: u32,
+    /// Distance to the sea when the map has none, km. Far inland, summers are hotter and
+    /// winters colder.
+    pub coast_km: u32,
 }
 
 impl Default for LandConfig {
+    /// A valley about 2.5 km across (128 x 128 cells of 20 m), 160 m from stream to ridge.
     fn default() -> Self {
         Self {
-            size: 256,
-            cell_m: 120,
+            template: Template::Valley,
+            size: 128,
+            cell_m: 20,
             latitude: 32,
-            relief_m: 1500,
-            erosion_steps: 160,
-            erodibility: 3.0,
+            relief_m: 160,
+            erosion_steps: 120,
+            erodibility: 1.0,
+            rain_mm: 650,
+            coast_km: 40,
         }
     }
 }
 
 impl LandConfig {
-    fn hash_into(&self, h: &mut StateHasher) {
-        for v in [self.size, self.cell_m, self.relief_m, self.erosion_steps] {
+    /// A region about 30 km across with sea, upland, fault, rift and volcano.
+    pub fn rift_coast() -> Self {
+        Self {
+            template: Template::RiftCoast,
+            size: 256,
+            cell_m: 120,
+            relief_m: 1500,
+            erosion_steps: 160,
+            rain_mm: 420,
+            coast_km: 0,
+            ..Self::default()
+        }
+    }
+}
+
+impl LandConfig {
+    pub(crate) fn hash_into(&self, h: &mut StateHasher) {
+        h.u8(self.template as u8);
+        for v in [
+            self.size,
+            self.cell_m,
+            self.relief_m,
+            self.erosion_steps,
+            self.rain_mm,
+            self.coast_km,
+        ] {
             h.u32(v);
         }
         h.i32(self.latitude);
@@ -64,6 +111,8 @@ pub mod flag {
     pub const FAULT: u8 = 1 << 1;
     /// Over the volcano.
     pub const VOLCANIC: u8 = 1 << 2;
+    /// Water leaves the map here: the sea, or where the stream flows off the edge.
+    pub const OUTLET: u8 = 1 << 3;
 }
 
 /// The generated land. Read-only for now; slow change (erosion in play, floods moving rivers)
@@ -80,15 +129,26 @@ pub struct Land {
     pub sediment: Vec<u32>,
     /// [`flag`] bits.
     pub flags: Vec<u8>,
+    /// Heat, rain and seasons, worked out from the relief.
+    pub climate: climate::Climate,
+    /// Streams, springs, ponds, marsh and the water table.
+    pub water: water::Water,
+    /// Depth, texture, humus, acidity, salt and fertility of the soil.
+    pub soil: soil::Soil,
+    /// [`rock::deposit`] flags: flint, clay, salt, copper, obsidian, tin.
+    pub deposits: Vec<u8>,
 }
 
 impl Land {
     pub fn generate(config: LandConfig, rng: &mut Rng) -> Self {
-        assert!(config.size >= 32, "land too small");
+        assert!(config.size >= 16, "land too small");
         let s = shape::shape(&config, rng);
         let n = config.size as usize;
         let cm = |m: f64| (m * 100.0).round() as i32;
         let mut flags = vec![0u8; n * n];
+        for &o in &s.outlets {
+            flags[o] |= flag::OUTLET;
+        }
         for (i, f) in flags.iter_mut().enumerate() {
             if s.sea[i] {
                 *f |= flag::SEA;
@@ -100,14 +160,31 @@ impl Land {
                 *f |= flag::VOLCANIC;
             }
         }
-        Self {
+        let mut land = Self {
             config,
             size: n,
             elevation: s.h.iter().map(|&h| cm(h)).collect(),
             rock: s.rock,
             sediment: s.sediment.iter().map(|&d| cm(d).max(0) as u32).collect(),
             flags,
-        }
+            climate: climate::Climate {
+                temp: Vec::new(),
+                swing: Vec::new(),
+                rain: Vec::new(),
+                winter_rain: Vec::new(),
+                pet: Vec::new(),
+                sea_dist: Vec::new(),
+                daylight: [0; 12],
+            },
+            water: water::Water::default(),
+            soil: soil::Soil::default(),
+            deposits: Vec::new(),
+        };
+        land.climate = climate::climate(&land);
+        land.water = water::water(&land);
+        land.soil = soil::soil(&land);
+        land.deposits = soil::deposits(&land, rng);
+        land
     }
 
     /// Cells per side.
@@ -121,6 +198,13 @@ impl Land {
 
     pub fn has(&self, i: usize, f: u8) -> bool {
         self.flags[i] & f != 0
+    }
+
+    /// Cells where water leaves the map.
+    pub fn outlets(&self) -> Vec<usize> {
+        (0..self.flags.len())
+            .filter(|&i| self.has(i, flag::OUTLET))
+            .collect()
     }
 
     pub fn is_sea(&self, i: usize) -> bool {
@@ -148,6 +232,10 @@ impl Land {
             h.u32(self.sediment[i]);
             h.write(&[self.rock[i] as u8, self.flags[i]]);
         }
+        self.climate.hash_into(h);
+        self.water.hash_into(h);
+        self.soil.hash_into(h);
+        h.write(&self.deposits);
     }
 }
 
@@ -185,7 +273,7 @@ mod tests {
         let config = LandConfig {
             size: 96,
             erosion_steps: 80,
-            ..Default::default()
+            ..LandConfig::rift_coast()
         };
         Land::generate(config, &mut Rng::from_seed(seed))
     }
@@ -221,11 +309,32 @@ mod tests {
     }
 
     #[test]
+    fn the_default_is_a_small_valley_with_a_stream_out_the_south() {
+        let l = Land::generate(LandConfig::default(), &mut Rng::from_seed(6));
+        let n = l.size();
+        assert!(n * l.config.cell_m as usize <= 3_000, "a few km at most");
+        assert!((0..n * n).all(|i| !l.is_sea(i)));
+        // The middle of the south edge is lower than the ridges on either side.
+        let low = (0..n)
+            .map(|x| l.elevation[l.index(x, n - 1)])
+            .min()
+            .unwrap();
+        let west = l.elevation[l.index(0, n / 2)];
+        let east = l.elevation[l.index(n - 1, n / 2)];
+        assert!(
+            west > low + 3_000 && east > low + 3_000,
+            "{low} {west} {east}"
+        );
+        let kinds: std::collections::BTreeSet<_> = l.rock.iter().collect();
+        assert!(kinds.len() >= 3, "{kinds:?}");
+    }
+
+    #[test]
     fn every_land_cell_drains_somewhere() {
         let l = small(4);
         let g = grid::Grid { n: l.size() };
         let h: Vec<f64> = (0..g.len()).map(|i| l.height_m(i)).collect();
-        let outlets: Vec<usize> = (0..g.len()).filter(|&i| l.is_sea(i)).collect();
+        let outlets: Vec<usize> = (0..g.len()).filter(|&i| l.has(i, flag::OUTLET)).collect();
         let d = grid::drain(g, &h, &outlets);
         assert_eq!(d.order.len(), g.len());
     }

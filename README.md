@@ -9,7 +9,7 @@ the engine never imports it.
 ```
 crates/
   we-core/      time and ticks, stable ids, seeded random streams, commands, log, replay, hashes
-  we-world/     shared world plugins: `land` (rock, relief, sea), and `drift`, placeholder walkers
+  we-world/     shared world plugins: `land` (rock, relief, streams, climate), and `drift`, placeholder walkers
   we-headless/  zero-player runner: no game, no graphics; replay tests live here
   we-view/      Godot bridge (gdext stub): `WorldView` node, sim on its own thread
 godot/addons/world_engine/   .gdextension file; the built library goes in bin/
@@ -27,26 +27,62 @@ godot/addons/world_engine/   .gdextension file; the built library goes in bin/
 ## The land
 
 `LandPlugin` builds the ground once from the world seed, bottom-up, so each layer reads only the
-layers below it:
+layers below it. The default is a small valley, about 2.5 km across (128 x 128 cells of 20 m):
+enough ground for a few people to know every part of it. A larger Rift Coast template
+(`LandConfig::rift_coast()`, `--rift`) is kept for later.
 
 1. **Rock column.** Limestone caprock over a shale band over sandstone over granite, thicknesses
-   varying and dipping gently east, plus a volcano of basalt.
-2. **Lift.** A Rift Coast template: sea on the west, an upland rising to a wobbly north-south
-   fault, a sinking rift floor beyond it, a far shoulder at the east edge.
-3. **Carve.** 160 rounds of lifting and river erosion (implicit stream power, Braun and Willett
-   2013): every cell drains to its steepest lower neighbour, rivers cut in proportion to the
+   varying and dipping gently east (plus a basalt volcano on the Rift Coast).
+2. **Shape.** The template sets the broad form. Valley: two ridges and a winding floor tilting
+   south, the stream leaving at the south edge, a small fault crossing it. Rift Coast: sea on
+   the west, an upland rising to a wobbly fault, a sinking rift floor, a far shoulder.
+3. **Carve.** Rounds of lifting and river erosion (implicit stream power, Braun and Willett
+   2013): every cell drains to its steepest lower neighbour, streams cut in proportion to the
    square root of the area upstream and to how soft the rock is, steep slopes slump down to what
-   their rock holds, and hollows slowly fill with sediment. Canyons expose the layers below,
-   hard limestone keeps cliffs, the fault becomes an escarpment, and the closed rift fills with
-   alluvium below sea level.
+   their rock holds, and hollows slowly fill with sediment. Cuts expose the layers below and
+   hard limestone keeps cliffs.
+4. **Floodplain.** Ground standing only a little above its nearest stream (more for bigger
+   streams) is covered with alluvium.
+5. **Climate.** Yearly mean temperature (latitude, 6.5 C per km of height, distance from the
+   sea), the summer-winter swing, rain carried by a west wind (more where it climbs, a shadow
+   behind ridges), how much falls in winter, potential evaporation and day length per month.
+6. **Water.** Each month, rain less what evaporates (Turc-Pike) either runs off or soaks in,
+   depending on the rock. Groundwater follows the slope through rock that lets it pass and comes
+   up as a spring where it meets rock that does not, or a fault; where it reaches a stream it
+   feeds it from below. Streams carry it all downhill month by month, so some stop in the dry
+   months. Hollows fill until evaporation matches the inflow: full ponds spill on, the rest have
+   no outlet and turn to salt lakes and salt flats. Marsh forms on flat ground with the water
+   table at the surface.
+7. **Soil.** Depth from how fast the rock weathers (warmth, rain) against how fast slopes shed
+   it; bare rock on cliffs. Clay and sand from the rock, sorted by water. Humus from what the
+   climate would grow and how slowly it rots (peat where it never dries). pH from the rock less
+   leaching by rain. Salt where water cannot leave. Fertility from all of these, refreshed on
+   floodplains.
+8. **Deposits.** Flint in limestone, potter's clay in shale and wet clay ground, salt crusts,
+   copper on faults through granite or basalt, obsidian at the vent, tin in streams below
+   granite.
 
-Each cell keeps its height (cm), surface rock, sediment (cm) and flags (sea, fault, volcano). A
-256 x 256 land (about 30 km across at 120 m cells) builds in about 1.5 s; 512 x 512 in about
-7 s. `--map DIR` on the headless runner writes `relief.png` and `rock.png` to look at a seed.
+Each cell keeps its height (cm), surface rock, sediment (cm), flags (sea, fault, volcano,
+outlet), climate, water, soil and deposits. The valley builds in about 0.3 s, a 256 x 256 Rift Coast in about 1.4 s.
+`--map DIR` on the headless runner writes `relief.png`, `rock.png`, `rain.png`, `heat.png`, `water.png` and `soil.png`.
 
 Land generation uses `f64` but only `+ - * /` and `sqrt`, which IEEE 754 rounds identically on
 every machine; no `sin`, `exp` or `powf`. Loops run in fixed order with nothing summed in
 parallel, and the results are stored as integers.
+
+## Weather, fire and hazards
+
+`WeatherPlugin` (needs the land) plays the climate out one day at a time; a day is 24 ticks by
+default, a year 12 months of 30 days. Each day: whether it rains (a two-state chain, so wet days
+come in spells, with about one wet day per 9 mm of the month's rain), how much (exponential
+draw), the temperature (month mean plus a drifting anomaly), the wind (mostly from the west,
+strong in storms) and whether a storm breaks (summer heat, winter fronts, the odd dry
+thunderstorm). From those: dry spells and drought (90-day rain against normal), fire danger,
+lightning that lights dry ground, fires that spread downwind and uphill and grow back, floods
+when a heavy day lifts the streams over low ground, landslides of soaked soil on steep slopes,
+and about one felt earthquake on the fault every 50 years. Today's values and events are in the
+`Weather` resource; `WeatherBias` lets a game shift rain, storm chance, wind, temperature and
+fire spread.
 
 ## Determinism rules
 
@@ -70,7 +106,7 @@ parallel, and the results are stored as integers.
 cargo test                                   # core, world and replay tests (skips the Godot bridge)
 cargo run --release -p we-headless -- --seed 42 --ticks 10000 --record run.welog
 cargo run --release -p we-headless -- --replay run.welog   # prints the same hash
-cargo run --release -p we-headless -- --seed 3 --land 512 --ticks 0 --map maps   # pictures
+cargo run --release -p we-headless -- --seed 3 --ticks 0 --map maps   # pictures
 cargo build -p we-view                       # the Godot extension (slow first build)
 ```
 

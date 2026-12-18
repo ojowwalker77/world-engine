@@ -7,6 +7,14 @@ use serde::{Deserialize, Serialize};
 use we_core::prelude::*;
 use we_world::drift::{Cell, Drift, Drifter};
 use we_world::land::{LandConfig, LandPlugin};
+use we_world::weather::{Calendar, WeatherPlugin};
+
+/// Weather with short days, so the tests see many of them.
+fn weather() -> WeatherPlugin {
+    WeatherPlugin {
+        calendar: Calendar { ticks_per_day: 4 },
+    }
+}
 
 fn small_land() -> LandPlugin {
     LandPlugin {
@@ -60,6 +68,7 @@ impl Plugin for TestGame {
 fn build(seed: u64) -> Sim<TestCmd> {
     SimBuilder::new(seed)
         .add_plugin(small_land())
+        .add_plugin(weather())
         .add_plugin(Drift {
             initial: 32,
             half_extent: 16,
@@ -169,6 +178,7 @@ fn adding_a_plugin_does_not_shift_world_dice() {
     // The drift plugin's own state must not depend on whether a game plugin is loaded.
     let mut alone: Sim<TestCmd> = SimBuilder::new(11)
         .add_plugin(small_land())
+        .add_plugin(weather())
         .add_plugin(Drift::default())
         .build();
     let mut with_game = build_default_drift_with_game(11);
@@ -180,6 +190,7 @@ fn adding_a_plugin_does_not_shift_world_dice() {
 fn build_default_drift_with_game(seed: u64) -> Sim<TestCmd> {
     SimBuilder::new(seed)
         .add_plugin(small_land())
+        .add_plugin(weather())
         .add_plugin(Drift::default())
         .add_plugin(TestGame)
         .build()
@@ -194,4 +205,4 @@ fn golden_world_hash() {
     play(&mut sim, 500);
     assert_eq!(format!("{:016x}", sim.state_hash()), GOLDEN);
 }
-const GOLDEN: &str = "e60ff97b98229f9b";
+const GOLDEN: &str = "f065bc7588b9543a";

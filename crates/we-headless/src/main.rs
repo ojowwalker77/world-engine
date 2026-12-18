@@ -1,9 +1,11 @@
 //! Zero-player run: world-engine alone, headless, no game loaded.
 //!
-//!   we-headless [--seed N] [--ticks N] [--drifters N] [--land N] [--map DIR]
+//!   we-headless [--seed N] [--ticks N] [--drifters N] [--land N] [--rift] [--map DIR]
 //!               [--record FILE] [--replay FILE]
 //!
-//! `--land N` makes an N x N cell land (0 for none); `--map DIR` writes pictures of it.
+//! `--land N` makes an N x N cell land (0 for none): a small valley, or with `--rift` a region
+//! with sea, upland, fault and rift, with day-by-day weather on it (24 ticks a day). `--map DIR`
+//! writes pictures of it.
 //!
 //! Prints the final tick, the world hash and one hash per plugin. Two runs with the same seed
 //! (or a run and the replay of its log) must print the same hashes on every machine.
@@ -14,6 +16,7 @@ use std::time::Instant;
 use we_core::prelude::*;
 use we_world::drift::Drift;
 use we_world::land::{Land, LandConfig, LandPlugin};
+use we_world::weather::{Weather, WeatherPlugin};
 
 mod map;
 
@@ -22,6 +25,7 @@ struct Args {
     ticks: u64,
     drifters: u32,
     land: u32,
+    rift: bool,
     map: Option<String>,
     record: Option<String>,
     replay: Option<String>,
@@ -33,6 +37,7 @@ fn parse() -> Result<Args, String> {
         ticks: 1_000,
         drifters: 64,
         land: 128,
+        rift: false,
         map: None,
         record: None,
         replay: None,
@@ -45,12 +50,13 @@ fn parse() -> Result<Args, String> {
             "--ticks" => a.ticks = val()?.parse().map_err(|e| format!("--ticks: {e}"))?,
             "--drifters" => a.drifters = val()?.parse().map_err(|e| format!("--drifters: {e}"))?,
             "--land" => a.land = val()?.parse().map_err(|e| format!("--land: {e}"))?,
+            "--rift" => a.rift = true,
             "--map" => a.map = Some(val()?),
             "--record" => a.record = Some(val()?),
             "--replay" => a.replay = Some(val()?),
             "-h" | "--help" => {
                 return Err("usage: we-headless [--seed N] [--ticks N] [--drifters N] \
-                            [--land N] [--map DIR] [--record FILE] [--replay FILE]"
+                            [--land N] [--rift] [--map DIR] [--record FILE] [--replay FILE]"
                     .into());
             }
             other => return Err(format!("unknown argument {other}")),
@@ -62,12 +68,18 @@ fn parse() -> Result<Args, String> {
 fn build(seed: u64, a: &Args) -> Sim<NoGame> {
     let mut b = SimBuilder::new(seed);
     if a.land > 0 {
-        b = b.add_plugin(LandPlugin {
-            config: LandConfig {
-                size: a.land,
-                ..Default::default()
-            },
-        });
+        b = b
+            .add_plugin(LandPlugin {
+                config: LandConfig {
+                    size: a.land,
+                    ..if a.rift {
+                        LandConfig::rift_coast()
+                    } else {
+                        LandConfig::default()
+                    }
+                },
+            })
+            .add_plugin(WeatherPlugin::default());
     }
     b.add_plugin(Drift {
         initial: a.drifters,
@@ -123,9 +135,15 @@ fn main() -> ExitCode {
             let path = std::path::Path::new(dir).join(name);
             std::fs::create_dir_all(dir).and_then(|_| std::fs::write(&path, bytes))
         };
-        if let Err(e) =
-            write("relief.png", map::relief(land)).and(write("rock.png", map::rock(land)))
-        {
+        let all = [
+            ("relief.png", map::relief(land)),
+            ("rock.png", map::rock(land)),
+            ("rain.png", map::rain(land)),
+            ("heat.png", map::heat(land)),
+            ("water.png", map::water(land)),
+            ("soil.png", map::soil(land)),
+        ];
+        if let Err(e) = all.into_iter().try_for_each(|(name, png)| write(name, png)) {
             eprintln!("{dir}: {e}");
             return ExitCode::FAILURE;
         }
@@ -135,6 +153,19 @@ fn main() -> ExitCode {
     println!("seed      {}", sim.seed());
     println!("tick      {ticks}");
     println!("hash      {:016x}", sim.state_hash());
+    if let Some(w) = sim.world().get_resource::<Weather>() {
+        println!(
+            "weather   day {} ({}), {:.1} C, rain {:.1} mm, wind {:.1} m/s from {}{}{}",
+            w.day,
+            we_world::land::climate::MONTH_NAMES[w.month as usize],
+            w.temperature as f64 / 10.0,
+            w.rain as f64 / 10.0,
+            w.wind as f64 / 10.0,
+            ["N", "NE", "E", "SE", "S", "SW", "W", "NW"][w.wind_from as usize],
+            if w.storm { ", storm" } else { "" },
+            if w.drought { ", drought" } else { "" },
+        );
+    }
     for (name, h) in sim.plugin_hashes() {
         println!("  {name:<12} {h:016x}");
     }

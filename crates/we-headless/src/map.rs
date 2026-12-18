@@ -1,6 +1,8 @@
 //! Pictures of the land, for looking at a seed without Godot. A tiny PNG writer (stored, not
 //! compressed) so the runner needs no image crate.
 
+use we_world::land::rock::deposit;
+use we_world::land::water::kind;
 use we_world::land::{Land, Rock};
 
 fn crc32(d: &[u8]) -> u32 {
@@ -115,5 +117,98 @@ pub fn rock(l: &Land) -> Vec<u8> {
         Rock::Basalt => [58.0, 56.0, 60.0],
         Rock::Alluvium => [150.0, 196.0, 104.0],
         Rock::Evaporite => [250.0, 250.0, 250.0],
+    })
+}
+
+/// Blend between colour stops by `t` in 0..1.
+fn ramp(stops: &[[f64; 3]], t: f64) -> [f64; 3] {
+    let t = t.clamp(0.0, 1.0) * (stops.len() - 1) as f64;
+    let k = (t as usize).min(stops.len() - 2);
+    let f = t - k as f64;
+    [0, 1, 2].map(|c| stops[k][c] * (1.0 - f) + stops[k + 1][c] * f)
+}
+
+/// Rain in a year: 0 mm sand to 1,200 mm deep green-blue.
+pub fn rain(l: &Land) -> Vec<u8> {
+    let stops = [
+        [222.0, 196.0, 140.0],
+        [196.0, 200.0, 120.0],
+        [110.0, 170.0, 90.0],
+        [50.0, 130.0, 110.0],
+        [40.0, 90.0, 140.0],
+    ];
+    paint(l, |i| ramp(&stops, l.climate.rain[i] as f64 / 1_200.0))
+}
+
+/// Yearly mean temperature: 0 °C blue-white to 26 °C deep orange.
+pub fn heat(l: &Land) -> Vec<u8> {
+    let stops = [
+        [200.0, 220.0, 240.0],
+        [140.0, 190.0, 150.0],
+        [230.0, 210.0, 120.0],
+        [220.0, 120.0, 60.0],
+    ];
+    paint(l, |i| ramp(&stops, l.climate.temp[i] as f64 / 260.0))
+}
+
+/// Water: pale ground, streams blue (lighter where they stop in the dry months, wider with more
+/// flow), ponds deep blue, salt flats white, marsh olive, springs red, shallow water table
+/// greener.
+pub fn water(l: &Land) -> Vec<u8> {
+    let w = &l.water;
+    paint(l, |i| {
+        if w.is(i, kind::SPRING) {
+            [220.0, 60.0, 50.0]
+        } else if w.is(i, kind::POND) {
+            [40.0, 90.0, 170.0]
+        } else if w.is(i, kind::SALT) {
+            [245.0, 242.0, 232.0]
+        } else if w.is(i, kind::STREAM) {
+            let f = (w.mean_flow(i) as f64 / 40.0).min(1.0);
+            if w.is(i, kind::SEASONAL) {
+                [120.0, 170.0, 210.0]
+            } else {
+                [70.0 - 30.0 * f, 130.0 - 30.0 * f, 210.0]
+            }
+        } else if w.is(i, kind::MARSH) {
+            [120.0, 140.0, 80.0]
+        } else {
+            let t = (w.table[i] as f64 / 1_500.0).min(1.0);
+            [170.0 + 50.0 * t, 190.0 + 25.0 * t, 150.0 + 45.0 * t]
+        }
+    })
+}
+
+/// Soil fertility: bare rock grey, poor sand to rich dark loam, peat brown, salt white; things
+/// worth digging up as dots (flint black, clay orange, copper green, obsidian purple, tin blue).
+pub fn soil(l: &Land) -> Vec<u8> {
+    let s = &l.soil;
+    let stops = [
+        [226.0, 214.0, 170.0],
+        [176.0, 170.0, 100.0],
+        [104.0, 128.0, 60.0],
+        [64.0, 84.0, 40.0],
+    ];
+    paint(l, |i| {
+        let dep = l.deposits[i];
+        if dep & deposit::FLINT != 0 {
+            [30.0, 30.0, 34.0]
+        } else if dep & deposit::COPPER != 0 {
+            [40.0, 200.0, 150.0]
+        } else if dep & deposit::OBSIDIAN != 0 {
+            [120.0, 50.0, 160.0]
+        } else if dep & deposit::TIN != 0 {
+            [60.0, 90.0, 230.0]
+        } else if dep & deposit::CLAY != 0 {
+            [220.0, 110.0, 50.0]
+        } else if s.salt[i] >= 150 {
+            [250.0, 250.0, 246.0]
+        } else if s.depth[i] == 0 {
+            [150.0, 148.0, 146.0]
+        } else if s.is_peat(i) {
+            [96.0, 66.0, 40.0]
+        } else {
+            ramp(&stops, s.fertility[i] as f64 / 200.0)
+        }
     })
 }
