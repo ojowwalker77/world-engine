@@ -11,11 +11,13 @@ extends Control
 ##
 ## Keys: Q/E turn, mouse wheel, pinch or +/- zoom (a quick glide between stops), drag or WASD to pan, G toggle the grade and blur,
 ## F toggle the frame-rate readout, [ and ] step a day (with shift, a month), N jump to the next
-## weather event, V look at the fault scarp (and back), H show the land inputs to grow a new land
-## from.
+## weather event, T step an hour (with shift, back), V look at the fault scarp (and back), H show
+## the land inputs to grow a new land from.
 ##
 ## Command line (after `--`): `--seed N`, `--day N`, `--capture DIR` saves stills and quits,
 ## `--bench SECONDS` pans the camera for that long with vsync off and prints frame times.
+## `--hour H` looks at that hour of the day (local solar time; default two and a half hours
+## before sunset), `--hours 6,18.5,..` with --capture also saves the corner at each of those hours.
 ## `--scarp` opens on the fault scarp, looking at its wall. `--ash-push N` / `--quake-push N` push
 ## the odds of ash falls and quakes as a card would (permille); `--after-event KEY` opens a few
 ## days (`--plus N`, default 3) after the first event of that key, e.g. `ash_fall`.
@@ -69,6 +71,7 @@ var chan := PackedByteArray()          ## 1 where a stream bed runs, wet or dry
 var rocky_s := PackedFloat32Array()   ## bare bedrock per sim cell (margin included); empty for specimens
 var level_s := PackedFloat32Array()   ## water over ground per sim cell, metres; empty for specimens
 var surf := PackedFloat32Array()      ## water surface per fine column, where the land's level puts one
+const SkyLight := preload("res://corner/sky.gd")
 const STEP := 0.25                     ## soft ground is drawn in steps this tall (the voxel look)
 var spring_cols := {}                  ## fine columns under a spring's pool or trickle: no grass
 var marsh := PackedFloat32Array()
@@ -109,7 +112,13 @@ var sub: SubViewport
 var screen: TextureRect
 var post: ShaderMaterial
 var cam: Camera3D
-var sun: DirectionalLight3D
+var sun: DirectionalLight3D           ## the key light: the sun, or the moon at night
+var hour := -1.0                      ## local solar time looked at; below 0: before sunset
+var capture_hours := PackedFloat32Array()
+var dust_rgb := Color(0.80, 0.68, 0.50)  ## the colour of the dust in the air, from the soil it came off
+var haze_now := 0.0                   ## the sim's dust haze today, 0..1
+var light := {}                       ## the light rig's answer for the shown moment
+var drift_mat: ShaderMaterial         ## today's drifting dust, lit with the rest
 var yaw_deg := 45.0
 var zoom_i := 3
 ## Pixels per metre at each zoom stop. Specimens keep ZOOMS; the corner works its stops out from
@@ -179,6 +188,10 @@ func _ready() -> void:
 			"--upstream": land_inputs["upstream_ha"] = int(args[i + 1])
 			"--erodibility": land_inputs["erodibility_pct"] = int(args[i + 1])
 			"--day": day = int(args[i + 1])
+			"--hour": hour = float(args[i + 1])
+			"--hours":
+				for h in args[i + 1].split(","):
+					capture_hours.append(float(h))
 			"--at":
 				var xz: PackedStringArray = args[i + 1].split(",")
 				at_cell = Vector2i(int(xz[0]), int(xz[1]))
@@ -411,36 +424,50 @@ func _place_camera() -> void:
 		sun.rotation_degrees = Vector3(-32.0, yaw_deg - 65.0, 0.0)
 
 
-func _afternoon(date: Dictionary) -> void:
-	# The camera can turn around the valley without taking the sun with it.
-	# Look two and a half hours before sunset on the valley's own clock.
-	var latitude := deg_to_rad(float(date.latitude))
-	var declination := -deg_to_rad(23.44) * cos(TAU * float(date.year_phase))
-	var hour_angle := deg_to_rad(15.0 * maxf(0.0, float(date.daylight_minutes) / 120.0 - 2.5))
-	var west := cos(declination) * sin(hour_angle)
-	var meridian := cos(declination) * cos(hour_angle)
-	var up := sin(latitude) * sin(declination) + cos(latitude) * meridian
-	var south := sin(latitude) * meridian - cos(latitude) * sin(declination)
-	var direction := Vector3(-west, up, south)
-	sun.basis = Basis.looking_at(-direction, Vector3.UP)
-	sun.light_energy = smoothstep(0.0, 0.24, up) * (0.77 + 0.48 * up)
-	sun.light_color = Color(1.0, 0.70, 0.44).lerp(Color(1.0, 0.86, 0.64), clampf(up, 0.0, 1.0))
-	# With the sun low the sky does most of the lighting: a paler, greyer blue, not the warm
-	# day's violet shade (which turned snow purple in high-latitude winters).
-	var low := 1.0 - smoothstep(0.05, 0.35, up)
-	env.ambient_light_color = Color(0.53, 0.50, 0.77).lerp(Color(0.70, 0.75, 0.86), low)
-	env.ambient_light_energy = lerpf(0.60, 0.85, low)
-	# Ash in the air: the sim says how much sunlight it takes. The sun dims and dulls, the sky
-	# goes a flat grey-brown and the shade loses its blue.
+## Light the corner for the shown day and hour: sun or moon, sky, clouds, dust and the grade,
+## all from the sim's day (see SkyLight). Cheap: no rebuild, so hours can be stepped live.
+func _relight() -> void:
+	var date: Dictionary = view.get_day(day)
+	var h: float = hour if hour >= 0.0 else SkyLight.sunset_hour(date) - 2.5
+	# Ash in the air: the sim says how much sunlight it takes.
 	ash_sky = float(date.get("ash_sky", 0.0))
-	if ash_sky > 0.0:
-		sun.light_energy *= 1.0 - 0.75 * ash_sky
-		sun.light_color = sun.light_color.lerp(Color(0.86, 0.78, 0.68), ash_sky)
-		env.ambient_light_color = env.ambient_light_color.lerp(Color(0.62, 0.60, 0.58), ash_sky)
-		env.background_color = Color(0.93, 0.80, 0.55).lerp(Color(0.56, 0.53, 0.49), ash_sky)
-	else:
-		env.background_color = Color(0.93, 0.80, 0.55)
-	print("corner: daylight ", date.daylight_minutes, " minutes, sun elevation ", rad_to_deg(asin(clampf(up, -1.0, 1.0))))
+	light = SkyLight.at(date, h, haze_now, dust_rgb, ash_sky)
+	light["hour"] = h
+	var dir: Vector3 = light.key_dir
+	sun.basis = Basis.looking_at(-dir, Vector3.UP if absf(dir.y) < 0.999 else Vector3.FORWARD)
+	sun.light_color = light.key_colour
+	sun.light_energy = light.key_energy
+	sun.visible = light.key_energy > 0.005
+	sun.shadow_blur = light.shadow_blur
+	sun.shadow_opacity = light.shadow_opacity
+	env.ambient_light_color = light.sky_colour
+	env.ambient_light_energy = light.sky_energy
+	env.background_color = light.horizon
+	var g: Dictionary = light.grade
+	post.set_shader_parameter("lut", SkyLight.lut(g))
+	post.set_shader_parameter("has_lut", true)
+	var kc: Color = light.key_colour
+	post.set_shader_parameter("glow_colour", Vector3(kc.r, kc.g * 0.92, kc.b * 0.8))
+	var hz: Color = light.horizon
+	post.set_shader_parameter("air_colour", Vector3(hz.r, hz.g, hz.b))
+	var dc: Color = light.haze_colour
+	post.set_shader_parameter("dust_colour", Vector3(dc.r, dc.g, dc.b))
+	if drift_mat != null:
+		drift_mat.set_shader_parameter("dust_colour", dc)
+	stats["light"] = {"hour": snappedf(h, 0.01), "sun_elevation": snappedf(light.elevation, 0.1),
+		"moon_elevation": snappedf(light.moon_elevation, 0.1), "moon_lit": snappedf(light.moon_lit, 0.01),
+		"cloud": snappedf(light.cloud, 0.01), "storm": light.storm, "haze": snappedf(haze_now, 0.001), "ash": snappedf(ash_sky, 0.01)}
+	print("corner: light ", stats["light"])
+	_update_hud()
+
+
+func _step_hour(d: float) -> void:
+	if not built or specimen != "":
+		return
+	var date: Dictionary = view.get_day(day)
+	var h: float = hour if hour >= 0.0 else SkyLight.sunset_hour(date) - 2.5
+	hour = fposmod(roundf(h + d), 24.0)
+	_relight()
 
 
 func _unhandled_input(e: InputEvent) -> void:
@@ -486,6 +513,8 @@ func _unhandled_input(e: InputEvent) -> void:
 				_go_to_day(day - (30 if e.shift_pressed else 1))
 			KEY_N:
 				_next_event()
+			KEY_T:
+				_step_hour(-1.0 if e.shift_pressed else 1.0)
 			KEY_V:
 				if not busy and built and specimen == "":
 					scarp = not scarp
@@ -561,7 +590,6 @@ func _build_corner() -> void:
 	var n: int = view.get_size()
 	var heights: PackedFloat32Array = view.get_heights()
 	var frame: PackedByteArray = view.get_frame(day)
-	_afternoon(view.get_day(day))
 	view.set_ground(heights)
 	var oak := _stand_cover(n, "oak")
 	var willow := _stand_cover(n, "willow")
@@ -675,6 +703,7 @@ func _build_corner() -> void:
 		_build_scatter(root, cs, _sample(n, func(i): return float(outcrop[i])))
 	_build_live_events(root, n, frame)
 	_build_dust(root, n, wind_cells)
+	_relight()
 	_report_sizes()
 	if ruler:
 		_build_rulers(root)
@@ -2157,6 +2186,16 @@ func _capture() -> void:
 			get_viewport().get_texture().get_image().save_png(capture_dir.path_join("corner-raw.png"))
 		post.set_shader_parameter("grade", true)
 		post.set_shader_parameter("blur_px", EDGE_BLUR if specimen == "" else 0.0)
+	for h in capture_hours:
+		hour = h
+		_relight()
+		zoom_i = _zi(3)
+		yaw_deg = base_yaw
+		focus = base_focus
+		_place_camera()
+		for _f in 8:
+			await RenderingServer.frame_post_draw
+		get_viewport().get_texture().get_image().save_png(capture_dir.path_join("hour-%05.2f.png" % h))
 	if clip_frames > 0:
 		zoom_i = _zi(5)
 		yaw_deg = base_yaw
@@ -2579,9 +2618,12 @@ func _build_flood(root: Node3D) -> void:
 ## A lightning strike on the highest spot of the cell: a jagged bolt with side forks from the
 ## cloud base, a white flash, and the storm's dim light.
 func _build_strike(root: Node3D, at := Vector3.ZERO) -> void:
-	sun.light_energy *= 0.35
-	sun.light_color = Color(0.78, 0.84, 1.0)
-	env.background_color = Color(0.30, 0.31, 0.35)
+	# In the corner the storm's dim light comes from the light rig (a strike falls on a storm
+	# day); a specimen has no day, so it dims its own display light.
+	if specimen != "":
+		sun.light_energy *= 0.35
+		sun.light_color = Color(0.78, 0.84, 1.0)
+		env.background_color = Color(0.30, 0.31, 0.35)
 	var top := Vector3(at.x, _height_at(at), at.z)
 	var bolt := {}
 	var core := Color(1.0, 1.0, 1.0)
@@ -2900,7 +2942,6 @@ func _next_event() -> void:
 
 func _rebuild_corner(same_place: bool) -> void:
 	busy = true
-	env.background_color = Color(0.93, 0.80, 0.55)
 	_clear_live()
 	hud.text = "Building day %d..." % day
 	await get_tree().process_frame
@@ -2938,9 +2979,19 @@ func _update_hud() -> void:
 		lines.append("Water cells here: " + ", ".join(here))
 	var lv: Vector2 = leaves.get("oak", Vector2(1, 0))
 	lines.append("Oak leaves %d%%%s" % [int(lv.x * 100.0), ", turning" if lv.y > 0.5 else ""])
+	if not light.is_empty():
+		var hh: float = light.hour
+		var sky := "sun %d° up" % roundi(light.elevation) if light.elevation > 0.0 else ("moon %d%% lit" % roundi(light.moon_lit * 100.0) if light.moon_elevation > 0.0 else "no moon")
+		if light.storm:
+			sky += ", storm"
+		elif light.cloud > 0.3:
+			sky += ", overcast"
+		if haze_now > 0.05:
+			sky += ", dust haze"
+		lines.append("%02d:%02d   %s" % [int(hh), int(fposmod(hh, 1.0) * 60.0), sky])
 	if ash_sky > 0.02:
 		lines.append("Ash in the air: %d%% of the sunlight" % int(ash_sky * 100.0))
-	lines.append("[ ]  day    shift+[ ]  month    N  next weather event    V  scarp    H  settings and land")
+	lines.append("[ ]  day    shift+[ ]  month    T  hour    N  next weather event    V  scarp    H  settings and land")
 	hud.text = "\n".join(lines)
 
 
@@ -3252,6 +3303,8 @@ func _build_dust(root: Node3D, n: int, wind_cells: PackedFloat32Array) -> void:
 	var dust: PackedByteArray = view.get_dust(day)
 	var haze: float = view.get_haze(day)
 	post.set_shader_parameter("dust_haze", 0.0)
+	haze_now = clampf(haze, 0.0, 1.0)
+	drift_mat = null
 	if dust.is_empty():
 		return
 	# The colour of the dust: the top soil of the cells it comes off, weighted by how much
@@ -3267,7 +3320,7 @@ func _build_dust(root: Node3D, n: int, wind_cells: PackedFloat32Array) -> void:
 		return
 	var c := sum / (w * 255.0)
 	var col := Color(c.x, c.y, c.z).lerp(Color(0.95, 0.88, 0.76), 0.5)
-	post.set_shader_parameter("dust_colour", Vector3(col.r, col.g, col.b))
+	dust_rgb = col  # lit by the light rig before it reaches the post pass
 	post.set_shader_parameter("dust_haze", clampf(haze, 0.0, 1.0) * 0.5)
 	# The dust over the window and its margin, as the sim gives it.
 	var m := CELLS + 2
@@ -3309,6 +3362,7 @@ func _build_dust(root: Node3D, n: int, wind_cells: PackedFloat32Array) -> void:
 	mat.set_shader_parameter("cell", C)
 	mat.set_shader_parameter("haze", clampf(haze, 0.0, 1.0))
 	mi.material_override = mat
+	drift_mat = mat
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	root.add_child(mi)
 	stats["dust_sheets"] = q.v.size() / 4
