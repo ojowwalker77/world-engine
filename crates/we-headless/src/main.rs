@@ -15,6 +15,10 @@
 //! recordings would mix on the grounds this world has (bare rock, loose dry soil, mud, grass,
 //! snow, stream), with the cell and day each came from.
 //!
+//! `--report DIR --years N` runs the world for N years and writes a balance report (charts,
+//! warnings, checks against real-world ranges) into DIR; `--check` makes a failed check fail
+//! the run. See `report.rs` and `health.rs`.
+//!
 //! Prints the final tick, the world hash and one hash per plugin. Two runs with the same seed
 //! (or a run and the replay of its log) must print the same hashes on every machine.
 
@@ -28,7 +32,9 @@ use we_world::life::herds::{self, Herds, HerdsPlugin};
 use we_world::life::plants::{self, Plants, PlantsConfig, PlantsPlugin};
 use we_world::weather::{Weather, WeatherPlugin};
 
+mod health;
 mod map;
+mod report;
 mod sound;
 
 struct Args {
@@ -46,6 +52,9 @@ struct Args {
     record: Option<String>,
     replay: Option<String>,
     sound: Option<String>,
+    report: Option<String>,
+    years: u32,
+    check: bool,
 }
 
 fn parse() -> Result<Args, String> {
@@ -64,6 +73,9 @@ fn parse() -> Result<Args, String> {
         record: None,
         replay: None,
         sound: None,
+        report: None,
+        years: 30,
+        check: false,
     };
     let mut it = std::env::args().skip(1);
     while let Some(flag) = it.next() {
@@ -87,9 +99,12 @@ fn parse() -> Result<Args, String> {
             "--record" => a.record = Some(val()?),
             "--replay" => a.replay = Some(val()?),
             "--sound" => a.sound = Some(val()?),
+            "--report" => a.report = Some(val()?),
+            "--check" => a.check = true,
+            "--years" => a.years = val()?.parse().map_err(|e| format!("--years: {e}"))?,
             "-h" | "--help" => {
                 return Err("usage: we-headless [--seed N] [--ticks N] [--drifters N] \
-                            [--land N] [--valley] [--rift] [--rift-floor] [--plants YEARS] [--latitude DEG] [--upstream HA] [--map DIR] [--record FILE] [--replay FILE] [--sound DIR]"
+                            [--land N] [--valley] [--rift] [--rift-floor] [--plants YEARS] [--latitude DEG] [--upstream HA] [--map DIR] [--record FILE] [--replay FILE] [--sound DIR] [--report DIR [--years N] [--check]]"
                     .into());
             }
             other => return Err(format!("unknown argument {other}")),
@@ -161,6 +176,60 @@ fn main() -> ExitCode {
         let mut sim = build(log.header.seed, &args);
         if let Err(e) = sim.replay(&log) {
             eprintln!("replay failed: {e}");
+            return ExitCode::FAILURE;
+        }
+        sim
+    } else if let Some(dir) = &args.report {
+        if args.land == 0 {
+            eprintln!("--report needs a land (--land N)");
+            return ExitCode::from(2);
+        }
+        let mut sim = build(args.seed, &args);
+        let name = if args.rift {
+            "rift coast"
+        } else if args.valley {
+            "valley"
+        } else if args.rift_floor {
+            "rift floor"
+        } else {
+            "patch"
+        };
+        let (r, start, end) = report::run(&mut sim, args.years, name);
+        if let Err(e) = report::write(dir, &r, &start, &end) {
+            eprintln!("{dir}: {e}");
+            return ExitCode::FAILURE;
+        }
+        println!("report    {dir}/index.html ({} warnings)", r.warnings.len());
+        for w in &r.warnings {
+            println!("  ! {}", w.text);
+        }
+        let checks = health::checks(&r);
+        let (failed, fixed) = health::verdict(&checks);
+        for c in &checks {
+            let mark = if c.skipped.is_some() {
+                "skip"
+            } else if c.pass() {
+                "ok"
+            } else if c.known().is_some() {
+                "known"
+            } else {
+                "FAIL"
+            };
+            println!(
+                "  {mark:<5} {:<14} {:.2} {} ({} to {})",
+                c.name, c.value, c.unit, c.low, c.high
+            );
+        }
+        if args.check && (!failed.is_empty() || !fixed.is_empty()) {
+            for c in failed {
+                eprintln!("sim health: {} is out of its real range", c.name);
+            }
+            for c in fixed {
+                eprintln!(
+                    "sim health: {} passes now; take it off health::KNOWN",
+                    c.name
+                );
+            }
             return ExitCode::FAILURE;
         }
         sim

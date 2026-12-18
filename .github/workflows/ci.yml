@@ -37,6 +37,13 @@ jobs:
           cargo run --release -p we-headless -- --seed 7 --ticks 5000 --record run.welog | tee live.txt
           cargo run --release -p we-headless -- --replay run.welog | tee replay.txt
           diff <(grep hash live.txt) <(grep hash replay.txt)
+      - name: Sim health (20 years of the rift floor against real-world ranges)
+        run: cargo run --release -p we-headless -- --rift-floor --land 136 --seed 3 --years 20 --report sim-health --check
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sim-health-${{ matrix.os }}
+          path: sim-health/
       - name: Land pictures (the default patch, the valley, and a 256 x 256 rift coast)
         run: |
           cargo run --release -p we-headless -- --seed 3 --ticks 0 --map maps/patch
