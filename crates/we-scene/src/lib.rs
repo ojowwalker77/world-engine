@@ -44,14 +44,14 @@ pub mod water_class {
 /// Colour of a rock face.
 pub fn rock_colour(r: Rock) -> [u8; 3] {
     match r {
-        Rock::Granite => [176, 152, 148],
-        Rock::Sandstone => [200, 158, 116],
-        Rock::Shale => [150, 146, 150],
-        Rock::Limestone => [222, 212, 186],
-        Rock::Basalt => [84, 78, 82],
-        Rock::Alluvium => [164, 138, 108],
+        Rock::Granite => [200, 154, 128],
+        Rock::Sandstone => [226, 152, 96],
+        Rock::Shale => [158, 140, 150],
+        Rock::Limestone => [238, 222, 180],
+        Rock::Basalt => [96, 76, 82],
+        Rock::Alluvium => [186, 140, 98],
         Rock::Evaporite => [238, 232, 216],
-        Rock::Tuff => [214, 196, 160],
+        Rock::Tuff => [230, 194, 146],
     }
 }
 
@@ -125,8 +125,8 @@ impl Scene {
                     SoilKind::Peat => [74.0, 56.0, 40.0],
                     // Iron rusted red; richer is deeper red.
                     SoilKind::RedEarth => mix(
-                        [176.0, 96.0, 62.0],
-                        [140.0, 66.0, 42.0],
+                        [198.0, 92.0, 52.0],
+                        [158.0, 60.0, 36.0],
                         s.fertility[i] as f64 / 200.0,
                     ),
                     // Black cotton soil: near black, a little warmer where it holds less clay.
