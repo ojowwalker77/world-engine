@@ -406,7 +406,7 @@ func _build_corner() -> void:
 	var shrub := _stand_cover(n, "shrub")
 	var outcrop: PackedByteArray = view.get_outcrops()
 	var springs: PackedByteArray = view.get_springs()
-	print("corner: springs on the map ", springs.count(1))
+	print("corner: springs on the map ", springs.count(1), ", bare rock cells ", outcrop.count(1))
 
 	var trees := PackedFloat32Array()
 	trees.resize(n * n)

@@ -72,7 +72,7 @@ pub fn shape(cfg: &LandConfig, rng: &mut Rng) -> Shaped {
     let top: Vec<f64> = (0..g.len())
         .map(|i| (30.0 - 120.0 * (g.xy(i).0 as f64 / nf)) * scale)
         .collect();
-    let col = match cfg.template {
+    let mut col = match cfg.template {
         // Limestone caprock over a shale band over sandstone over granite.
         Template::Valley | Template::RiftCoast => Column {
             top,
@@ -118,6 +118,13 @@ pub fn shape(cfg: &LandConfig, rng: &mut Rng) -> Shaped {
         carries_rock,
         inlet,
     } = plan;
+    // A rift's lavas were laid down before the fault broke them: the shoulder and the floor
+    // carry the whole pile with them, so the scarp and the gullies cut into it show the beds.
+    if cfg.template == Template::RiftFloor {
+        for (t, s) in col.top.iter_mut().zip(&start) {
+            *t += s;
+        }
+    }
     // Drainage area each cell stands for: the inlet carries the land upstream of the map.
     let cell_ha = cell * cell / 10_000.0;
     let catch: Vec<f64> = (0..g.len())
@@ -432,7 +439,7 @@ fn rift_floor(
         if y == n - 1 && (xf - river_x).abs() < nf * 0.04 {
             plan.outlets.push(i);
             // The sill: a little above the floor's lowest ground.
-            plan.base.push(relief * 0.09);
+            plan.base.push(relief * 0.04);
         }
     }
     plan
