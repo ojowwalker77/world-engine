@@ -9,7 +9,7 @@ extends Control
 ## and pebbles, a warm low sun with soft shadows, then a low-resolution render blown up with hard
 ## pixels, a tilt-shift blur, a glow and a golden grade.
 ##
-## Keys: Q/E turn, mouse wheel or +/- zoom, drag or WASD to pan, G toggle the grade and blur,
+## Keys: Q/E turn, mouse wheel, pinch or +/- zoom (a quick glide between stops), drag or WASD to pan, G toggle the grade and blur,
 ## F toggle the frame-rate readout, [ and ] step a day (with shift, a month), N jump to the next
 ## weather event, H show the land inputs to grow a new land from.
 ##
@@ -31,7 +31,13 @@ const FLOOD_RISE_S := 3.0  ## live flood water takes this long to rise to its le
 const VOX := 0.18          ## voxel size for trees, bushes and boulders, metres
 const LOW_RES := Vector2i(640, 360)
 const ZOOMS := [8.0, 12.0, 16.0, 22.0, 30.0, 44.0]  ## low-res pixels per metre
-const PITCH_DEG := 38.0
+const PITCH_DEG := 38.0   ## specimens; the corner's pitch goes with the zoom (PITCH_FAR..PITCH_NEAR)
+const PITCH_FAR := 56.0   ## the widest view looks down steeply, like a map
+const PITCH_NEAR := 34.0  ## the closest leans over, so trunks and slopes stand up
+const PPU_NEAR := 44.0    ## low-res pixels per metre at the closest stop
+const EDGE_M := 1.0       ## the view stops this far inside the block's cut edges, metres
+const ZOOM_RATE := 14.0   ## how fast the view glides to a new zoom stop, per second
+const Framing := preload("res://shared/framing.gd")
 const EDGE_BLUR := 2.5
 
 var view: Node
@@ -101,6 +107,14 @@ var cam: Camera3D
 var sun: DirectionalLight3D
 var yaw_deg := 45.0
 var zoom_i := 3
+## Pixels per metre at each zoom stop. Specimens keep ZOOMS; the corner works its stops out from
+## its own size and relief (see shared/framing.gd), so the screen is always full of land.
+var stops: Array = ZOOMS.duplicate()
+var framed := false
+var ppu_glide := -1.0               ## the zoom shown while gliding to stops[zoom_i]; -1 when there
+var h_lo := 0.0                     ## lowest and highest ground in the block, metres
+var h_hi := 0.0
+var tilt_on := true
 var focus := Vector3.ZERO
 var dragging := false
 ## Trackpad and wheel feel. pan_speed scales two-finger and drag panning; zoom steps need this
@@ -214,6 +228,7 @@ func _process(delta: float) -> void:
 			elif bench_s > 0.0:
 				_bench.call_deferred()
 		return
+	_glide(delta)
 	var mv := Vector2.ZERO
 	if Input.is_key_pressed(KEY_A) or Input.is_key_pressed(KEY_LEFT): mv.x -= 1
 	if Input.is_key_pressed(KEY_D) or Input.is_key_pressed(KEY_RIGHT): mv.x += 1
@@ -310,11 +325,50 @@ func _fit() -> void:
 	screen.size = get_viewport_rect().size
 
 
+## Pixels per metre on screen now.
+func _ppu() -> float:
+	return ppu_glide if ppu_glide > 0.0 else float(stops[zoom_i])
+
+
+## The pitch now, in degrees.
+func _pitch() -> float:
+	if not framed:
+		return PITCH_DEG
+	return Framing.pitch_at(_ppu(), stops[0], stops[-1], PITCH_FAR, PITCH_NEAR)
+
+
+## A zoom stop by its place on the old six-stop scale (0 widest, 5 closest).
+func _zi(old: int) -> int:
+	return roundi(old * (stops.size() - 1) / 5.0)
+
+
+## Work out the zoom stops from the block's size and relief.
+func _frame_block() -> void:
+	framed = specimen == ""
+	if not framed:
+		return
+	h_lo = INF
+	h_hi = -INF
+	for h in H:
+		h_lo = minf(h_lo, h)
+		h_hi = maxf(h_hi, h)
+	stops = Framing.stops(L * 0.5, h_hi - h_lo, Vector2(LOW_RES), yaw_deg, PPU_NEAR, PITCH_FAR, EDGE_M)
+	zoom_i = clampi(zoom_i, 0, stops.size() - 1)
+	print("corner: zoom stops ", stops)
+
+
 func _place_camera() -> void:
-	var ppu: float = ZOOMS[zoom_i]
+	var ppu := _ppu()
 	cam.size = LOW_RES.y / ppu
 	var yaw := deg_to_rad(yaw_deg)
-	var pitch := deg_to_rad(PITCH_DEG)
+	var pitch := deg_to_rad(_pitch())
+	if framed:
+		focus = Framing.clamp_focus(focus, L * 0.5, h_lo, h_hi, Vector2(LOW_RES), ppu, yaw_deg, _pitch(), EDGE_M)
+		# Tilt-shift: the wider the view, the narrower the sharp band, so the far view reads
+		# as a miniature.
+		var t := inverse_lerp(float(stops[0]), float(stops[-1]), ppu) if stops.size() > 1 else 1.0
+		post.set_shader_parameter("blur_px", lerpf(3.4, EDGE_BLUR, t) if tilt_on else 0.0)
+		post.set_shader_parameter("focus_band", lerpf(0.15, 0.2, t))
 	var back := Vector3(sin(yaw) * cos(pitch), sin(pitch), cos(yaw) * cos(pitch))
 	var basis := Basis.looking_at(-back, Vector3.UP)
 	# Snap the focus to whole low-res pixels across the screen, so edges never crawl when panning.
@@ -362,12 +416,12 @@ func _unhandled_input(e: InputEvent) -> void:
 			dragging = mb.pressed
 	elif e is InputEventMouseMotion and (dragging or (e as InputEventMouseMotion).button_mask != 0):
 		# The ground follows the pointer, one to one.
-		var k: float = ZOOMS[zoom_i] * get_viewport_rect().size.y / LOW_RES.y
+		var k: float = _ppu() * get_viewport_rect().size.y / LOW_RES.y
 		_pan(-(e as InputEventMouseMotion).relative / k)
 	elif e is InputEventMagnifyGesture:
 		_zoom_by(((e as InputEventMagnifyGesture).factor - 1.0) * 6.0)
 	elif e is InputEventPanGesture:
-		_pan((e as InputEventPanGesture).delta * 4.0 * pan_speed / ZOOMS[zoom_i])
+		_pan((e as InputEventPanGesture).delta * 4.0 * pan_speed / _ppu())
 	elif e is InputEventKey and e.pressed and not e.echo:
 		match e.keycode:
 			KEY_Q:
@@ -384,6 +438,8 @@ func _unhandled_input(e: InputEvent) -> void:
 				var on: bool = post.get_shader_parameter("grade")
 				post.set_shader_parameter("grade", not on)
 				post.set_shader_parameter("blur_px", 0.0 if on else EDGE_BLUR)
+				tilt_on = not on
+				_place_camera()
 			KEY_F:
 				fps_label.visible = not fps_label.visible
 			KEY_BRACKETRIGHT, KEY_PERIOD:
@@ -409,7 +465,20 @@ func _zoom_by(amount: float) -> void:
 
 
 func _zoom(d: int) -> void:
-	zoom_i = clampi(zoom_i + d, 0, ZOOMS.size() - 1)
+	var from := _ppu()
+	zoom_i = clampi(zoom_i + d, 0, stops.size() - 1)
+	# Glide there: a quick ease between stops reads as a smooth zoom and settles on a clean stop.
+	ppu_glide = from if framed and capture_dir == "" else -1.0
+	_place_camera()
+
+
+func _glide(delta: float) -> void:
+	if ppu_glide <= 0.0:
+		return
+	var to: float = stops[zoom_i]
+	ppu_glide = lerpf(ppu_glide, to, 1.0 - exp(-ZOOM_RATE * delta))
+	if absf(ppu_glide - to) < to * 0.004:
+		ppu_glide = -1.0
 	_place_camera()
 
 
@@ -418,7 +487,7 @@ func _pan(d: Vector2) -> void:
 	var yaw := deg_to_rad(yaw_deg)
 	var right := Vector3(cos(yaw), 0, -sin(yaw))
 	var fwd := Vector3(-sin(yaw), 0, -cos(yaw))
-	focus += right * d.x - fwd * d.y / sin(deg_to_rad(PITCH_DEG))
+	focus += right * d.x - fwd * d.y / sin(deg_to_rad(_pitch()))
 	focus.x = clampf(focus.x, -L * 0.6, L * 0.6)
 	focus.z = clampf(focus.z, -L * 0.6, L * 0.6)
 	_place_camera()
@@ -577,15 +646,18 @@ func _build_corner() -> void:
 	_update_hud()
 	if capture_dir == "":
 		_start_events()
+	_frame_block()
 	if keep_window:
+		_place_camera()
 		return
 	# Look up the slope: the camera stands downhill, so ledge faces turn toward it.
 	var a := rad_to_deg(atan2(uphill.x, uphill.y))
 	yaw_deg = 45.0 + 90.0 * round((a + 180.0 - 45.0) / 90.0)
-	# Keep the first view inside the block, so its cut edges stay out of frame.
+	_frame_block()
+	# Open on the widest view, over the water if there is some; the framing keeps the block's cut
+	# edges out of the picture.
+	zoom_i = 0
 	focus = _water_centre()
-	focus.x = clampf(focus.x, -L * 0.12, L * 0.12)
-	focus.z = clampf(focus.z, -L * 0.12, L * 0.12)
 	_place_camera()
 
 
@@ -1871,14 +1943,14 @@ func _build_scatter(root: Node3D, grass: PackedFloat32Array, rock := PackedFloat
 func _capture() -> void:
 	DirAccess.make_dir_recursive_absolute(capture_dir)
 	var shots := [
-		["corner", 3, 0.0, Vector2.ZERO],
-		["corner-turned", 3, 90.0, Vector2.ZERO],
-		["close", 5, 0.0, Vector2.ZERO],
-		["whole", 1, 0.0, Vector2.ZERO],
+		["corner", _zi(3), 0.0, Vector2.ZERO],
+		["corner-turned", _zi(3), 90.0, Vector2.ZERO],
+		["close", _zi(5), 0.0, Vector2.ZERO],
+		["whole", _zi(1), 0.0, Vector2.ZERO],
 		["far", 0, 0.0, Vector2.ZERO],
 	]
 	for kind in ruler_at:
-		shots.append(["ruler-" + kind, 4, 0.0, Vector2.ZERO])
+		shots.append(["ruler-" + kind, _zi(4), 0.0, Vector2.ZERO])
 	if specimen != "":
 		shots = [["specimen", zoom_i, 0.0, Vector2.ZERO], ["turned", zoom_i, 90.0, Vector2.ZERO], ["close", 5, 0.0, Vector2.ZERO]]
 	# Close-up on a fall if there is one.
@@ -1909,20 +1981,20 @@ func _capture() -> void:
 		post.set_shader_parameter("grade", true)
 		post.set_shader_parameter("blur_px", EDGE_BLUR if specimen == "" else 0.0)
 	if clip_frames > 0:
-		zoom_i = 5
+		zoom_i = _zi(5)
 		yaw_deg = base_yaw
 		focus = base_focus
 		# On a day with weather in this corner, the clip watches it happen from the start.
 		if specimen == "" and (live_bolt != null or live_flood != null or quake_body != null):
-			zoom_i = 2
+			zoom_i = _zi(2)
 			if live_bolt != null:
 				focus = live_flash.position - Vector3(0, 1.5, 0)
 			elif live_flood != null:
-				zoom_i = 3
+				zoom_i = _zi(3)
 				focus = live_flood_at
 			elif not quake_stones.is_empty():
 				# Watch the bare rock, where the stones come loose.
-				zoom_i = 3
+				zoom_i = _zi(3)
 				focus = Vector3.ZERO
 				for st in quake_stones:
 					focus += (st[0] as Node3D).position
