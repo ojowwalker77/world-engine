@@ -81,6 +81,8 @@ pub struct Cell {
     pub roots_wet: Option<f64>,
     /// Ground-layer plant cover (grass, reed), 0..1.
     pub stems: f64,
+    /// Dust the wind lifts off this cell today, 0..1.
+    pub dust: f64,
 }
 
 impl Cell {
@@ -110,6 +112,7 @@ impl Cell {
             stems: plants.map_or(0.0, |p| {
                 p.layer(Layer::Ground, i) as f64 / plants::FULL as f64
             }),
+            dust: weather.map_or(0.0, |w| w.dust[i] as f64 / 255.0),
         }
     }
 

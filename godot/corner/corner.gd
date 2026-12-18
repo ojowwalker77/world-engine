@@ -525,6 +525,7 @@ func _build_corner() -> void:
 	if not bare:
 		_build_scatter(root, cs, _sample(n, func(i): return float(outcrop[i])))
 	_build_live_events(root, n, frame)
+	_build_dust(root, n, wind_cells)
 	_report_sizes()
 	if ruler:
 		_build_rulers(root)
@@ -2961,6 +2962,76 @@ func _clear_live() -> void:
 	quake_stones = []
 	quake_sway = []
 	quake_body = null
+
+
+## Dust: the sim works out how much the wind lifts off each cell (dry, bare, fine ground and
+## wind past the speed that starts grains moving) and how much hangs in the valley's air. Here
+## low sheets over the ground show it drifting downwind on each cell's own wind, and the air's
+## haze dims the far ground toward the colour of the soil it came off. Nothing is placed by hand.
+func _build_dust(root: Node3D, n: int, wind_cells: PackedFloat32Array) -> void:
+	var dust: PackedByteArray = view.get_dust(day)
+	var haze: float = view.get_haze(day)
+	post.set_shader_parameter("dust_haze", 0.0)
+	if dust.is_empty():
+		return
+	# The colour of the dust: the top soil of the cells it comes off, weighted by how much
+	# each gives, paled (fine dry grains scatter light).
+	var tops: PackedByteArray = view.get_top_colors()
+	var sum := Vector3.ZERO
+	var w := 0.0
+	for i in n * n:
+		if dust[i] > 0:
+			sum += Vector3(tops[i * 3], tops[i * 3 + 1], tops[i * 3 + 2]) * float(dust[i])
+			w += dust[i]
+	if w <= 0.0:
+		return
+	var c := sum / (w * 255.0)
+	var col := Color(c.x, c.y, c.z).lerp(Color(0.95, 0.88, 0.76), 0.5)
+	post.set_shader_parameter("dust_colour", Vector3(col.r, col.g, col.b))
+	post.set_shader_parameter("dust_haze", clampf(haze, 0.0, 1.0) * 0.5)
+	# The dust over the window and its margin, as the sim gives it.
+	var m := CELLS + 2
+	var img := Image.create(m, m, false, Image.FORMAT_RF)
+	var lifted := 0.0
+	for z in m:
+		for x in m:
+			var i := clampi(window.y - 1 + z, 0, n - 1) * n + clampi(window.x - 1 + x, 0, n - 1)
+			var d := dust[i] / 255.0
+			img.set_pixel(x, z, Color(d, 0, 0))
+			if x > 0 and z > 0 and x <= CELLS and z <= CELLS:
+				lifted += d
+	stats["dust_here"] = snappedf(lifted, 0.01)
+	stats["haze"] = snappedf(haze, 0.001)
+	if lifted <= 0.0 and haze < 0.05:
+		return
+	# Three sheets over the ground, 1 m blocks following its height.
+	var q := Quads.new()
+	var hb := BLOCK * C * 0.5
+	for k in 3:
+		var up: float = [0.45, 1.0, 1.8][k]
+		for z in range(0, F, BLOCK):
+			for x in range(0, F, BLOCK):
+				var hi := -1e9
+				for zz in range(z, z + BLOCK):
+					for xx in range(x, x + BLOCK):
+						hi = maxf(hi, H[zz * F + xx])
+				var p := _pos(x, z) + Vector3(hb - C * 0.5, hi + up, hb - C * 0.5)
+				q.add(p + Vector3(-hb, 0, -hb), p + Vector3(hb, 0, -hb), p + Vector3(hb, 0, hb), p + Vector3(-hb, 0, hb), Vector3.UP, Color(1, 1, 1, k / 2.0))
+	var mi := MeshInstance3D.new()
+	mi.mesh = q.mesh()
+	var mat := _mat("res://corner/drift.gdshader")
+	mat.set_shader_parameter("dust_tex", ImageTexture.create_from_image(img))
+	mat.set_shader_parameter("wind_tex", wind_tex)
+	mat.set_shader_parameter("field_origin", Vector2(-L * 0.5 - 4.0, -L * 0.5 - 4.0))
+	mat.set_shader_parameter("field_span", 4.0 * m)
+	mat.set_shader_parameter("wind_to", wind_to)
+	mat.set_shader_parameter("dust_colour", col)
+	mat.set_shader_parameter("cell", C)
+	mat.set_shader_parameter("haze", clampf(haze, 0.0, 1.0))
+	mi.material_override = mat
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	root.add_child(mi)
+	stats["dust_sheets"] = q.v.size() / 4
 
 
 func _muddy(mat: ShaderMaterial) -> void:

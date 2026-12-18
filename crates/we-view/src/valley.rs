@@ -181,6 +181,7 @@ fn event_text(e: &WeatherEvent, size: u32) -> String {
         }
         WeatherEvent::DroughtBegan => "A drought began".into(),
         WeatherEvent::DroughtEnded => "The drought broke".into(),
+        WeatherEvent::DustStorm { cells } => format!("The wind raised dust off {cells} cells"),
     }
 }
 
@@ -430,6 +431,21 @@ impl ValleyView {
     #[func]
     fn get_ice(&self, day: i64) -> PackedByteArray {
         self.with_day(day, |_, d| d.ice.iter().collect::<PackedByteArray>())
+            .unwrap_or_default()
+    }
+
+    /// Dust the wind lifts off each cell on a recorded day, 0..=255. The sim works it out
+    /// (dry, bare, fine ground and wind past the starting speed); the view only draws it.
+    #[func]
+    fn get_dust(&self, day: i64) -> PackedByteArray {
+        self.with_day(day, |_, d| d.dust.iter().collect::<PackedByteArray>())
+            .unwrap_or_default()
+    }
+
+    /// Dust hanging in the valley's air on a recorded day, 0..1.
+    #[func]
+    fn get_haze(&self, day: i64) -> f32 {
+        self.with_day(day, |_, d| d.haze as f32 / 1000.0)
             .unwrap_or_default()
     }
 

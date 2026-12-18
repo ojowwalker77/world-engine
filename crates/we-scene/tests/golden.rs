@@ -66,6 +66,8 @@ fn hash(scene: &Scene, h: &History) -> String {
         }
         s.u32(d.flood_cm);
         s.write(&d.snow.iter().collect::<Vec<_>>());
+        s.write(&d.dust.iter().collect::<Vec<_>>());
+        s.u32(d.haze);
     }
     format!("{:016x}", s.finish())
 }
@@ -84,14 +86,19 @@ fn golden_look() {
         "no lightning"
     );
     assert!(h.days.iter().any(|d| d.burning > 0), "no fire");
+    assert!(
+        h.days.iter().any(|d| d.dust.iter().any(|v| v > 0)),
+        "no dust"
+    );
     assert_eq!(hash(&scene, &h), GOLDEN_LOOK);
 }
 
 // Moved when the land's water got a level per month, springs were drawn, and snow, ice and
 // meltwater came (merged with floods per cell), and when fire began to spread by the wind on
-// its own cell (the lee and crests change where it runs), and when soils got kinds: the ground
+// its own cell (the lee and crests change where it runs), when soils got kinds: the ground
 // takes its colour from its kind, the scene hands each cell's kind to the view, and the plants
-// drawn follow how each kind drains, and when ponds took their depth month by month (a
-// shrinking pond's bare floor is a dry bed) and a trickle that does not cover its bed is drawn
-// as a dry bed.
-const GOLDEN_LOOK: &str = "20fdf4b765f84d5f";
+// drawn follow how each kind drains, and when each day began to carry the dust the wind lifts
+// per cell and the haze it leaves, and when ponds took their depth month by month (a shrinking
+// pond's bare floor is a dry bed) and a trickle that does not cover its bed is drawn as a dry
+// bed.
+const GOLDEN_LOOK: &str = "c34e617c029731cf";
