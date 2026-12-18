@@ -9,7 +9,7 @@ use godot::prelude::*;
 use we_core::prelude::*;
 use we_scene::{Day, History, Scene};
 use we_world::land::climate::MONTH_NAMES;
-use we_world::land::{Land, LandConfig, LandPlugin};
+use we_world::land::{Land, LandConfig, LandPlugin, PLAY_CELLS};
 use we_world::life::plants::{Kind, Plants, PlantsPlugin};
 use we_world::weather::{
     Calendar, DAYS_PER_YEAR, Weather, WeatherBias, WeatherEvent, WeatherPlugin,
@@ -305,6 +305,9 @@ impl ValleyView {
         if self.erodibility_pct >= 0 {
             land.erodibility = self.erodibility_pct as f64 / 100.0;
         }
+        // The inputs describe half a kilometre of the country; the play map is a larger
+        // stretch of it, as steep.
+        let land = land.grown_to(PLAY_CELLS);
         let bias = WeatherBias {
             ash_fall: self.ash_push.clamp(0, i32::MAX as i64) as i32,
             quake: self.quake_push.clamp(0, i32::MAX as i64) as i32,

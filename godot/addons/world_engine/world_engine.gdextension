@@ -10,3 +10,6 @@ linux.debug.x86_64 = "res://addons/world_engine/bin/libwe_view.so"
 linux.release.x86_64 = "res://addons/world_engine/bin/libwe_view.so"
 windows.debug.x86_64 = "res://addons/world_engine/bin/we_view.dll"
 windows.release.x86_64 = "res://addons/world_engine/bin/we_view.dll"
+; Built by scripts/ios.sh. The iOS export wraps the dylib into a framework itself.
+ios.debug = "res://addons/world_engine/bin/libwe_view.ios.dylib"
+ios.release = "res://addons/world_engine/bin/libwe_view.ios.dylib"

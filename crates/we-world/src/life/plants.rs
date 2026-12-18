@@ -28,6 +28,7 @@ use crate::land::Land;
 use crate::land::soil::{Drainage, SoilKind};
 use crate::land::water::kind as water;
 use crate::weather::{Calendar, DAYS_PER_MONTH, DAYS_PER_YEAR, Fuel, Weather, front_odds};
+use rayon::prelude::*;
 use we_core::prelude::*;
 
 /// Full cover of a cell by one layer.
@@ -36,6 +37,28 @@ pub const FULL: u16 = 10_000;
 pub const STEP_DAYS: u32 = 6;
 /// Seed falling on every cell from beyond the map, as a share of a fully seeded cell.
 const SEED_RAIN: f64 = 0.0005;
+/// Cells worked on together, one band per job when the day is shared out over the cores. Fixed,
+/// not set by the core count, so every machine cuts the map the same way.
+const BAND: usize = 4096;
+
+/// One band of the per-cell fields, borrowed to grow on its own.
+struct Band<'a> {
+    start: usize,
+    water_sum: &'a mut [u32],
+    cover: Vec<&'a mut [u16]>,
+    age: Vec<&'a mut [u32]>,
+    dry: &'a mut [u8],
+    leaf: &'a mut [u16],
+}
+
+impl Band<'_> {
+    fn layer(&self, l: Layer, j: usize) -> u16 {
+        ALL.iter()
+            .filter(|k| k.traits().layer == l)
+            .map(|&k| self.cover[k as usize][j])
+            .sum()
+    }
+}
 
 /// The kinds of plant.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -713,47 +736,51 @@ impl Plants {
                 self.leafing[i] = self.leafing[i].saturating_add(step);
             }
         }
-        let n = self.water.len();
         let pet_day = s.pet_month[day.month] * day.days as f64 / DAYS_PER_MONTH as f64;
-        for i in 0..n {
-            let holds = self.holds[i] as f64;
-            if s.soaked[i] {
-                self.water[i] = self.holds[i];
-                self.water_sum[i] += 1000 * day.days;
-                continue;
-            }
-            let arrives = match water_in {
-                Some(v) => v[i] as f64,
-                None => day.rain * s.rain_share[i],
-            };
-            // The soil decides how much of it gets in; the rest runs off.
-            let soil = s.drainage[i];
-            let mut w = self.water[i] as f64
-                + soil_intake(
-                    soil,
-                    s.cracks[i],
-                    self.water[i] as f64 / holds.max(1.0),
-                    arrives,
-                );
-            let pet = s.pet[i] * pet_day;
-            // Leaves pull water up; bare ground only loses the top.
-            let green = self.leaf[i] as f64 / 1000.0;
-            let draw = pet * (0.25 + 0.75 * green) * (w / (0.5 * holds)).min(1.0);
-            w -= draw;
-            // A shallow water table wicks up.
-            let table = s.table[i] as f64;
-            if table < 150.0 {
-                w += pet * (150.0 - table) / 150.0 * 0.8;
-            }
-            // What the soil cannot hold against gravity drains away, fast or slow by kind.
-            let keep = holds * soil.hold_share;
-            if w > keep {
-                w -= (w - keep) * soil.drain;
-            }
-            let w = w.clamp(0.0, holds);
-            self.water[i] = w as u16;
-            self.water_sum[i] += (w * 1000.0 / holds.max(1.0)) as u32 * day.days;
-        }
+        // Each cell's bucket fills and drains on its own, so the bands go side by side.
+        self.water
+            .par_chunks_mut(BAND)
+            .zip(self.water_sum.par_chunks_mut(BAND))
+            .zip(self.holds.par_chunks(BAND))
+            .zip(self.leaf.par_chunks(BAND))
+            .enumerate()
+            .for_each(|(band, (((water, water_sum), holds_cm), leaf))| {
+                for j in 0..water.len() {
+                    let i = band * BAND + j;
+                    let holds = holds_cm[j] as f64;
+                    if s.soaked[i] {
+                        water[j] = holds_cm[j];
+                        water_sum[j] += 1000 * day.days;
+                        continue;
+                    }
+                    let arrives = match water_in {
+                        Some(v) => v[i] as f64,
+                        None => day.rain * s.rain_share[i],
+                    };
+                    // The soil decides how much of it gets in; the rest runs off.
+                    let soil = s.drainage[i];
+                    let mut w = water[j] as f64
+                        + soil_intake(soil, s.cracks[i], water[j] as f64 / holds.max(1.0), arrives);
+                    let pet = s.pet[i] * pet_day;
+                    // Leaves pull water up; bare ground only loses the top.
+                    let green = leaf[j] as f64 / 1000.0;
+                    let draw = pet * (0.25 + 0.75 * green) * (w / (0.5 * holds)).min(1.0);
+                    w -= draw;
+                    // A shallow water table wicks up.
+                    let table = s.table[i] as f64;
+                    if table < 150.0 {
+                        w += pet * (150.0 - table) / 150.0 * 0.8;
+                    }
+                    // What the soil cannot hold against gravity drains away, fast or slow by kind.
+                    let keep = holds * soil.hold_share;
+                    if w > keep {
+                        w -= (w - keep) * soil.drain;
+                    }
+                    let w = w.clamp(0.0, holds);
+                    water[j] = w as u16;
+                    water_sum[j] += (w * 1000.0 / holds.max(1.0)) as u32 * day.days;
+                }
+            });
 
         let mut changed = false;
         if let Some(burn) = burnt {
@@ -822,7 +849,9 @@ impl Plants {
     }
 
     /// Growth, spread, crowding and death since the last growth step.
-    #[allow(clippy::needless_range_loop)]
+    ///
+    /// Cells grow in fixed bands, each with its own dice seeded from the plants' stream, so the
+    /// bands can grow side by side on every core and still come out the same on any machine.
     fn grow(&mut self, s: &Site, day: Day, ash: Option<&Ash>, rng: &mut Rng) {
         let n = self.water.len();
         let side = (n as f64).sqrt() as usize;
@@ -834,104 +863,135 @@ impl Plants {
             .map(|&k| blur(&self.cover[k as usize], side, k.traits().reach))
             .collect();
         let full = FULL as f64;
-        let cov = |p: &Self, k: Kind, i: usize| p.cover[k as usize][i] as f64 / full;
-        for i in 0..n {
-            let wetness = self.water_sum[i] as f64 / (1000.0 * span);
-            self.water_sum[i] = 0;
-            let canopy = self.layer(Layer::Canopy, i) as f64 / full;
-            let shrub = self.layer(Layer::Shrub, i) as f64 / full;
-            let ground = self.layer(Layer::Ground, i) as f64 / full;
-            let (ash_mm, ash_rich) = ash.map_or((0.0, 0.0), |a| (a.lying_mm(i), a.rich_points(i)));
-            for k in ALL {
-                let t = k.traits();
-                let (light, room) = match t.layer {
-                    Layer::Canopy => (1.0, 1.0 - canopy),
-                    Layer::Shrub => (1.0 - 0.75 * canopy, 1.0 - shrub),
-                    Layer::Ground => ((1.0 - 0.75 * canopy) * (1.0 - 0.6 * shrub), 1.0 - ground),
-                };
-                let lit = (light / t.light).min(1.0);
-                let home = habitat(k as usize, s, i, wetness);
-                let mut vigor = Stat::new(home * lit * warm);
-                // Fresh ash smothers what is short enough to be buried; once it weathers, it
-                // feeds the soil.
-                let buried = (ash_mm / t.layer.buried_by_mm()).clamp(0.0, 1.0);
-                if buried > 0.0 {
-                    vigor.push("buried by ash", Op::Times(1.0 - buried));
-                }
-                if ash_rich > 0.0 {
-                    vigor.push("weathered ash", Op::Times(richer(s.fertility[i], ash_rich)));
-                }
-                let vigor = vigor.value();
-                let c = self.cover[k as usize][i] as f64;
-                let grow = t.growth * vigor * c * room.max(0.0);
-                // Dying: old age, plus fast when the place cannot keep it (dry spells only
-                // stall the grass, which waits as seed and roots for rain).
-                let failing = if k == Kind::Grass {
-                    0.0
-                } else {
-                    t.die_back * (1.0 - smooth(0.0, 0.25, home * lit))
-                };
-                let die = c * (1.0 / t.lifespan + failing + 3.0 * buried);
-                let mut dc = (grow - die) * dt;
-                // New plants from seed.
-                let rain = if s.wild[k as usize] { SEED_RAIN } else { 0.0 };
-                let seeded = (seed[k as usize][i] / full + rain).min(1.0);
-                let sprout = t.sprout * seeded * vigor * room.max(0.0) * full * dt;
-                let mut c = self.cover[k as usize][i];
-                let young = if t.layer == Layer::Canopy {
-                    // Trees come one sapling at a time, so woods start patchy.
-                    let sapling = full * 0.08;
-                    if (rng.unit_f32() as f64) < sprout / sapling {
-                        sapling.min(room.max(0.0) * full)
-                    } else {
-                        0.0
-                    }
-                } else {
-                    sprout
-                };
-                dc += young;
-                // Never past the layer's room.
-                dc = dc.min(room.max(0.0) * full);
-                c = add(c, dc, rng);
-                self.cover[k as usize][i] = c;
-                // The plants there grew older; the new ones came in at nought, pulling the
-                // mean down by their share.
-                let a = &mut self.age[k as usize][i];
-                *a = if c == 0 {
-                    0
-                } else {
-                    let old = (c as f64 - young).max(0.0) / c as f64;
-                    ((*a + day.grow_every) as f64 * old) as u32
-                };
-            }
-            // Keep each layer within the cell.
-            for l in [Layer::Ground, Layer::Shrub, Layer::Canopy] {
-                let total = self.layer(l, i) as u32;
-                if total > FULL as u32 {
-                    for k in ALL.iter().filter(|k| k.traits().layer == l) {
-                        let c = &mut self.cover[*k as usize][i];
-                        *c = (*c as u32 * FULL as u32 / total) as u16;
-                    }
-                }
-            }
-            // Grass dries to gold when the water fails and greens when it comes back.
-            let thirst = 1.0 - smooth(0.1, 0.35, wetness.max(if s.soaked[i] { 1.0 } else { 0.0 }));
-            let target = thirst.max(if warm == 0.0 { 0.3 } else { 0.0 }) * 255.0;
-            let d = self.dry[i] as f64;
-            self.dry[i] = (d + (target - d) * 0.35) as u8;
-            let green: f64 = ALL
-                .iter()
-                .map(|&k| {
-                    let on = if k == Kind::Grass {
-                        1.0 - self.dry[i] as f64 / 255.0
-                    } else {
-                        self.leafing[k as usize] as f64 / 255.0
+        let leafing = self.leafing;
+        let base = rng.next_u64();
+        let cov = |b: &Band, k: Kind, j: usize| b.cover[k as usize][j] as f64 / full;
+        self.bands().into_par_iter().for_each(|mut b| {
+            let mut rng =
+                Rng::from_seed(base ^ (b.start as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+            for j in 0..b.dry.len() {
+                let i = b.start + j;
+                let wetness = b.water_sum[j] as f64 / (1000.0 * span);
+                b.water_sum[j] = 0;
+                let canopy = b.layer(Layer::Canopy, j) as f64 / full;
+                let shrub = b.layer(Layer::Shrub, j) as f64 / full;
+                let ground = b.layer(Layer::Ground, j) as f64 / full;
+                let (ash_mm, ash_rich) =
+                    ash.map_or((0.0, 0.0), |a| (a.lying_mm(i), a.rich_points(i)));
+                for k in ALL {
+                    let t = k.traits();
+                    let (light, room) = match t.layer {
+                        Layer::Canopy => (1.0, 1.0 - canopy),
+                        Layer::Shrub => (1.0 - 0.75 * canopy, 1.0 - shrub),
+                        Layer::Ground => {
+                            ((1.0 - 0.75 * canopy) * (1.0 - 0.6 * shrub), 1.0 - ground)
+                        }
                     };
-                    cov(self, k, i) * on
-                })
-                .sum();
-            self.leaf[i] = (green.min(1.0) * 1000.0) as u16;
-        }
+                    let lit = (light / t.light).min(1.0);
+                    let home = habitat(k as usize, s, i, wetness);
+                    let mut vigor = Stat::new(home * lit * warm);
+                    // Fresh ash smothers what is short enough to be buried; once it weathers, it
+                    // feeds the soil.
+                    let buried = (ash_mm / t.layer.buried_by_mm()).clamp(0.0, 1.0);
+                    if buried > 0.0 {
+                        vigor.push("buried by ash", Op::Times(1.0 - buried));
+                    }
+                    if ash_rich > 0.0 {
+                        vigor.push("weathered ash", Op::Times(richer(s.fertility[i], ash_rich)));
+                    }
+                    let vigor = vigor.value();
+                    let c = b.cover[k as usize][j] as f64;
+                    let grow = t.growth * vigor * c * room.max(0.0);
+                    // Dying: old age, plus fast when the place cannot keep it (dry spells only
+                    // stall the grass, which waits as seed and roots for rain).
+                    let failing = if k == Kind::Grass {
+                        0.0
+                    } else {
+                        t.die_back * (1.0 - smooth(0.0, 0.25, home * lit))
+                    };
+                    let die = c * (1.0 / t.lifespan + failing + 3.0 * buried);
+                    let mut dc = (grow - die) * dt;
+                    // New plants from seed.
+                    let rain = if s.wild[k as usize] { SEED_RAIN } else { 0.0 };
+                    let seeded = (seed[k as usize][i] / full + rain).min(1.0);
+                    let sprout = t.sprout * seeded * vigor * room.max(0.0) * full * dt;
+                    let mut c = b.cover[k as usize][j];
+                    let young = if t.layer == Layer::Canopy {
+                        // Trees come one sapling at a time, so woods start patchy.
+                        let sapling = full * 0.08;
+                        if (rng.unit_f32() as f64) < sprout / sapling {
+                            sapling.min(room.max(0.0) * full)
+                        } else {
+                            0.0
+                        }
+                    } else {
+                        sprout
+                    };
+                    dc += young;
+                    // Never past the layer's room.
+                    dc = dc.min(room.max(0.0) * full);
+                    c = add(c, dc, &mut rng);
+                    b.cover[k as usize][j] = c;
+                    // The plants there grew older; the new ones came in at nought, pulling the
+                    // mean down by their share.
+                    let a = &mut b.age[k as usize][j];
+                    *a = if c == 0 {
+                        0
+                    } else {
+                        let old = (c as f64 - young).max(0.0) / c as f64;
+                        ((*a + day.grow_every) as f64 * old) as u32
+                    };
+                }
+                // Keep each layer within the cell.
+                for l in [Layer::Ground, Layer::Shrub, Layer::Canopy] {
+                    let total = b.layer(l, j) as u32;
+                    if total > FULL as u32 {
+                        for k in ALL.iter().filter(|k| k.traits().layer == l) {
+                            let c = &mut b.cover[*k as usize][j];
+                            *c = (*c as u32 * FULL as u32 / total) as u16;
+                        }
+                    }
+                }
+                // Grass dries to gold when the water fails and greens when it comes back.
+                let thirst =
+                    1.0 - smooth(0.1, 0.35, wetness.max(if s.soaked[i] { 1.0 } else { 0.0 }));
+                let target = thirst.max(if warm == 0.0 { 0.3 } else { 0.0 }) * 255.0;
+                let d = b.dry[j] as f64;
+                b.dry[j] = (d + (target - d) * 0.35) as u8;
+                let green: f64 = ALL
+                    .iter()
+                    .map(|&k| {
+                        let on = if k == Kind::Grass {
+                            1.0 - b.dry[j] as f64 / 255.0
+                        } else {
+                            leafing[k as usize] as f64 / 255.0
+                        };
+                        cov(&b, k, j) * on
+                    })
+                    .sum();
+                b.leaf[j] = (green.min(1.0) * 1000.0) as u16;
+            }
+        });
+    }
+
+    /// The per-cell fields cut into [`BAND`]-cell bands, to work on side by side.
+    fn bands(&mut self) -> Vec<Band<'_>> {
+        let mut cover: Vec<_> = self.cover.iter_mut().map(|c| c.chunks_mut(BAND)).collect();
+        let mut age: Vec<_> = self.age.iter_mut().map(|c| c.chunks_mut(BAND)).collect();
+        self.water_sum
+            .chunks_mut(BAND)
+            .zip(self.dry.chunks_mut(BAND))
+            .zip(self.leaf.chunks_mut(BAND))
+            .enumerate()
+            .map(|(k, ((water_sum, dry), leaf))| Band {
+                start: k * BAND,
+                water_sum,
+                cover: cover.iter_mut().map(|c| c.next().unwrap()).collect(),
+                age: age.iter_mut().map(|c| c.next().unwrap()).collect(),
+                dry,
+                leaf,
+            })
+            .collect()
     }
 
     /// The spin-up's fires: the same fronts from beyond the map that the weather sends in play
@@ -956,7 +1016,6 @@ impl Plants {
         let km = n as f64 * land.config.cell_m as f64 / 1000.0;
         let day = front_odds(dry, edge_fuel, km);
         let month = 1.0 - (1.0 - day).powi(DAYS_PER_MONTH as i32);
-
         if (rng.unit_f32() as f64) >= month {
             return;
         }

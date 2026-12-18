@@ -3,7 +3,8 @@
 //!   we-headless [--seed N] [--ticks N] [--drifters N] [--land N] [--valley | --rift | --rift-floor] [--map DIR]
 //!               [--plants YEARS] [--latitude DEG] [--upstream HA] [--record FILE] [--replay FILE] [--sound DIR]
 //!
-//! `--land N` makes an N x N cell land (0 for none): a patch about 500 m across (4 m cells), or
+//! `--land N` makes an N x N cell land (0 for none): a patch of 4 m cells (128 is about 500 m
+//! across; larger is a bigger stretch of the same country, as steep; the game plays on 256), or
 //! with `--valley` a valley 2.5 km across (20 m cells), or with `--rift` a region with sea,
 //! upland, fault and rift, with day-by-day weather on it (24 ticks a day). `--map DIR`
 //! writes pictures of it, with the water month by month (`water-01-jan.png` ...). `--upstream HA`
@@ -99,17 +100,21 @@ fn parse() -> Result<Args, String> {
 fn build(seed: u64, a: &Args) -> Sim<NoGame> {
     let mut b = SimBuilder::new(seed);
     if a.land > 0 {
-        let mut config = LandConfig {
-            size: a.land,
-            ..if a.rift {
-                LandConfig::rift_coast()
-            } else if a.rift_floor {
-                LandConfig::rift_floor()
-            } else if a.valley {
-                LandConfig::valley()
-            } else {
-                LandConfig::default()
+        let mut config = if a.rift {
+            LandConfig {
+                size: a.land,
+                ..LandConfig::rift_coast()
             }
+        } else if a.valley {
+            LandConfig {
+                size: a.land,
+                ..LandConfig::valley()
+            }
+        } else if a.rift_floor {
+            // A bigger rift floor or patch is a larger stretch of the same country, as steep.
+            LandConfig::rift_floor().grown_to(a.land)
+        } else {
+            LandConfig::default().grown_to(a.land)
         };
         if let Some(lat) = a.latitude {
             config.latitude = lat;
