@@ -347,6 +347,35 @@ impl ValleyView {
         d
     }
 
+    /// Mean age of a plant kind ("grass", "reed", "shrub", "oak", "willow") on each cell on a
+    /// recorded day, whole years (empty before plants exist).
+    #[func]
+    fn get_age(&self, day: i64, kind: GString) -> PackedByteArray {
+        let Some(k) = plant_kind(&kind.to_string()) else {
+            return PackedByteArray::new();
+        };
+        self.with_day(day, |_, d| {
+            d.plants
+                .as_ref()
+                .map(|p| p.age[k as usize].iter().collect::<PackedByteArray>())
+                .unwrap_or_default()
+        })
+        .unwrap_or_default()
+    }
+
+    /// One plant of a kind at an age in years: x = how tall it stands, y = how wide its crown
+    /// spreads, metres (the sim's own growth curve).
+    #[func]
+    fn get_plant_size(&self, kind: GString, age_years: f32) -> Vector2 {
+        match plant_kind(&kind.to_string()) {
+            Some(k) => {
+                let (t, w) = k.size_at(age_years as f64);
+                Vector2::new(t as f32, w as f32)
+            }
+            None => Vector2::ZERO,
+        }
+    }
+
     /// Reed cover on each cell on a recorded day, 0..=255 (empty before plants exist).
     #[func]
     fn get_reed(&self, day: i64) -> PackedByteArray {
@@ -650,4 +679,10 @@ impl ValleyView {
             .unwrap_or(0);
         GString::from(&format!("{h:016x}"))
     }
+}
+
+fn plant_kind(name: &str) -> Option<we_world::life::plants::Kind> {
+    we_world::life::plants::ALL
+        .into_iter()
+        .find(|k| k.traits().name == name)
 }

@@ -103,6 +103,12 @@ pub struct Traits {
     pub burns: f64,
     /// Drops its leaves in the cold and leafs out again in the warmth.
     pub deciduous: bool,
+    /// How tall a full-grown plant stands, metres (for grass and reeds: one season's shoots).
+    pub tall_m: f64,
+    /// How wide a full-grown plant's crown spreads, metres.
+    pub wide_m: f64,
+    /// Years a plant takes to reach half its full size.
+    pub half_grown_years: f64,
 }
 
 /// The kinds, in [`Kind`] order.
@@ -125,6 +131,9 @@ pub const TRAITS: [Traits; KINDS] = [
         survives_fire: 0.6,
         burns: 1.0,
         deciduous: false,
+        tall_m: 0.6,
+        wide_m: 0.3,
+        half_grown_years: 0.5,
     },
     Traits {
         name: "reed",
@@ -144,6 +153,9 @@ pub const TRAITS: [Traits; KINDS] = [
         survives_fire: 0.5,
         burns: 0.6,
         deciduous: false,
+        tall_m: 1.8,
+        wide_m: 0.6,
+        half_grown_years: 1.0,
     },
     Traits {
         name: "shrub",
@@ -163,6 +175,9 @@ pub const TRAITS: [Traits; KINDS] = [
         survives_fire: 0.35,
         burns: 1.0,
         deciduous: false,
+        tall_m: 2.0,
+        wide_m: 3.0,
+        half_grown_years: 5.0,
     },
     Traits {
         name: "oak",
@@ -182,6 +197,9 @@ pub const TRAITS: [Traits; KINDS] = [
         survives_fire: 0.6,
         burns: 0.35,
         deciduous: true,
+        tall_m: 18.0,
+        wide_m: 16.0,
+        half_grown_years: 30.0,
     },
     Traits {
         name: "willow",
@@ -201,12 +219,25 @@ pub const TRAITS: [Traits; KINDS] = [
         survives_fire: 0.15,
         burns: 0.3,
         deciduous: true,
+        tall_m: 12.0,
+        wide_m: 9.0,
+        half_grown_years: 8.0,
     },
 ];
 
 impl Kind {
     pub fn traits(self) -> &'static Traits {
         &TRAITS[self as usize]
+    }
+
+    /// Height and crown width of one plant of this kind at an age, metres. It grows fast while
+    /// young and slows as it nears its full size (half of it after `half_grown_years`); a
+    /// seedling starts at a twentieth of it.
+    pub fn size_at(self, age_years: f64) -> (f64, f64) {
+        let t = self.traits();
+        let a = age_years.max(0.0) + t.half_grown_years / 19.0;
+        let share = a / (a + t.half_grown_years);
+        (t.tall_m * share, t.wide_m * share)
     }
 }
 
@@ -229,6 +260,10 @@ pub struct Plants {
     leaf: Vec<u16>,
     /// Sum of each cell's water share (permille) since the last growth step.
     water_sum: Vec<u32>,
+    /// Mean age of each kind's plants on each cell, days, in [`Kind`] order: they age every
+    /// day, seedlings come in at nought, and a fire that burns a kind back to its roots starts
+    /// the shoots over.
+    pub age: [Vec<u32>; KINDS],
     /// Share of each kind's leaves on, 0..=255: deciduous kinds drop them in the cold.
     pub leafing: [u8; KINDS],
     /// Whether each kind's leaves are turning and falling now (autumn).
@@ -253,6 +288,11 @@ impl Plants {
         self.water[i] as f64 / self.holds[i].max(1) as f64
     }
 
+    /// Mean age of a kind's plants on a cell, years.
+    pub fn age_years(&self, k: Kind, i: usize) -> f64 {
+        self.age[k as usize][i] as f64 / DAYS_PER_YEAR as f64
+    }
+
     /// Cells where a kind covers at least `min`.
     pub fn count(&self, k: Kind, min: u16) -> usize {
         self.cover[k as usize].iter().filter(|&&c| c >= min).count()
@@ -273,6 +313,11 @@ impl Plants {
         h.write(&self.dry);
         for v in &self.leaf {
             h.write(&v.to_le_bytes());
+        }
+        for a in &self.age {
+            for v in a {
+                h.u32(*v);
+            }
         }
         h.write(&self.leafing);
         for t in self.turning {
@@ -486,6 +531,7 @@ impl Plants {
             dry: vec![0; n],
             days: 0,
             leaf: vec![0; n],
+            age: std::array::from_fn(|_| vec![0; n]),
             leafing: [255; KINDS],
             turning: [false; KINDS],
             water_sum: vec![0; n],
@@ -577,6 +623,10 @@ impl Plants {
             for k in ALL {
                 let c = &mut self.cover[k as usize][i];
                 *c = (*c as f64 * k.traits().survives_fire) as u16;
+                // Trees live through it in their bark; the rest come back from the roots.
+                if k.traits().layer != Layer::Canopy {
+                    self.age[k as usize][i] = 0;
+                }
             }
             self.dry[i] = 0;
         }
@@ -596,6 +646,9 @@ impl Plants {
                 for k in [Kind::Oak, Kind::Willow] {
                     let c = &mut self.cover[k as usize][i];
                     *c = (*c as u32 * 3 / 10) as u16;
+                    // The tall old ones go down; the younger stand.
+                    let a = &mut self.age[k as usize][i];
+                    *a = *a * 6 / 10;
                 }
             }
         }
@@ -646,19 +699,31 @@ impl Plants {
                 let seeded = (seed[k as usize][i] / full + SEED_RAIN).min(1.0);
                 let sprout = t.sprout * seeded * vigor * room.max(0.0) * full * dt;
                 let mut c = self.cover[k as usize][i];
-                if t.layer == Layer::Canopy {
+                let young = if t.layer == Layer::Canopy {
                     // Trees come one sapling at a time, so woods start patchy.
                     let sapling = full * 0.08;
                     if (rng.unit_f32() as f64) < sprout / sapling {
-                        dc += sapling.min(room.max(0.0) * full);
+                        sapling.min(room.max(0.0) * full)
+                    } else {
+                        0.0
                     }
                 } else {
-                    dc += sprout;
-                }
+                    sprout
+                };
+                dc += young;
                 // Never past the layer's room.
                 dc = dc.min(room.max(0.0) * full);
                 c = add(c, dc, rng);
                 self.cover[k as usize][i] = c;
+                // The plants there grew older; the new ones came in at nought, pulling the
+                // mean down by their share.
+                let a = &mut self.age[k as usize][i];
+                *a = if c == 0 {
+                    0
+                } else {
+                    let old = (c as f64 - young).max(0.0) / c as f64;
+                    ((*a + day.grow_every) as f64 * old) as u32
+                };
             }
             // Keep each layer within the cell.
             for l in [Layer::Ground, Layer::Shrub, Layer::Canopy] {
@@ -935,6 +1000,48 @@ mod tests {
         let p = s.world().resource::<Plants>();
         let after: u64 = (0..n).map(|i| p.layer(Layer::Shrub, i) as u64).sum();
         assert!(after * 2 < before, "{before} -> {after}");
+    }
+
+    #[test]
+    fn plants_age_and_grow() {
+        // A seedling is small, and a plant grows fast while young and slows near full size.
+        for k in ALL {
+            let (t0, _) = k.size_at(0.0);
+            let (t1, _) = k.size_at(k.traits().half_grown_years);
+            let (t9, w9) = k.size_at(1000.0);
+            assert!(t0 < 0.1 * k.traits().tall_m, "{} seedling", k.traits().name);
+            assert!((t1 / k.traits().tall_m - 0.5).abs() < 0.05);
+            assert!(t9 > 0.95 * k.traits().tall_m && w9 <= k.traits().wide_m);
+        }
+        // Woods grown from bare ground for 40 years hold trees of many ages, none older than
+        // the woods.
+        let s = sim(3, 40);
+        let p = s.world().resource::<Plants>();
+        let oaks: Vec<f64> = (0..p.water.len())
+            .filter(|&i| p.get(Kind::Oak, i) > FULL / 10)
+            .map(|i| p.age_years(Kind::Oak, i))
+            .collect();
+        assert!(!oaks.is_empty());
+        assert!(oaks.iter().all(|&a| a <= 40.0), "{oaks:?}");
+        let (lo, hi) = oaks
+            .iter()
+            .fold((f64::MAX, 0.0f64), |(l, h), &a| (l.min(a), h.max(a)));
+        assert!(hi - lo > 5.0, "ages {lo}..{hi}");
+    }
+
+    #[test]
+    fn fire_starts_scrub_over_but_trees_keep_their_age() {
+        let mut s = sim(7, 30);
+        s.world_mut().resource_mut::<Weather>().burn.fill(255);
+        let oak_before: u64 = {
+            let p = s.world().resource::<Plants>();
+            p.age[Kind::Oak as usize].iter().map(|&a| a as u64).sum()
+        };
+        s.step();
+        let p = s.world().resource::<Plants>();
+        assert!(p.age[Kind::Shrub as usize].iter().all(|&a| a == 0));
+        let oak_after: u64 = p.age[Kind::Oak as usize].iter().map(|&a| a as u64).sum();
+        assert!(oak_after * 2 > oak_before, "{oak_before} -> {oak_after}");
     }
 
     #[test]
