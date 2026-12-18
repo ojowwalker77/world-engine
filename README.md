@@ -98,27 +98,54 @@ a tenth of the ground burns in an average year, with a big fire every ten years 
 
 ## Plants
 
-`PlantsPlugin` (needs the land and the weather) grows five kinds: grass, reeds, scrub, oak and
-willow. Each cell holds how much of it each kind covers. Nothing is placed: a kind spreads from
-its neighbours' seed (and a thin rain of seed from beyond the map) and grows wherever its needs
-are met.
+`PlantsPlugin` (needs the land and the weather) grows 27 kinds. Seven are the cool-country
+grass, scrub, oak and willow plus common reed and two tropical trees; twenty more are the plants
+of an East African rift floor:
+
+- **Ground:** red oat grass (*Themeda*), star grass (*Cynodon*), guinea grass, wire grass
+  (*Aristida*), salt grass (*Sporobolus spicatus*), lakeshore sedge, papyrus, sodom apple.
+- **Bushes:** leleshwa (*Tarchonanthus*), croton, toothbrush bush (*Salvadora*), raisin bush
+  (*Grewia*), aloe, bowstring hemp (*Sansevieria*).
+- **Trees:** umbrella thorn, fever tree, whistling thorn, myrrh (*Commiphora*), candelabra
+  (*Euphorbia*), doum palm, sycamore fig, desert date (*Balanites*).
+
+Each cell holds how much of it each kind covers. Nothing is placed: a kind spreads from its
+neighbours' seed (and a thin rain of seed from beyond the map, only of the kinds of the land's
+latitude belt) and grows wherever its needs are met.
 
 - **Water.** Each cell has a root-zone bucket sized by soil depth and texture. The day's rain
   fills it; the sun and the plants on it draw it down; a shallow water table wicks up into it.
-  Deep roots drink from the water table itself.
-- **Warmth.** Nothing grows under 5 C; growth stalls in great heat.
-- **Soil.** Too thin for a kind's roots, poor or salty ground holds it back; waterlogged ground
-  drowns all but reeds and willow, which need it.
-- **Light.** Three layers: canopy (oak, willow) shades scrub, both shade the ground (grass,
-  reeds). Kinds in one layer share its room.
-- **Change.** Grass dries to gold in the summer drought and greens again with the rain. Fire
-  burns each kind back by how well it survives (oak bark, grass roots, willow barely). Gales
-  throw some tall trees, leaving gaps. Trees arrive one sapling at a time, so woods start patchy.
+  Deep roots drink from the water table itself; some kinds (doum palm, fig, toothbrush bush,
+  fever tree, reeds) live only where it is shallow.
+- **Warmth.** Nothing grows under 5 C; growth stalls in great heat. Each kind also has the
+  yearly mean temperature it does best in, so lowland palms stay off cool ground and highland
+  bushes off hot.
+- **Soil.** Too thin for a kind's roots, poor or salty ground holds it back, each kind by how
+  hungry it is for a rich soil and how much salt it shrugs off. Black cracking clay suits
+  whistling thorn and the grasses and tears most tree roots. Standing water drowns all but
+  the kinds that stand in it (sedge a few centimetres, reeds a metre, papyrus more).
+- **Light.** Three layers: canopy shades bushes, both shade the ground. Kinds in one layer share
+  its room, and within a layer the taller kinds shade the shorter.
+- **Change.** Grasses cure gold in the dry season and green again with the rain. Some trees drop
+  their leaves in the cold, others in a long drought. Fire burns each kind back by how well it
+  survives, cured grass fuelling it by how much of it stands; young trees die in it until they
+  outgrow the grass. Gales throw some tall trees. Trees arrive one sapling at a time.
+- **Food.** Each kind has a taste to animals, crude protein and digestibility (green and dry),
+  standing dry matter, and how much of a bite it keeps. `Plants::food(cell, mouth, reach)` says
+  what a grazer or browser finds on a cell and how good it is; `Plants::eat` takes it, each kind
+  by what it offered. Grazing so falls on the sweet tussocks and makes room for runner grass and
+  for what nothing eats.
 
 A new world starts bare and is grown for `spin_up_years` (default 60) on the climate's average
-year, so it opens on plants that belong there (about 2 s more on a cloud x86 box; it runs once, when the world is made). The kinds
-are a table of traits (`TRAITS`), one row each. `--map DIR` also writes `plants.png`;
+year, so it opens on plants that belong there. The kinds are a table of traits (`TRAITS`), one
+row each, with the facts behind each in its doc comment. `--map DIR` also writes `plants.png`;
 `--plants YEARS` sets the spin-up.
+
+The Godot view (`ValleyView`) gives a renderer the sim's facts and nothing more:
+`get_plant_kinds()` (layer, full size, leaf habit, curing, water, salt, fire), `get_cover(day,
+kind)` and `get_age(day, kind)` per cell, `get_plant_size(kind, age)`, `get_leaves(day)`,
+`get_stands(day, kind)` (the commonest bush and tree per cell) and the ground's greenness in
+`get_frame`.
 
 ## Determinism rules
 

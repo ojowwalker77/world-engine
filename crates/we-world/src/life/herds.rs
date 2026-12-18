@@ -23,7 +23,7 @@
 use crate::land::Land;
 use crate::land::grid::Grid;
 use crate::land::water::kind as water;
-use crate::life::plants::{self, ALL, Belt, FULL, Kind, Layer, Plants};
+use crate::life::plants::{self, Belt, Mouth, Plants};
 use crate::weather::{Calendar, Fuel, Weather};
 use std::collections::VecDeque;
 use we_core::prelude::*;
@@ -116,16 +116,14 @@ impl Species {
 const EATS_SHARE: f64 = 0.025;
 /// Hours of the day a herd spends feeding.
 const FEEDING_HOURS: f64 = 12.0;
-/// Standing grass on a fully covered cell, kg of dry matter per m² (East African savanna at the
-/// end of the rains).
+/// Grass to eat that makes a cell as good to graze as it gets, kg of dry matter per m² (East
+/// African savanna at the end of the rains). How much each plant offers is the plants' to say
+/// ([`Plants::food`]).
 const GRASS_KG_M2: f64 = 0.3;
-/// Leaves within an animal's reach on a fully covered cell of shrubs or saplings, kg per m².
+/// Leaves within reach that make a cell as good to browse as it gets, kg per m².
 const BROWSE_KG_M2: f64 = 0.1;
 /// Most of what stands on a cell that a herd takes in one hour.
 const MOST_TAKEN: f64 = 0.5;
-/// A browsed shoot dies back: share of a sapling's or shrub's cover lost per share of its
-/// reachable leaves eaten.
-const DIEBACK: f64 = 0.5;
 /// Water deeper than this, cm, stops a herd.
 const WADE_CM: u16 = 80;
 /// Water saltier than this, tenths of g/L, is not drunk.
@@ -321,27 +319,14 @@ fn steps_to(land: &Land, m: usize, source: impl Fn(usize) -> bool) -> Vec<u16> {
     d
 }
 
-/// Grass a herd could eat on a cell, share of a fully covered cell.
+/// Grass a herd would eat on a cell, as a share of a full plate.
 fn grass_here(p: &Plants, i: usize) -> f64 {
-    p.get(Kind::Grass, i) as f64 / FULL as f64
+    (p.food(i, Mouth::Graze, 0.0).kg_m2 / GRASS_KG_M2).min(1.0)
 }
 
-/// Leaves within reach on a cell, as a share of a fully covered cell: shrubs, and trees young
-/// enough that their crowns are still low.
+/// Leaves within reach a herd would eat on a cell, as a share of a full plate.
 fn browse_here(p: &Plants, i: usize, reach_m: f64) -> f64 {
-    let mut c = p.get(Kind::Shrub, i) as f64;
-    for k in ALL {
-        if k.traits().layer == Layer::Canopy {
-            c += p.get(k, i) as f64 * low_share(p, k, i, reach_m);
-        }
-    }
-    (c / FULL as f64).min(1.0)
-}
-
-/// Share of a tree kind's crowns on a cell low enough to reach.
-fn low_share(p: &Plants, k: Kind, i: usize, reach_m: f64) -> f64 {
-    let (tall, _) = k.size_at(p.age_years(k, i));
-    (reach_m / tall.max(0.1)).min(1.0)
+    (p.food(i, Mouth::Browse, reach_m).kg_m2 / BROWSE_KG_M2).min(1.0)
 }
 
 /// Share of a herd's food taken as leaves on cell `i`.
@@ -429,34 +414,20 @@ fn feed(land: &Land, plants: &mut Plants, h: &Herd, touched: &mut Vec<usize>) {
     let r = (h.count as f64 * t.kg / 100.0).sqrt().ceil().max(1.0) as i32;
     let cells: Vec<usize> = near(n, h.cell as usize, r).map(|(j, _)| j).collect();
     let b = browse_share(t, plants, h.cell as usize);
-    // Grass: what stands on each cell, eaten in proportion to it.
-    let grass_kg: f64 = cells
-        .iter()
-        .map(|&j| grass_here(plants, j) * GRASS_KG_M2 * area)
-        .sum();
-    if grass_kg > 0.0 {
-        let share = (want * (1.0 - b) / grass_kg).min(MOST_TAKEN);
-        for &j in &cells {
-            let c = &mut plants.cover[Kind::Grass as usize][j];
-            *c -= (*c as f64 * share).round() as u16;
+    // Grass, then leaves: what each cell offers, eaten in proportion to it. The plants say
+    // which kinds give and what they lose.
+    for (mouth, part) in [(Mouth::Graze, 1.0 - b), (Mouth::Browse, b)] {
+        if part <= 0.0 {
+            continue;
         }
-    }
-    // Leaves: shrubs and low crowns, each losing shoots in proportion to what is stripped.
-    let leaf_kg: f64 = cells
-        .iter()
-        .map(|&j| browse_here(plants, j, t.reach_m) * BROWSE_KG_M2 * area)
-        .sum();
-    if leaf_kg > 0.0 && b > 0.0 {
-        let share = (want * b / leaf_kg).min(MOST_TAKEN);
-        for &j in &cells {
-            let shrub = &mut plants.cover[Kind::Shrub as usize][j];
-            *shrub -= (*shrub as f64 * share * DIEBACK).round() as u16;
-            for k in ALL {
-                if k.traits().layer == Layer::Canopy {
-                    let low = low_share(plants, k, j, t.reach_m);
-                    let c = &mut plants.cover[k as usize][j];
-                    *c -= (*c as f64 * share * low * DIEBACK).round() as u16;
-                }
+        let kg: f64 = cells
+            .iter()
+            .map(|&j| plants.food(j, mouth, t.reach_m).kg_m2 * area)
+            .sum();
+        if kg > 0.0 {
+            let share = (want * part / kg).min(MOST_TAKEN);
+            for &j in &cells {
+                plants.eat(j, mouth, t.reach_m, share);
             }
         }
     }
@@ -764,7 +735,7 @@ pub(crate) fn live(
 mod tests {
     use super::*;
     use crate::land::{LandConfig, LandPlugin};
-    use crate::life::plants::{PlantsConfig, PlantsPlugin};
+    use crate::life::plants::{FULL, Kind, PlantsConfig, PlantsPlugin};
     use crate::weather::WeatherPlugin;
 
     fn rift(seed: u64) -> Sim<NoGame> {
@@ -831,7 +802,7 @@ mod tests {
         let mid = (n / 2) * n + n / 2;
         let land = s.world().resource::<Land>().clone();
         let mut p = s.world().resource::<Plants>().clone();
-        let before = p.get(Kind::Grass, mid);
+        let before = p.food(mid, Mouth::Graze, 0.0).kg_m2;
         let h = Herd {
             id: 0,
             species: Species::Zebra,
@@ -847,7 +818,7 @@ mod tests {
         for _ in 0..12 {
             feed(&land, &mut p, &h, &mut touched);
         }
-        let after = p.get(Kind::Grass, mid);
+        let after = p.food(mid, Mouth::Graze, 0.0).kg_m2;
         assert!(after < before, "{after} vs {before}");
     }
 
@@ -859,6 +830,13 @@ mod tests {
         let n = land.size();
         let mid = (n / 2) * n + n / 2;
         for j in near(n, mid, 3).map(|(j, _)| j) {
+            // Thorn trees alone to browse: no bushes, no other trees.
+            for k in plants::ALL
+                .iter()
+                .filter(|k| k.traits().layer != plants::Layer::Ground)
+            {
+                p.cover[*k as usize][j] = 0;
+            }
             p.cover[Kind::Acacia as usize][j] = FULL / 2;
             p.age[Kind::Acacia as usize][j] = 360;
             p.dry[j] = 255;
@@ -882,8 +860,10 @@ mod tests {
         }
         let young = p.get(Kind::Acacia, mid);
         let grown = p.get(Kind::Acacia, old);
-        assert!(young < FULL / 4, "sapling kept {young}");
-        assert!(grown > young * 2, "grown tree {grown} vs sapling {young}");
+        // Thorns hold them off some (acacia's taste), but a day's browsing still takes a third
+        // or more of the saplings and barely touches the grown crowns.
+        assert!(young < FULL / 3, "sapling kept {young}");
+        assert!(grown > FULL / 20 * 9, "grown tree kept {grown}");
     }
 
     #[test]

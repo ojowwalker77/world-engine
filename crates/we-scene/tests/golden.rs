@@ -112,4 +112,7 @@ fn golden_look() {
 // Then grass fires began to run at a grass fire's speed (most of a day's fire is out by evening,
 // so a day counts the cells fire ran through) and fronts began to come in from beyond the map;
 // the run moved to seed 6 to keep a fire in it.
-const GOLDEN_LOOK: &str = "e6708dbe67c719fc";
+// Then the rift's plants came: the plant frame keeps every kind's cover (not scrub and four
+// trees), the ground layer and its greenness count every ground kind, each cell stands its
+// commonest bush and its commonest tree, and the plants' new fits and shading moved growth.
+const GOLDEN_LOOK: &str = "289f50e1d27fbe84";

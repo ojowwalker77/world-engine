@@ -11,7 +11,7 @@ use we_scene::{Day, History, Scene};
 use we_world::land::climate::MONTH_NAMES;
 use we_world::land::{Land, LandConfig, LandPlugin, PLAY_CELLS};
 use we_world::life::herds::{ALL_SPECIES, Doing, HerdBias, HerdEvent, Herds, HerdsPlugin};
-use we_world::life::plants::{Kind, Plants, PlantsPlugin};
+use we_world::life::plants::{Belt, Layer, Leaves, Plants, PlantsPlugin};
 use we_world::weather::{
     Calendar, DAYS_PER_YEAR, Weather, WeatherBias, WeatherEvent, WeatherPlugin,
 };
@@ -457,6 +457,84 @@ impl ValleyView {
         }
     }
 
+    /// Every plant kind the sim knows, by name, with what a renderer needs to draw it. Each
+    /// value is a dictionary:
+    /// - `index`: its place in kind order (as in the sim);
+    /// - `layer`: "ground" (grasses, sedges, reeds, low herbs), "shrub" or "canopy";
+    /// - `tall_m`, `wide_m`: a full-grown plant's height and crown width, metres (sizes at any
+    ///   age come from `get_plant_size`);
+    /// - `half_grown_years`, `lifespan_years`;
+    /// - `leaves`: "evergreen", "cold" (drops them in winter) or "drought" (in a long dry
+    ///   season); the share on today is in `get_leaves`;
+    /// - `cures`: true for grasses that cure gold in the dry (how dry, per cell, is
+    ///   `get_day`'s ground green, or `get_frame`);
+    /// - `stands_in_cm`: deepest standing water it grows in;
+    /// - `wet_feet`, `salt_ok`, `belt` ("any", "tropics", "temperate");
+    /// - `survives_fire`, `burns`: as `get_plant_fire`.
+    /// Only the sim's own facts: how a kind looks is the renderer's to decide from these.
+    #[func]
+    fn get_plant_kinds(&self) -> VarDictionary {
+        let mut out = VarDictionary::new();
+        for (index, k) in we_world::life::plants::ALL.into_iter().enumerate() {
+            let t = k.traits();
+            let mut d = VarDictionary::new();
+            d.set("index", index as i64);
+            d.set(
+                "layer",
+                match t.layer {
+                    Layer::Ground => "ground",
+                    Layer::Shrub => "shrub",
+                    Layer::Canopy => "canopy",
+                },
+            );
+            d.set("tall_m", t.tall_m as f32);
+            d.set("wide_m", t.wide_m as f32);
+            d.set("half_grown_years", t.half_grown_years as f32);
+            d.set("lifespan_years", t.lifespan as f32);
+            d.set(
+                "leaves",
+                match t.leaves {
+                    Leaves::Evergreen => "evergreen",
+                    Leaves::Cold => "cold",
+                    Leaves::Drought => "drought",
+                },
+            );
+            d.set("cures", t.cures);
+            d.set("stands_in_cm", t.stands_in_cm as i64);
+            d.set("wet_feet", t.wet_feet);
+            d.set("salt_ok", t.salt_ok as f32);
+            d.set(
+                "belt",
+                match t.belt {
+                    Belt::Any => "any",
+                    Belt::Tropics => "tropics",
+                    Belt::Temperate => "temperate",
+                },
+            );
+            d.set("survives_fire", t.survives_fire as f32);
+            d.set("burns", t.burns as f32);
+            out.set(t.name, &d.to_variant());
+        }
+        out
+    }
+
+    /// Cover of one plant kind (by name) on each cell on a recorded day, 0..=255 (empty before
+    /// plants exist, or for a name the sim does not know). With `get_age` and `get_plant_size`
+    /// this is everything about where each kind stands and how big.
+    #[func]
+    fn get_cover(&self, day: i64, kind: GString) -> PackedByteArray {
+        let Some(k) = plant_kind(&kind.to_string()) else {
+            return PackedByteArray::new();
+        };
+        self.with_day(day, |_, d| {
+            d.plants
+                .as_ref()
+                .map(|p| p.cover[k as usize].iter().collect::<PackedByteArray>())
+                .unwrap_or_default()
+        })
+        .unwrap_or_default()
+    }
+
     /// Reed cover on each cell on a recorded day, 0..=255 (empty before plants exist).
     #[func]
     fn get_reed(&self, day: i64) -> PackedByteArray {
@@ -804,14 +882,15 @@ impl ValleyView {
         .unwrap_or(0)
     }
 
-    /// Where to draw `kind` ("shrub", "oak", "willow", "acacia", "fever_tree") on a recorded day, as a MultiMesh buffer
+    /// Where to draw a bush or tree kind (any name from `get_plant_kinds` whose layer is "shrub"
+    /// or "canopy") on a recorded day, as a MultiMesh buffer
     /// (3D transforms with colours: 16 floats each). One per cell it stands on, scaled by how
     /// much of the cell it covers, nudged and turned a little by the cell so rows do not line
     /// up. Needs `set_ground` first.
     #[func]
     fn get_stands(&self, day: i64, kind: GString) -> PackedFloat32Array {
         let want = match plant_kind(&kind.to_string()) {
-            Some(k) if k == Kind::Shrub || we_scene::TREES.contains(&k) => k,
+            Some(k) if k.traits().layer != Layer::Ground => k,
             _ => return PackedFloat32Array::new(),
         };
         let ground = &self.ground;
