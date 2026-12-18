@@ -271,6 +271,11 @@ func _afternoon(date: Dictionary) -> void:
 	sun.basis = Basis.looking_at(-direction, Vector3.UP)
 	sun.light_energy = smoothstep(0.0, 0.24, up) * (0.77 + 0.48 * up)
 	sun.light_color = Color(1.0, 0.70, 0.44).lerp(Color(1.0, 0.86, 0.64), clampf(up, 0.0, 1.0))
+	# With the sun low the sky does most of the lighting: a paler, greyer blue, not the warm
+	# day's violet shade (which turned snow purple in high-latitude winters).
+	var low := 1.0 - smoothstep(0.05, 0.35, up)
+	env.ambient_light_color = Color(0.53, 0.50, 0.77).lerp(Color(0.70, 0.75, 0.86), low)
+	env.ambient_light_energy = lerpf(0.60, 0.85, low)
 	print("corner: daylight ", date.daylight_minutes, " minutes, sun elevation ", rad_to_deg(asin(clampf(up, -1.0, 1.0))))
 
 
