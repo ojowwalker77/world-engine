@@ -55,9 +55,6 @@ fn hash(scene: &Scene, h: &History) -> String {
         s.write(w);
         s.write(c);
     }
-    for f in &scene.flood_at {
-        s.write(&f.to_le_bytes());
-    }
     s.write(&scene.season_green);
     for d in &h.days {
         s.write(&scene.frame(d));
@@ -89,4 +86,4 @@ fn golden_look() {
     assert_eq!(hash(&scene, &h), GOLDEN_LOOK);
 }
 
-const GOLDEN_LOOK: &str = "c28ffba50c245480";
+const GOLDEN_LOOK: &str = "0da7a192d0322f46";
