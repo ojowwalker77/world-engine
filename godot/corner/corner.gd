@@ -28,7 +28,7 @@ const LEDGE_MIN := 1.9     ## metres of fall per ledge, at least
 const EXAG_MAX := 1.0      ## gentle relief is drawn up to this many times its true height (1: true to scale)
 const DRAWN_MAX := 12.0    ## exaggeration stops once the corner's drawn relief reaches this, metres
 const LEDGES_MAX := 6      ## steeper corners get taller ledges rather than more of them
-const BLOCK := 4           ## ledge outlines step in blocks of this many fine columns (1 m)
+const BLOCK := 4           ## ledge tiers are chosen on blocks of this many fine columns (1 m), then blended
 const FALL_SLOPE := 0.25  ## the sim's ground must be this steep (rise over run) for the brook to fall
 const BANK := 0.45         ## how far the brook bed sits below its banks
 const WATER_DEPTH := 0.3   ## water surface above the bed
@@ -1016,8 +1016,8 @@ func _make_fine_grid(hs: PackedFloat32Array, ws: PackedFloat32Array, cs: PackedF
 			if z > 0:
 				gz += raw[i] - raw[i - F]
 	uphill = Vector2(gx, gz).normalized()
-	# Ledges: heights stepped on a grid of BLOCK x BLOCK columns, so faces run in straight
-	# courses of whole blocks instead of zig-zagging column by column. Ledge lines wander with
+	# Ledges: heights stepped on a grid of BLOCK x BLOCK columns, so faces run in courses of
+	# whole blocks instead of zig-zagging column by column. Ledge lines wander with
 	# the noise so they are not contour-straight, and two passes of a majority filter clear lone
 	# pillars and pits.
 	var nb := F / BLOCK
@@ -1047,9 +1047,18 @@ func _make_fine_grid(hs: PackedFloat32Array, ws: PackedFloat32Array, cs: PackedF
 						best = t
 				nt[bz * nb + bx] = best
 		bt = nt
+	# Each column's tier is blended from the block tiers around it, so a ledge's outline runs in
+	# soft curves and cut corners between block centres instead of square steps.
 	for z in F:
 		for x in F:
-			tier[z * F + x] = bt[mini(z / BLOCK, nb - 1) * nb + mini(x / BLOCK, nb - 1)]
+			var fx := clampf((x + 0.5) / BLOCK - 0.5, 0.0, nb - 1.0)
+			var fz := clampf((z + 0.5) / BLOCK - 0.5, 0.0, nb - 1.0)
+			var x0 := mini(int(fx), nb - 2)
+			var z0 := mini(int(fz), nb - 2)
+			var tx := fx - x0
+			var tz := fz - z0
+			var t := lerpf(lerpf(bt[z0 * nb + x0], bt[z0 * nb + x0 + 1], tx), lerpf(bt[(z0 + 1) * nb + x0], bt[(z0 + 1) * nb + x0 + 1], tx), tz)
+			tier[z * F + x] = roundi(t)
 	# Thin specks of water go; the brook keeps its body.
 	var nw := wet.duplicate()
 	for z in range(1, F - 1):
@@ -1354,9 +1363,7 @@ func _build_ground(root: Node3D) -> void:
 		gm.set_shader_parameter("moss_on", 0.0)
 	mi.material_override = gm
 	root.add_child(mi)
-	var box := BoxMesh.new()
-	box.size = Vector3.ONE
-	_multimesh(root, box, stone_xf, stone_c, true, "res://corner/voxel.gdshader")
+	_multimesh(root, _pebble_mesh(), stone_xf, stone_c, true, "res://corner/voxel.gdshader")
 	stats["ledge_stones"] = stone_xf.size()
 	var fm := MeshInstance3D.new()
 	fm.mesh = falls_q.mesh()
@@ -1515,6 +1522,17 @@ func _build_water(root: Node3D, hs := PackedFloat32Array(), speeds := PackedFloa
 
 
 ## Mesh a set of voxels (Vector3i -> Color), drawing only faces open to the air.
+## A rounded stone one unit across: a low ball with a few flat facets, so loose stones and the
+## stones on a ledge read as smooth river-worn lumps rather than cut bricks.
+func _pebble_mesh() -> Mesh:
+	var m := SphereMesh.new()
+	m.radius = 0.5
+	m.height = 1.0
+	m.radial_segments = 7
+	m.rings = 3
+	return m
+
+
 func _voxel_mesh(vox: Dictionary, size: float) -> ArrayMesh:
 	var q := Quads.new()
 	var dirs := [Vector3i(1, 0, 0), Vector3i(-1, 0, 0), Vector3i(0, 1, 0), Vector3i(0, -1, 0), Vector3i(0, 0, 1), Vector3i(0, 0, -1)]
@@ -1567,17 +1585,16 @@ func _bark(vox: Dictionary, c: Vector3, r: float, col: Color) -> void:
 				vox[k] = shade
 
 
+## A round, puffy clump of leaves: a soft ball a little flattened, lit tones banded from top to
+## underside, its rim only lightly broken so the crown reads as one chunky shape.
 func _clump(vox: Dictionary, c: Vector3, r: float, palette: Array) -> void:
 	var ri := int(ceil(r))
-	var sq := 0.72
+	var sq := 0.86
 	for dz in range(-ri, ri + 1):
 		for dy in range(-ri, ri + 1):
 			for dx in range(-ri, ri + 1):
 				var d := Vector3(dx, dy / sq, dz).length() / r
-				var jag := rng.randf()
-				if d > 0.82 + jag * 0.3:
-					continue
-				if d > 0.7 and jag < 0.18:
+				if d > 0.94 + rng.randf() * 0.08:
 					continue
 				var yn := clampf(dy / (r * sq), -1.0, 1.0)
 				# Leaves bunch in sprays of about three voxels: each spray shares one lift, so the
@@ -1586,11 +1603,11 @@ func _clump(vox: Dictionary, c: Vector3, r: float, palette: Array) -> void:
 				var spray := _spray_lift(Vector3i(floori(k.x / 3.0), floori(k.y / 3.0), floori(k.z / 3.0)))
 				var tone := yn + spray * 0.45 + (rng.randf() - 0.5) * 0.08
 				var col: Color
-				if tone > 0.62:
+				if tone > 0.5:
 					col = palette[0]
-				elif tone > 0.1:
+				elif tone > 0.0:
 					col = palette[1]
-				elif tone > -0.45:
+				elif tone > -0.5:
 					col = palette[2]
 				else:
 					col = palette[3]
@@ -1605,9 +1622,9 @@ func _spray_lift(k: Vector3i) -> float:
 	return float(posmod(h, 1000)) / 1000.0 - 0.5
 
 
-const LEAVES := [Color(0.92, 0.84, 0.32), Color(0.58, 0.70, 0.20), Color(0.32, 0.48, 0.14), Color(0.15, 0.27, 0.10)]
-const WILLOW_LEAVES := [Color(0.78, 0.84, 0.42), Color(0.50, 0.66, 0.28), Color(0.30, 0.46, 0.18), Color(0.16, 0.28, 0.13)]
-const BARK := Color(0.46, 0.32, 0.24)
+const LEAVES := [Color(0.92, 0.92, 0.32), Color(0.58, 0.82, 0.20), Color(0.24, 0.60, 0.18), Color(0.10, 0.36, 0.18)]
+const WILLOW_LEAVES := [Color(0.84, 0.94, 0.42), Color(0.46, 0.80, 0.32), Color(0.20, 0.58, 0.30), Color(0.08, 0.36, 0.24)]
+const BARK := Color(0.58, 0.34, 0.22)
 
 
 ## An old tree: flared roots, a leaning, twisting trunk, limbs that fork, and leafy clumps at
@@ -1649,6 +1666,12 @@ func _tree(scale: float, leaves: Array) -> Dictionary:
 	tips.append(p + Vector3(0, 4.0 * scale, 0))
 	for t in tips:
 		_clump(vox, t + Vector3(0, 2.0, 0), rng.randf_range(3.6, 5.0) * scale, leaves)
+	# One big soft ball in the middle joins the clumps into a single chunky crown.
+	var mid_c := Vector3.ZERO
+	for t in tips:
+		mid_c += t
+	mid_c /= tips.size()
+	_clump(vox, mid_c + Vector3(0, 2.0, 0), 5.0 * scale, leaves)
 	return vox
 
 
@@ -1676,7 +1699,7 @@ func _season(vox: Dictionary, kind: String) -> Dictionary:
 	return out
 
 
-const AUTUMN := [Color(0.96, 0.80, 0.30), Color(0.92, 0.56, 0.18), Color(0.74, 0.34, 0.14), Color(0.48, 0.24, 0.12)]
+const AUTUMN := [Color(1.0, 0.82, 0.26), Color(0.98, 0.56, 0.14), Color(0.84, 0.32, 0.12), Color(0.56, 0.20, 0.12)]
 
 
 func _bush(scale: float) -> Dictionary:
@@ -1687,10 +1710,10 @@ func _bush(scale: float) -> Dictionary:
 	return vox
 
 
-const STONES := [Color(0.96, 0.86, 0.74), Color(0.86, 0.76, 0.66), Color(0.74, 0.67, 0.61)]
-const MOSS := Color(0.58, 0.64, 0.18)
+const STONES := [Color(0.98, 0.86, 0.70), Color(0.90, 0.74, 0.62), Color(0.78, 0.64, 0.58)]
+const MOSS := Color(0.54, 0.74, 0.18)
 const SNOW := Color(0.93, 0.95, 1.0)
-const REED := Color(0.42, 0.56, 0.22)
+const REED := Color(0.40, 0.64, 0.20)
 const PLUME := Color(0.46, 0.34, 0.30)
 const CHAR := Color(0.09, 0.085, 0.085)
 const SCORCH := [Color(0.52, 0.32, 0.14), Color(0.40, 0.24, 0.11), Color(0.28, 0.18, 0.10), Color(0.18, 0.12, 0.08)]
@@ -1701,17 +1724,17 @@ const SMOKE := Color(0.52, 0.50, 0.50)
 func _boulder(r: float, tint := Color(-1, 0, 0), snow := 0.0) -> Dictionary:
 	var vox := {}
 	var ri := int(ceil(r))
-	var squash := rng.randf_range(0.55, 0.8)
+	var squash := rng.randf_range(0.7, 0.9)
 	var lumps := []
 	for _k in 3:
-		lumps.append(Vector3(rng.randf_range(-r, r) * 0.5, 0, rng.randf_range(-r, r) * 0.5))
+		lumps.append(Vector3(rng.randf_range(-r, r) * 0.35, 0, rng.randf_range(-r, r) * 0.35))
 	for dz in range(-ri - 2, ri + 3):
 		for dy in range(0, ri + 1):
 			for dx in range(-ri - 2, ri + 3):
 				var best := 9.0
 				for l in lumps:
 					best = minf(best, Vector3(dx - l.x, dy / squash, dz - l.z).length() / r)
-				if best > 0.92 + rng.randf() * 0.12:
+				if best > 0.95 + rng.randf() * 0.04:
 					continue
 				var col: Color = STONES[rng.randi() % 3] * (0.95 + 0.1 * rng.randf())
 				if tint.r >= 0.0:
@@ -2001,11 +2024,11 @@ func _build_scatter(root: Node3D, grass: PackedFloat32Array, rock := PackedFloat
 	var reed_c: Array = []
 	var plume_xf: Array = []
 	var plume_c: Array = []
-	var dry := Color(0.82, 0.68, 0.27)
-	var lush := Color(0.54, 0.60, 0.18)
-	var gold := Color(0.94, 0.78, 0.27)
-	var deep := Color(0.30, 0.42, 0.13)
-	var petals := [Color(0.74, 0.50, 0.86), Color(0.86, 0.66, 0.94), Color(0.97, 0.95, 0.86), Color(1.0, 0.92, 0.40)]
+	var dry := Color(0.90, 0.72, 0.24)
+	var lush := Color(0.50, 0.72, 0.18)
+	var gold := Color(1.0, 0.80, 0.22)
+	var deep := Color(0.22, 0.54, 0.18)
+	var petals := [Color(0.80, 0.42, 0.94), Color(0.98, 0.56, 0.80), Color(1.0, 0.97, 0.86), Color(1.0, 0.86, 0.22)]
 	for z in F:
 		for x in F:
 			var i := z * F + x
@@ -2108,7 +2131,7 @@ func _build_scatter(root: Node3D, grass: PackedFloat32Array, rock := PackedFloat
 				flower_c.append(petals[kind] * (0.9 + 0.2 * rng.randf()))
 	_multimesh(root, box, tuft_xf, tuft_c, false, "res://corner/tuft.gdshader", tuft_s)
 	_multimesh(root, box, flower_xf, flower_c, false, "res://corner/tuft.gdshader", flower_s)
-	_multimesh(root, box, pebble_xf, pebble_c, true, "res://corner/voxel.gdshader")
+	_multimesh(root, _pebble_mesh(), pebble_xf, pebble_c, true, "res://corner/voxel.gdshader")
 	_multimesh(root, box, reed_xf, reed_c, true, "res://corner/voxel.gdshader", reed_s)
 	_multimesh(root, box, plume_xf, plume_c, true, "res://corner/voxel.gdshader", plume_s)
 	stats["reeds"] = reed_xf.size()
