@@ -322,6 +322,10 @@ pub fn plants(l: &Land, p: &Plants, burn: Option<&[u8]>) -> Vec<u8> {
         let willow = p.get(Kind::Willow, i) as f64 / full;
         c = mix(c, [38.0, 82.0, 40.0], oak * 0.95);
         c = mix(c, [150.0, 186.0, 140.0], willow * 0.95);
+        let acacia = p.get(Kind::Acacia, i) as f64 / full;
+        let fever = p.get(Kind::FeverTree, i) as f64 / full;
+        c = mix(c, [96.0, 110.0, 48.0], acacia * 0.95);
+        c = mix(c, [176.0, 190.0, 70.0], fever * 0.95);
         if let Some(b) = burn {
             let b = b[i];
             if b == 255 {

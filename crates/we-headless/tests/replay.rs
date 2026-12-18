@@ -223,5 +223,7 @@ fn golden_world_hash() {
 // quake in the run: only the newly hashed fields moved it), and when water went month by
 // month: groundwater drains out at its rock's pace, dry-country streams lose water into their
 // beds, ponds rise and fall and carry salt (salinity per cell per month), and when the land
-// began to keep the rock beds under each cell (hashed; nothing else moved).
-const GOLDEN: &str = "7f545944d26f96d2";
+// began to keep the rock beds under each cell (hashed; nothing else moved), and when two
+// tropical trees joined the plant kinds (thorn tree and fever tree: their cover and age are
+// hashed and the growth step draws for them, though in this temperate land none grows).
+const GOLDEN: &str = "df12483233c9ec4d";

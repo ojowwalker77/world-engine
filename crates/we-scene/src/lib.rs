@@ -315,8 +315,11 @@ impl Scene {
         let mut out = Vec::new();
         let min = 255 / 6;
         let shrub: Vec<u8> = p.shrub.iter().collect();
-        let oak: Vec<u8> = p.oak.iter().collect();
-        let willow: Vec<u8> = p.willow.iter().collect();
+        let trees: Vec<(Kind, Vec<u8>)> = TREES
+            .iter()
+            .zip(&p.trees)
+            .map(|(&k, r)| (k, r.iter().collect()))
+            .collect();
         for i in 0..self.size * self.size {
             if shrub[i] >= min {
                 out.push(Stand {
@@ -325,11 +328,10 @@ impl Scene {
                     size: shrub[i],
                 });
             }
-            let (kind, size) = if oak[i] >= willow[i] {
-                (Kind::Oak, oak[i])
-            } else {
-                (Kind::Willow, willow[i])
-            };
+            // The commoner tree; on a tie, the first in kind order.
+            let (kind, size) = trees.iter().fold((Kind::Oak, 0u8), |best, (k, v)| {
+                if v[i] > best.1 { (*k, v[i]) } else { best }
+            });
             if size >= min {
                 out.push(Stand {
                     cell: i as u32,
@@ -341,6 +343,9 @@ impl Scene {
         out
     }
 }
+
+/// The tree kinds, in the order [`PlantFrame::trees`] keeps them.
+pub const TREES: [Kind; 4] = [Kind::Oak, Kind::Willow, Kind::Acacia, Kind::FeverTree];
 
 /// A clump of scrub or a tree on a cell.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -365,8 +370,8 @@ pub struct PlantFrame {
     pub leafing: [u8; we_world::life::plants::KINDS],
     pub turning: [bool; we_world::life::plants::KINDS],
     pub shrub: Rle,
-    pub oak: Rle,
-    pub willow: Rle,
+    /// Cover of each tree kind, in [`TREES`] order.
+    pub trees: [Rle; TREES.len()],
     /// Mean age of each kind's plants per cell, whole years (255 and more read as 255), by
     /// kind order.
     pub age: [Rle; we_world::life::plants::KINDS],
@@ -396,8 +401,7 @@ impl PlantFrame {
             leafing: p.leafing,
             turning: p.turning,
             shrub: kind(Kind::Shrub),
-            oak: kind(Kind::Oak),
-            willow: kind(Kind::Willow),
+            trees: TREES.map(kind),
             age: std::array::from_fn(|k| {
                 Rle::encode(
                     &(0..n)

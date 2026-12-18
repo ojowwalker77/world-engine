@@ -591,17 +591,19 @@ func _build_corner() -> void:
 	var heights: PackedFloat32Array = view.get_heights()
 	var frame: PackedByteArray = view.get_frame(day)
 	view.set_ground(heights)
-	var oak := _stand_cover(n, "oak")
-	var willow := _stand_cover(n, "willow")
-	var shrub := _stand_cover(n, "shrub")
+	var stands := {}
+	for kind in STAND_KINDS:
+		stands[kind] = _stand_cover(n, kind)
 	var outcrop: PackedByteArray = view.get_outcrops()
 	var springs: PackedByteArray = view.get_springs()
 	print("corner: springs on the map ", springs.count(1), ", bare rock cells ", outcrop.count(1))
 
 	var trees := PackedFloat32Array()
 	trees.resize(n * n)
-	for i in n * n:
-		trees[i] = oak[i] + willow[i]
+	for kind in TREE_KINDS:
+		var f: PackedFloat32Array = stands[kind]
+		for i in n * n:
+			trees[i] += f[i]
 	beds = view.get_beds()
 	var colours: Dictionary = view.get_rock_colours()
 	bed_cols = []
@@ -696,7 +698,7 @@ func _build_corner() -> void:
 	var t3 := Time.get_ticks_msec()
 	rng.seed = seed * 7919 + window.x * 131 + window.y
 	if not soil_only:
-		_build_trees(root, n, oak, willow, shrub)
+		_build_trees(root, n, stands)
 	_build_boulders(root, n, outcrop)
 	_build_springs(root, n, springs)
 	if not bare:
@@ -1587,9 +1589,9 @@ func _bark(vox: Dictionary, c: Vector3, r: float, col: Color) -> void:
 
 ## A round, puffy clump of leaves: a soft ball a little flattened, lit tones banded from top to
 ## underside, its rim only lightly broken so the crown reads as one chunky shape.
-func _clump(vox: Dictionary, c: Vector3, r: float, palette: Array) -> void:
+## `sq` squashes it flatter (a thorn tree's crown is a thin pad).
+func _clump(vox: Dictionary, c: Vector3, r: float, palette: Array, sq := 0.86) -> void:
 	var ri := int(ceil(r))
-	var sq := 0.86
 	for dz in range(-ri, ri + 1):
 		for dy in range(-ri, ri + 1):
 			for dx in range(-ri, ri + 1):
@@ -1625,6 +1627,75 @@ func _spray_lift(k: Vector3i) -> float:
 const LEAVES := [Color(0.92, 0.92, 0.32), Color(0.58, 0.82, 0.20), Color(0.24, 0.60, 0.18), Color(0.10, 0.36, 0.18)]
 const WILLOW_LEAVES := [Color(0.84, 0.94, 0.42), Color(0.46, 0.80, 0.32), Color(0.20, 0.58, 0.30), Color(0.08, 0.36, 0.24)]
 const BARK := Color(0.58, 0.34, 0.22)
+const THORN_LEAVES := [Color(0.80, 0.84, 0.36), Color(0.48, 0.66, 0.22), Color(0.22, 0.46, 0.16), Color(0.10, 0.28, 0.12)]
+const THORN_BARK := Color(0.40, 0.28, 0.22)
+const FEVER_LEAVES := [Color(0.90, 0.96, 0.46), Color(0.62, 0.84, 0.30), Color(0.30, 0.58, 0.22), Color(0.12, 0.36, 0.16)]
+const FEVER_BARK := Color(0.82, 0.84, 0.36)
+## Scrub and the trees the sim grows, by its kind names; the trees are the canopy kinds.
+const TREE_KINDS := ["oak", "willow", "acacia", "fever_tree"]
+const STAND_KINDS := ["oak", "willow", "acacia", "fever_tree", "shrub"]
+## Drawn height of each kind's model at scale 1, metres (measured with --ruler).
+const DRAWN_M := {"oak": 4.3, "willow": 4.5, "acacia": 3.7, "fever_tree": 5.0, "shrub": 0.81}
+
+
+## One plant of a kind (a sim kind name), at a scale.
+func _plant_vox(kind: String, scale: float) -> Dictionary:
+	match kind:
+		"oak": return _season(_tree(scale, LEAVES), "oak")
+		"willow": return _season(_tree(scale, WILLOW_LEAVES), "willow")
+		"acacia": return _thorn_tree(scale)
+		"fever_tree": return _fever_tree(scale)
+	return _bush(scale)
+
+
+## An umbrella thorn: a short trunk that forks low into a few limbs leaning out, under one wide,
+## flat, thin crown.
+func _thorn_tree(scale: float) -> Dictionary:
+	var vox := {}
+	var lean := Vector3(rng.randf_range(-0.35, 0.35), 1.0, rng.randf_range(-0.35, 0.35)).normalized()
+	var fork := lean * rng.randf_range(4.0, 6.0) * scale
+	_limb(vox, Vector3.ZERO, fork, 1.1 * scale, 0.9 * scale, THORN_BARK)
+	var top := rng.randf_range(15.0, 18.0) * scale
+	var reach := rng.randf_range(7.0, 9.0) * scale
+	var limbs := rng.randi_range(3, 4)
+	var a0 := rng.randf() * TAU
+	var tips: Array[Vector3] = []
+	for b in limbs:
+		var a := a0 + TAU * (float(b) + rng.randf_range(-0.2, 0.2)) / limbs
+		var out := Vector3(cos(a), 0, sin(a))
+		var end := Vector3(fork.x, top + rng.randf_range(-1.0, 0.5) * scale, fork.z) + out * reach * rng.randf_range(0.5, 0.8)
+		var mid := fork.lerp(end, 0.5) + out * reach * 0.12
+		_limb(vox, fork, mid, 0.8 * scale, 0.6 * scale, THORN_BARK)
+		_limb(vox, mid, end, 0.6 * scale, 0.5, THORN_BARK)
+		tips.append(end)
+	# The crown: flat pads over the limb tips and between them, all at about one height.
+	var centre := Vector3(fork.x, top + 1.5 * scale, fork.z)
+	_clump(vox, centre, reach * 0.55, THORN_LEAVES, 0.28)
+	for t in tips:
+		_clump(vox, Vector3(t.x, centre.y + rng.randf_range(-0.6, 0.4) * scale, t.z), rng.randf_range(3.5, 4.5) * scale, THORN_LEAVES, 0.3)
+	return vox
+
+
+## A fever tree: a tall, straight, yellow-green trunk, steep limbs and a light, open crown of
+## small sprays.
+func _fever_tree(scale: float) -> Dictionary:
+	var vox := {}
+	var lean := Vector3(rng.randf_range(-0.15, 0.15), 1.0, rng.randf_range(-0.15, 0.15)).normalized()
+	var p := lean * rng.randf_range(14.0, 17.0) * scale
+	_limb(vox, Vector3.ZERO, p, 1.3 * scale, 0.9 * scale, FEVER_BARK)
+	var a0 := rng.randf() * TAU
+	var limbs := rng.randi_range(4, 5)
+	for b in limbs:
+		var a := a0 + TAU * (float(b) + rng.randf_range(-0.2, 0.2)) / limbs
+		var out := Vector3(cos(a), rng.randf_range(1.0, 1.6), sin(a)).normalized()
+		var from := p - lean * rng.randf_range(0.0, 4.0) * scale
+		var end := from + out * rng.randf_range(7.0, 10.0) * scale
+		_limb(vox, from, end, 0.7 * scale, 0.5, FEVER_BARK)
+		# Thin, flat sprays in tiers, with sky between them.
+		_clump(vox, end + Vector3(0, 0.5, 0), rng.randf_range(2.4, 3.2) * scale, FEVER_LEAVES, 0.35)
+		if rng.randf() < 0.5:
+			_clump(vox, from.lerp(end, 0.55), rng.randf_range(1.8, 2.4) * scale, FEVER_LEAVES, 0.35)
+	return vox
 
 
 ## An old tree: flared roots, a leaning, twisting trunk, limbs that fork, and leafy clumps at
@@ -1764,13 +1835,13 @@ func _place_voxels(root: Node3D, vox: Dictionary, at: Vector3, yaw: float) -> Me
 ## sim's mean age there, each plant a little older or younger than the mean), and its height and
 ## crown from the sim's growth curve for that age. As many stand as the cell's cover holds crowns
 ## of that size, kept apart so canopies do not merge into one mass.
-func _build_trees(root: Node3D, n: int, oak: PackedFloat32Array, willow: PackedFloat32Array, shrub: PackedFloat32Array) -> void:
+func _build_trees(root: Node3D, n: int, stands: Dictionary) -> void:
 	var placed: Array = []  # [where, crown radius]
-	for kind in ["oak", "willow", "shrub"]:
-		var field: PackedFloat32Array = {"oak": oak, "willow": willow, "shrub": shrub}[kind]
+	for kind in STAND_KINDS:
+		var field: PackedFloat32Array = stands[kind]
 		var ages: PackedByteArray = view.get_age(day, kind)
 		# Drawn height of the model at scale 1, metres (measured with --ruler).
-		var unit: float = {"oak": 4.3, "willow": 4.5, "shrub": 0.81}[kind]
+		var unit: float = DRAWN_M[kind]
 		var cells: Array = []
 		var total := 0.0
 		for z in CELLS:
@@ -1809,11 +1880,7 @@ func _build_trees(root: Node3D, n: int, oak: PackedFloat32Array, willow: PackedF
 			placed.append([p, r])
 			total -= PI * r * r
 			var scale := size.x / unit
-			var vox: Dictionary
-			match kind:
-				"oak": vox = _season(_tree(scale, LEAVES), "oak")
-				"willow": vox = _season(_tree(scale, WILLOW_LEAVES), "willow")
-				_: vox = _bush(scale)
+			var vox := _plant_vox(kind, scale)
 			# Trees sway slower on their springs than bushes when the ground shakes.
 			live_plants.append([_place_voxels(root, vox, p, rng.randf() * TAU), 14.0 if kind == "shrub" else 6.0])
 			_measure_voxels(kind, vox, p)
@@ -2694,7 +2761,7 @@ func _build_specimen() -> void:
 	var cs := zero.duplicate()
 	var gs := zero.duplicate()
 	var plinth := Color(0.62, 0.62, 0.62)
-	var plants := {"oak": [0.85, 1.0, 1.15], "willow": [0.7, 0.8, 0.9], "shrub": [0.8, 1.0, 1.2]}
+	var plants := {"oak": [0.85, 1.0, 1.15], "willow": [0.7, 0.8, 0.9], "shrub": [0.8, 1.0, 1.2], "acacia": [0.8, 1.0, 1.2], "fever_tree": [0.75, 0.9, 1.0]}
 	var ws := zero.duplicate()
 	var bs := zero.duplicate()
 	var ms := zero.duplicate()
@@ -2885,11 +2952,7 @@ func _build_specimen() -> void:
 	elif kind == "plant":
 		var scales: Array = plants[key]
 		for k in scales.size():
-			var vox: Dictionary
-			match key:
-				"oak": vox = _season(_tree(scales[k], LEAVES), "oak")
-				"willow": vox = _season(_tree(scales[k], WILLOW_LEAVES), "willow")
-				_: vox = _bush(scales[k])
+			var vox := _plant_vox(key, scales[k])
 			_place_voxels(root, vox, Vector3((k - 1) * 5.0, 0.0, (k - 1) * -1.0), rng.randf() * TAU)
 	emerged = {"specimen": specimen, "quake_mag": quake_mag if key == "quake" else 0, "flood_cm": flood_cm if key == "flood" else 0, "burn": burn_code if key == "fire_started" else 0, "seed": seed, "mound_m": mound_m, "moss": moss, "snow_mm": snow_mm if key == "snow" else 0.0, "drawn": stats.duplicate()}
 	print("specimen: ", JSON.stringify(emerged))
@@ -3482,7 +3545,7 @@ func _build_rulers(root: Node3D) -> void:
 	var box := BoxMesh.new()
 	box.size = Vector3.ONE
 	var parts: Array = []  # [centre, size, colour]
-	for kind in ["reed", "grass", "shrub", "oak", "willow", "boulder"]:
+	for kind in ["reed", "grass"] + STAND_KINDS + ["boulder"]:
 		if not measured.has(kind):
 			continue
 		var list: Array = measured[kind].duplicate()
