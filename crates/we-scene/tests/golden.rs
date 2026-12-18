@@ -101,5 +101,6 @@ fn golden_look() {
 // per cell and the haze it leaves, and when ponds took their depth month by month (a shrinking
 // pond's bare floor is a dry bed) and a trickle that does not cover its bed is drawn as a dry
 // bed, and when a thin skin of soil (under 25 cm) on ground steeper than one in two began to
-// read as bare rock (cell::bare_rock).
-const GOLDEN_LOOK: &str = "eb8940dcabe4ab53";
+// read as bare rock (cell::bare_rock), and when rock faces and red earth took warmer,
+// brighter colours.
+const GOLDEN_LOOK: &str = "ff791c5fa718e2c4";

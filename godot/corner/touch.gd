@@ -30,6 +30,7 @@ func _ready() -> void:
 	for b in [["< day", func(): corner._go_to_day(corner.day - 1)],
 			["day >", func(): corner._go_to_day(corner.day + 1)],
 			["month >", func(): corner._go_to_day(corner.day + 30)],
+			["hour >", func(): corner._step_hour(1.0)],
 			["next event", func(): corner._next_event()],
 			["land", func(): corner.panel.visible = not corner.panel.visible]]:
 		var btn := Button.new()
