@@ -1147,5 +1147,6 @@ func _bench() -> void:
 	print("corner bench: %d frames in %.1f s, window %s, render %s" % [times.size(), bench_s, get_window().size, LOW_RES])
 	print("corner bench: average %.2f ms (%.0f fps), median %.2f ms, slowest 1%% %.2f ms (%.0f fps)" % [avg, 1000.0 / avg, sorted[sorted.size() / 2], p99, 1000.0 / p99])
 	print("corner bench: up to %d triangles and %d draw calls a frame" % [prims, calls])
+	print("corner bench: video memory %.0f MB, engine memory %.0f MB" % [Performance.get_monitor(Performance.RENDER_VIDEO_MEM_USED) / 1048576.0, Performance.get_monitor(Performance.MEMORY_STATIC) / 1048576.0])
 	print("corner bench: video adapter ", RenderingServer.get_video_adapter_name(), " / ", RenderingServer.get_video_adapter_vendor())
 	get_tree().quit()
