@@ -92,6 +92,8 @@ pub struct Scene {
     pub wet: Vec<bool>,
     /// Water class per cell per month, before floods.
     pub water: Vec<[u8; 12]>,
+    /// How high water stands over each cell's ground per month, cm (the land's water level).
+    pub level: Vec<[u16; 12]>,
     /// Brook current by month, 0 for standing water or a dry bed, 255 at peak flow.
     pub current: Vec<[u8; 12]>,
     /// How high a flood must rise to cover the cell, cm. 0: never floods (or is the stream).
@@ -200,6 +202,7 @@ impl Scene {
             daylight: land.climate.daylight,
             outcrop,
             spring: (0..cells).map(|i| w.is(i, kind::SPRING)).collect(),
+            level: w.level.clone(),
             height: land.elevation.iter().map(|&e| e as f32 / 100.0).collect(),
             top,
             side,

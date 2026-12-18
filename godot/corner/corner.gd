@@ -49,6 +49,10 @@ var env: Environment
 ## Land inputs passed to the sim (see ValleyView); missing ones keep the default patch's.
 var land_inputs := {}
 var chan := PackedByteArray()          ## 1 where a stream bed runs, wet or dry
+var rocky_s := PackedFloat32Array()   ## bare bedrock per sim cell (margin included); empty for specimens
+var level_s := PackedFloat32Array()   ## water over ground per sim cell, metres; empty for specimens
+var surf := PackedFloat32Array()      ## water surface per fine column, where the land's level puts one
+const STEP := 0.25                     ## soft ground is drawn in steps this tall (the voxel look)
 var spring_cols := {}                  ## fine columns under a spring's pool or trickle: no grass
 var marsh := PackedFloat32Array()
 var rock_img: Image
@@ -442,6 +446,9 @@ func _build_corner() -> void:
 			reed_img.set_pixel(x, z, Color(reed_cells[ri] / 255.0 if ri < reed_cells.size() else 0.0, 0, 0))
 	var cs := _sample(n, func(i): return frame[i * 4] / 255.0)
 	var gs := _sample(n, func(i): return frame[i * 4 + 3] / 255.0)
+	rocky_s = _sample(n, func(i): return float(outcrop[i]))
+	var levels: PackedFloat32Array = view.get_water_level(day)
+	level_s = _sample(n, func(i): return levels[i] if i < levels.size() else 0.0)
 	var t1 := Time.get_ticks_msec()
 	_make_fine_grid(hs, ws, cs, gs, bs, ms)
 	var t2 := Time.get_ticks_msec()
@@ -676,6 +683,10 @@ func _make_fine_grid(hs: PackedFloat32Array, ws: PackedFloat32Array, cs: PackedF
 			var i := z * F + x
 			var p := _pos(x, z)
 			var h := (_bilerp(hs, x, z) - lo) * EXAG
+			# The sim's cells are 4 m; inside one, ground has small rises and dips of its own,
+			# so shores and slopes don't come out as straight lines between cell centres.
+			if not level_s.is_empty():
+				h += noise.get_noise_2d(p.x * 4.0 + 13.0, p.z * 4.0) * 0.45
 			raw[i] = h
 			var wn := noise.get_noise_2d(p.x * 2.3 + 40.0, p.z * 2.3) * 0.22
 			wet[i] = 1 if _bilerp(ws, x, z) + wn > 0.42 else 0
@@ -787,6 +798,8 @@ func _make_fine_grid(hs: PackedFloat32Array, ws: PackedFloat32Array, cs: PackedF
 				if r + noise.get_noise_2d(x * 3.1, z * 3.1) * 0.3 < 0.85:
 					wet[j] = 1
 					H[j] = H[f.y * F + f.x]
+	if not level_s.is_empty():
+		feet = _ground_and_water_from_levels(raw, tier, lo, hs)
 	# Distance from the bank and churn below falls, for the water's colour.
 	bank_d.resize(F * F)
 	churn.resize(F * F)
@@ -824,6 +837,12 @@ func _make_fine_grid(hs: PackedFloat32Array, ws: PackedFloat32Array, cs: PackedF
 				var r := sqrt(dx * dx + dz * dz) / pool_r
 				churn[z * F + x] = maxf(churn[z * F + x], clampf(1.0 - r, 0.0, 1.0))
 	stats["falls"] = feet.size()
+
+
+## The water's surface over fine column i: the land's level where there is one, else the old
+## fixed depth over the bed (specimens).
+func _surface(i: int) -> float:
+	return surf[i] if not surf.is_empty() else H[i] + WATER_DEPTH
 
 
 func _pos(x: int, z: int) -> Vector3:
@@ -970,12 +989,12 @@ func _build_ground(root: Node3D) -> void:
 							col = SNOW * (0.92 + 0.08 * srng.randf())
 						col.a = 1.0
 						stone_c.append(col)
-				if not edge and wet[i] == 1 and wet[nz * F + nx] == 1 and h - hn > 0.4:
+				if not edge and wet[i] == 1 and wet[nz * F + nx] == 1 and _surface(i) - _surface(nz * F + nx) > 0.4:
 					# White water down the ledge, from surface to surface, just proud of the stone.
 					var out := nrm * 0.03
-					var top := h + WATER_DEPTH
-					var bot := hn + WATER_DEPTH
-					falls_q.add(a + out + Vector3(0, WATER_DEPTH, 0), b + out + Vector3(0, WATER_DEPTH, 0),
+					var top := _surface(i)
+					var bot := _surface(nz * F + nx)
+					falls_q.add(a + out + Vector3(0, top - h, 0), b + out + Vector3(0, top - h, 0),
 						Vector3(b.x, bot, b.z) + out, Vector3(a.x, bot, a.z) + out, nrm, Color.WHITE, Vector2(top, bot))
 					falls.append([Vector3(cx, bot, cz), nrm])
 	var mi := MeshInstance3D.new()
@@ -1072,7 +1091,7 @@ func _build_water(root: Node3D, hs := PackedFloat32Array(), speeds := PackedFloa
 			if wet[i] == 0:
 				continue
 			var p := _pos(x, z)
-			var y := maxf(H[i] + WATER_DEPTH, level[i])
+			var y := _surface(i) if not surf.is_empty() else maxf(H[i] + WATER_DEPTH, level[i])
 			var velocity := Vector2(_bilerp(field[0], x, z), _bilerp(field[1], x, z))
 			var depth := 0.0 if depths.is_empty() else minf(1.0, _bilerp(depths, x, z))
 			q.add(Vector3(p.x - hc, y, p.z - hc), Vector3(p.x + hc, y, p.z - hc), Vector3(p.x + hc, y, p.z + hc), Vector3(p.x - hc, y, p.z + hc),
@@ -2639,3 +2658,62 @@ func _save_feel() -> void:
 	cf.set_value("input", "pan_speed", pan_speed)
 	cf.set_value("input", "zoom_need", zoom_need)
 	cf.save("user://feel.cfg")
+
+
+## The live corner's ground and water, from the sim alone. Soft ground follows the sim's smooth
+## height in small steps; only bare bedrock (the sim's outcrops) stands in ledges. Water stands
+## at the land's level over each cell's ground: one flat surface in a pond, a gently falling one
+## down a stream, and whatever ground rises above it is dry (banks, islands). White water only
+## where the surface itself drops, which happens where a stream crosses a rock ledge.
+func _ground_and_water_from_levels(raw: PackedFloat32Array, tier: PackedInt32Array, lo: float, cell_h: PackedFloat32Array) -> Array[Vector2i]:
+	var m := CELLS + 2
+	surf.resize(F * F)
+	surf.fill(-1e9)
+	for z in F:
+		for x in F:
+			var i := z * F + x
+			var rock := _bilerp(rocky_s, x, z) > 0.5
+			H[i] = tier[i] * LEDGE if rock else snappedf(raw[i], STEP)
+			# The water surface: a blend of the neighbouring water cells' surfaces only.
+			var fx := (x + 0.5) / SUB + 1.0 - 0.5
+			var fz := (z + 0.5) / SUB + 1.0 - 0.5
+			var x0 := clampi(int(floor(fx)), 0, m - 2)
+			var z0 := clampi(int(floor(fz)), 0, m - 2)
+			var tx := clampf(fx - x0, 0.0, 1.0)
+			var tz := clampf(fz - z0, 0.0, 1.0)
+			var sw := 0.0
+			var sv := 0.0
+			var wsum := 0.0
+			for c in [[0, 0, (1 - tx) * (1 - tz)], [1, 0, tx * (1 - tz)], [0, 1, (1 - tx) * tz], [1, 1, tx * tz]]:
+				var k: int = (z0 + c[1]) * m + x0 + c[0]
+				wsum += c[2]
+				if level_s[k] > 0.0:
+					sw += c[2]
+					sv += c[2] * (cell_h[k] + level_s[k] - lo) * EXAG
+			if sw <= 0.0:
+				continue
+			var s := sv / sw
+			# Mostly inside a water cell: the water covers its ground even where the drawn ground
+			# steps up (a ledge), so the stream rides over the rock and falls off it.
+			if rock and sw / wsum > 0.5:
+				s = maxf(s, H[i] + 0.12)
+			# Leaving the water cells, water needs ground ever further below it, so the shore
+			# fades out with the ground instead of ending on the line where the cells stop.
+			if s > H[i] + 0.02 + (1.0 - sw / wsum) * 0.6:
+				surf[i] = s
+	# Wet where water stands; a dry stream bed this month is a shallow trough.
+	var out: Array[Vector2i] = []
+	for i in F * F:
+		wet[i] = 1 if surf[i] > -1e8 else 0
+		if wet[i] == 0 and chan[i] == 1:
+			H[i] -= 0.2
+	for z in range(1, F - 1):
+		for x in range(1, F - 1):
+			var i := z * F + x
+			if wet[i] == 0:
+				continue
+			for d in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
+				var j: int = (z + d.y) * F + x + d.x
+				if wet[j] == 1 and surf[j] < surf[i] - 0.4:
+					out.append(Vector2i(x + d.x, z + d.y))
+	return out

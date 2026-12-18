@@ -476,6 +476,16 @@ impl ValleyView {
         .unwrap_or_default()
     }
 
+    /// How high water stands over each cell's ground on a recorded day, metres (the land's
+    /// level for that month).
+    #[func]
+    fn get_water_level(&self, day: i64) -> PackedFloat32Array {
+        self.with_day(day, |s, d| {
+            s.level.iter().map(|l| l[d.month as usize] as f32 / 100.0).collect()
+        })
+        .unwrap_or_default()
+    }
+
     /// What happened on a recorded day.
     #[func]
     fn get_day(&self, day: i64) -> VarDictionary {
