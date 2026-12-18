@@ -17,9 +17,19 @@ use we_world::weather::{
 };
 
 enum Control {
-    Days(u32),
+    /// Keep working until at least this many days are recorded.
+    Upto(u32),
     Stop,
 }
+
+/// How far past the furthest day the view has asked about the sim keeps working, in days.
+/// Stepping forward through days, a month at a time or to the next weather event then finds
+/// the day already recorded, so the view never waits on the sim. A year is about a second of
+/// one core on an M2, done in the background.
+const LEAD_DAYS: u32 = 360;
+
+/// Days the thread records between handing them out, so the nearest days show up soon.
+const BATCH_DAYS: u32 = 8;
 
 struct Shared {
     scene: Option<Arc<Scene>>,
@@ -38,6 +48,18 @@ struct ValleyThread {
 
 impl ValleyThread {
     fn start(seed: u64, land: LandConfig, bias: WeatherBias, herd_bias: HerdBias) -> Self {
+        Self::start_with_lead(seed, land, bias, herd_bias, LEAD_DAYS)
+    }
+
+    /// Start the sim thread. It builds the land, then records days on its own until `lead`
+    /// days are recorded, and keeps going whenever the view asks for days further on.
+    fn start_with_lead(
+        seed: u64,
+        land: LandConfig,
+        bias: WeatherBias,
+        herd_bias: HerdBias,
+        lead: u32,
+    ) -> Self {
         let (tx, rx) = mpsc::channel();
         let shared = Arc::new(Mutex::new(Shared {
             scene: None,
@@ -49,7 +71,7 @@ impl ValleyThread {
         let out = shared.clone();
         let handle = std::thread::Builder::new()
             .name("we-valley".into())
-            .spawn(move || run(seed, land, bias, herd_bias, rx, out))
+            .spawn(move || run(seed, land, bias, herd_bias, lead, rx, out))
             .expect("could not start sim thread");
         Self {
             tx,
@@ -73,6 +95,7 @@ fn run(
     land: LandConfig,
     bias: WeatherBias,
     herd_bias: HerdBias,
+    lead: u32,
     rx: Receiver<Control>,
     out: Arc<Mutex<Shared>>,
 ) {
@@ -114,27 +137,46 @@ fn run(
         s.history = hist.clone();
         s.hash = sim.state_hash();
     }
-    while let Ok(msg) = rx.recv() {
-        match msg {
-            Control::Days(n) => {
-                // The last day copied out gets its herds' whole day now: copy it again.
-                let from = hist.len().saturating_sub(1);
-                for _ in 0..n {
-                    sim.run(per_day);
-                    hist.record(
-                        sim.world().resource::<Weather>(),
-                        sim.world().get_resource::<Plants>(),
-                    );
-                    hist.record_herds(sim.world().resource::<Herds>());
-                }
-                let hash = sim.state_hash();
-                if let Ok(mut s) = out.lock() {
-                    s.history.days.truncate(from);
-                    s.history.days.extend_from_slice(&hist.days[from..]);
-                    s.hash = hash;
-                }
+    // Work toward `target` days in small batches, handing each batch out as it is done, and
+    // check for new asks between batches. With nothing left to do, sleep until the next ask.
+    let mut target = lead.max(1);
+    loop {
+        let msg = if (hist.len() as u32) < target {
+            match rx.try_recv() {
+                Ok(m) => Some(m),
+                Err(mpsc::TryRecvError::Empty) => None,
+                Err(mpsc::TryRecvError::Disconnected) => break,
             }
-            Control::Stop => break,
+        } else {
+            match rx.recv() {
+                Ok(m) => Some(m),
+                Err(_) => break,
+            }
+        };
+        match msg {
+            Some(Control::Upto(n)) => target = target.max(n),
+            Some(Control::Stop) => break,
+            None => {}
+        }
+        let todo = target.saturating_sub(hist.len() as u32).min(BATCH_DAYS);
+        if todo == 0 {
+            continue;
+        }
+        // The last day copied out gets its herds' whole day now: copy it again.
+        let from = hist.len().saturating_sub(1);
+        for _ in 0..todo {
+            sim.run(per_day);
+            hist.record(
+                sim.world().resource::<Weather>(),
+                sim.world().get_resource::<Plants>(),
+            );
+            hist.record_herds(sim.world().resource::<Herds>());
+        }
+        let hash = sim.state_hash();
+        if let Ok(mut s) = out.lock() {
+            s.history.days.truncate(from);
+            s.history.days.extend_from_slice(&hist.days[from..]);
+            s.hash = hash;
         }
     }
 }
@@ -276,7 +318,7 @@ pub struct ValleyView {
     #[export]
     herd_push: i64,
     thread: Option<ValleyThread>,
-    /// Days asked for but not yet recorded.
+    /// The most days the sim has been asked to record.
     asked: u32,
     /// Ground height per cell in world units, as the view built it (for standing plants on).
     ground: Vec<f32>,
@@ -670,20 +712,62 @@ impl ValleyView {
             .unwrap_or(0)
     }
 
-    /// Ask the sim for more days. Returns at once; it skips the ask while earlier days are
-    /// still being worked out, so a slow machine never queues up a backlog.
+    /// Ask the sim for `n` more days past those recorded. Returns at once; the sim thread works
+    /// them out (and its usual lead past them) in the background.
     #[func]
     fn request_days(&mut self, n: i64) {
-        let recorded = self.get_days_recorded() as u32;
-        let Some(t) = &self.thread else { return };
-        if self.asked > recorded {
-            return;
-        }
-        let n = n.clamp(0, 400) as u32;
+        let recorded = self.get_days_recorded();
         if n > 0 {
-            self.asked = recorded + n;
-            let _ = t.tx.send(Control::Days(n));
+            self.want_day(recorded + n.min(400) - 1);
         }
+    }
+
+    /// Say the view is about to show `day`. Returns at once. The sim keeps recording until it
+    /// is a lead (a year) past the furthest day asked about, so the days around it are ready
+    /// before they are shown.
+    #[func]
+    fn want_day(&mut self, day: i64) {
+        let Some(t) = &self.thread else { return };
+        let upto = u32::try_from(day.max(0))
+            .unwrap_or(u32::MAX - LEAD_DAYS)
+            .saturating_add(1 + LEAD_DAYS);
+        if upto > self.asked {
+            self.asked = upto;
+            let _ = t.tx.send(Control::Upto(upto));
+        }
+    }
+
+    /// Whether `day` is recorded and can be shown now.
+    #[func]
+    fn has_day(&self, day: i64) -> bool {
+        day >= 0 && day < self.get_days_recorded()
+    }
+
+    /// The first recorded day after `from` on which the weather did something (any event), or -1
+    /// if none of the days recorded so far has one. Returns at once; ask again once more days are
+    /// recorded (it also asks the sim to keep going past `from`).
+    #[func]
+    fn next_event_day(&mut self, from: i64) -> i64 {
+        self.want_day(from + 1);
+        let (found, recorded) = {
+            let Some(t) = &self.thread else { return -1 };
+            let Ok(s) = t.shared.lock() else { return -1 };
+            let start = usize::try_from(from.max(-1) + 1).unwrap_or(0);
+            let found = s
+                .history
+                .days
+                .iter()
+                .enumerate()
+                .skip(start)
+                .find(|(_, d)| !d.events.is_empty())
+                .map_or(-1, |(i, _)| i as i64);
+            (found, s.history.len() as i64)
+        };
+        if found < 0 {
+            // Nothing yet: keep the sim going past what it has, so a later ask finds one.
+            self.want_day(recorded);
+        }
+        found
     }
 
     /// The cell texture for a recorded day: RGBA per cell (cover, water, fire, greenness).
@@ -967,4 +1051,81 @@ fn plant_kind(name: &str) -> Option<we_world::life::plants::Kind> {
     we_world::life::plants::ALL
         .into_iter()
         .find(|k| k.traits().name == name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    fn wait_for(t: &ValleyThread, days: usize) -> u64 {
+        let t0 = Instant::now();
+        loop {
+            if let Ok(s) = t.shared.lock()
+                && s.history.len() >= days
+            {
+                return s.hash;
+            }
+            assert!(
+                t0.elapsed() < Duration::from_secs(300),
+                "sim never got to day {days}"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn recorded(t: &ValleyThread) -> usize {
+        t.shared.lock().unwrap().history.len()
+    }
+
+    #[test]
+    fn works_ahead_on_its_own_then_waits() {
+        let t = ValleyThread::start_with_lead(
+            3,
+            LandConfig::patch(),
+            WeatherBias::default(),
+            HerdBias::default(),
+            12,
+        );
+        wait_for(&t, 12);
+        std::thread::sleep(Duration::from_millis(200));
+        // It stops at its lead and does not run on forever.
+        assert_eq!(recorded(&t), 12);
+        // Asking for more days carries it on.
+        let _ = t.tx.send(Control::Upto(20));
+        wait_for(&t, 20);
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(recorded(&t), 20);
+    }
+
+    #[test]
+    fn same_days_however_they_are_asked_for() {
+        let a = ValleyThread::start_with_lead(
+            5,
+            LandConfig::patch(),
+            WeatherBias::default(),
+            HerdBias::default(),
+            6,
+        );
+        wait_for(&a, 6);
+        let _ = a.tx.send(Control::Upto(19));
+        let ha = wait_for(&a, 19);
+        let b = ValleyThread::start_with_lead(
+            5,
+            LandConfig::patch(),
+            WeatherBias::default(),
+            HerdBias::default(),
+            19,
+        );
+        let hb = wait_for(&b, 19);
+        assert_eq!(ha, hb);
+        let (da, db) = (a.shared.lock().unwrap(), b.shared.lock().unwrap());
+        assert_eq!(da.history.len(), db.history.len());
+        for (x, y) in da.history.days.iter().zip(&db.history.days) {
+            assert_eq!(x.day, y.day);
+            assert_eq!(x.temperature, y.temperature);
+            assert_eq!(x.rain, y.rain);
+            assert_eq!(x.events.len(), y.events.len());
+        }
+    }
 }
