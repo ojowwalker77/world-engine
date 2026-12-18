@@ -54,8 +54,6 @@ var emerged := {}
 var soil_img: Image
 var snow_img: Image  ## snow lying per sim cell, R = mm of water / 255
 var snow_mm := 40.0  ## a snow specimen's depth, mm of water
-var shake_t := 0.0
-var quake_mag := 55  ## a quake specimen's magnitude times ten (the sim's Quake.magnitude)
 var flood_cm := 150  ## a flood specimen's rise over the stream, cm (the sim's flood_cm)
 var burn_code := 255  ## a fire specimen's cell, in the sim's code: 255 burning, else days since it burned
 
@@ -110,7 +108,6 @@ func _ready() -> void:
 			"--snow": snow_mm = float(args[i + 1])
 			"--burn": burn_code = int(args[i + 1])
 			"--flood": flood_cm = int(args[i + 1])
-			"--mag": quake_mag = int(args[i + 1])
 	if not ClassDB.class_exists("ValleyView"):
 		var l := Label.new()
 		l.text = "The world-engine library is not built yet.\n\nFrom the repo root run:\n  ./scripts/valley.sh\n\nthen open this project again."
@@ -151,14 +148,6 @@ func _process(delta: float) -> void:
 			elif bench_s > 0.0:
 				_bench.call_deferred()
 		return
-	if specimen == "weather:quake" and capture_dir == "":
-		# The shaking itself: a jolt of whole pixels, stronger with the magnitude, in bursts.
-		shake_t += delta
-		var strength := clampf((quake_mag / 10.0 - 3.5) / 2.5, 0.1, 1.0)
-		var burst := 0.5 + 0.5 * sin(shake_t * 2.1)
-		var a := 0.35 * strength * burst
-		cam.h_offset = snappedf(sin(shake_t * 47.0) * a + rng.randf_range(-a, a) * 0.4, 0.06)
-		cam.v_offset = snappedf(sin(shake_t * 39.0 + 1.3) * a * 0.6, 0.06)
 	var mv := Vector2.ZERO
 	if Input.is_key_pressed(KEY_A) or Input.is_key_pressed(KEY_LEFT): mv.x -= 1
 	if Input.is_key_pressed(KEY_D) or Input.is_key_pressed(KEY_RIGHT): mv.x += 1
@@ -229,7 +218,7 @@ func _build_render() -> void:
 	fps_label.position = Vector2(16, 12)
 	fps_label.add_theme_font_size_override("font_size", 14)
 	fps_label.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.8))
-	fps_label.visible = capture_dir == "" and specimen == ""
+	fps_label.visible = capture_dir == ""
 	add_child(fps_label)
 	_fit()
 
@@ -1489,42 +1478,6 @@ func _build_fire(root: Node3D) -> void:
 	stats["flame_voxels"] = flames.size()
 
 
-## A quake caught mid-shake: dust shaken off every ledge lip and stones falling from the faces,
-## more the stronger it is (magnitude from the sim, 4 felt, 6 strong).
-func _build_quake(root: Node3D) -> void:
-	var strength := clampf((quake_mag / 10.0 - 3.5) / 2.5, 0.1, 1.0)
-	var dust := {}
-	var stones := 0
-	for z in range(0, F, 2):
-		for x in range(0, F, 2):
-			var i := z * F + x
-			# A lip: a column with a drop of a ledge beside it.
-			var drop := 0.0
-			for d in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
-				var nx: int = x + d.x * 2
-				var nz: int = z + d.y * 2
-				if nx >= 0 and nz >= 0 and nx < F and nz < F:
-					drop = maxf(drop, H[i] - H[nz * F + nx])
-			if drop < 1.0 or rng.randf() > 0.35 * strength:
-				continue
-			var p := _pos(x, z)
-			var col := Color(0.86, 0.80, 0.70) * (0.9 + 0.15 * rng.randf())
-			col.a = 1.0
-			# A thin veil of puffs drifting down the face from the lip.
-			for j in 3:
-				_sphere(dust, Vector3((p.x + rng.randf_range(-0.3, 0.3)) / VOX, (H[i] - drop * (0.2 + 0.3 * j)) / VOX, (p.z + rng.randf_range(-0.3, 0.3)) / VOX), rng.randf_range(1.0, 2.2) * (0.6 + strength), col)
-			if rng.randf() < 0.3 * strength:
-				var y := H[i] - rng.randf_range(0.2, drop)
-				_place_voxels(root, _boulder(rng.randf_range(1.0, 2.0)), Vector3(p.x, y, p.z), rng.randf() * TAU)
-				stones += 1
-	var dm := MeshInstance3D.new()
-	dm.mesh = _voxel_mesh(dust, VOX)
-	dm.material_override = _mat("res://corner/dust.gdshader")
-	dm.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	root.add_child(dm)
-	stats["falling_stones"] = stones
-
-
 ## The slid soil: clods of earth and torn turf heaped at the foot, a few stones, a bush on its side.
 func _build_slide(root: Node3D) -> void:
 	var vox := {}
@@ -1762,13 +1715,6 @@ func _build_specimen() -> void:
 				hs[z * m + x] = clampf(1.0 - Vector2(x - c, z - c).length() / (m * 0.5), 0.0, 1.0) * mound_m
 				cs[z * m + x] = 0.8
 				gs[z * m + x] = 0.75
-	elif kind == "weather" and key == "quake":
-		# A stepped grassy knoll; the sim's quake shakes the ground and looses what stands steep.
-		for z in m:
-			for x in m:
-				hs[z * m + x] = clampf(1.0 - Vector2(x - c, z - c).length() / (m * 0.5), 0.0, 1.0) * mound_m
-				cs[z * m + x] = 0.8
-				gs[z * m + x] = 0.6
 	elif kind == "weather" and key == "drought_began":
 		# A drought: the stream bed dry, the grass the sim's driest gold and thinned.
 		for z in m:
@@ -1837,7 +1783,7 @@ func _build_specimen() -> void:
 		var none := PackedByteArray()
 		none.resize(CELLS * CELLS)
 		_build_boulders(root, CELLS, none)
-	elif key == "grass" or key == "marsh" or key == "fire_started" or key == "lightning_strike" or key == "flood" or key == "landslide" or key == "drought_began" or key == "quake":
+	elif key == "grass" or key == "marsh" or key == "fire_started" or key == "lightning_strike" or key == "flood" or key == "landslide" or key == "drought_began":
 		_build_scatter(root)
 	if key == "fire_started":
 		_build_fire(root)
@@ -1847,8 +1793,6 @@ func _build_specimen() -> void:
 		_build_flood(root)
 	elif key == "landslide":
 		_build_slide(root)
-	elif key == "quake":
-		_build_quake(root)
 	if kind == "water" or key == "flood":
 		_build_water(root)
 	elif kind == "plant":
@@ -1860,7 +1804,7 @@ func _build_specimen() -> void:
 				"willow": vox = _tree(scales[k], WILLOW_LEAVES)
 				_: vox = _bush(scales[k])
 			_place_voxels(root, vox, Vector3((k - 1) * 5.0, 0.0, (k - 1) * -1.0), rng.randf() * TAU)
-	emerged = {"specimen": specimen, "quake_mag": quake_mag if key == "quake" else 0, "flood_cm": flood_cm if key == "flood" else 0, "burn": burn_code if key == "fire_started" else 0, "seed": seed, "mound_m": mound_m, "moss": moss, "snow_mm": snow_mm if key == "snow" else 0.0, "drawn": stats.duplicate()}
+	emerged = {"specimen": specimen, "flood_cm": flood_cm if key == "flood" else 0, "burn": burn_code if key == "fire_started" else 0, "seed": seed, "mound_m": mound_m, "moss": moss, "snow_mm": snow_mm if key == "snow" else 0.0, "drawn": stats.duplicate()}
 	print("specimen: ", JSON.stringify(emerged))
 	yaw_deg = 45.0
 	zoom_i = 2 if mound_m > 5.0 else 3
