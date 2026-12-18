@@ -15,7 +15,7 @@ extends Control
 ## Command line (after `--`): `--seed N`, `--day N`, `--capture DIR` saves stills and quits,
 ## `--bench SECONDS` pans the camera for that long with vsync off and prints frame times.
 
-const CELLS := 12          ## corner side, in sim cells (4 m)
+var CELLS := 12            ## corner side, in sim cells (4 m); a specimen uses a smaller block
 const SUB := 16            ## fine columns per sim cell: 0.25 m columns
 const LEDGE_MIN := 1.9     ## metres of fall per ledge, at least
 const EXAG_MAX := 2.0      ## gentle relief is drawn up to this many times its true height, so ledges read
@@ -37,6 +37,13 @@ var day := 540
 var capture_dir := ""
 var bench_s := 0.0
 var bare := false  ## debug: ground only, no scatter
+## "rock:sandstone", "plant:oak"...: draw one element alone on a small plinth, with the same
+## code that draws it in the corner, and nothing else from the world.
+var specimen := ""
+var feet_max := 30
+var mound_m := 3.0  ## a rock specimen's height before drawing, metres
+var moss := false   ## a rock specimen weathered as it stands in the world
+var env: Environment
 ## Land inputs passed to the sim (see ValleyView); missing ones keep the default patch's.
 var land_inputs := {}
 var chan := PackedByteArray()          ## 1 where a stream bed runs, wet or dry
@@ -90,6 +97,9 @@ func _ready() -> void:
 			"--capture": capture_dir = args[i + 1]
 			"--bench": bench_s = float(args[i + 1])
 			"--bare": bare = true
+			"--specimen": specimen = args[i + 1]
+			"--mound": mound_m = float(args[i + 1])
+			"--moss": moss = true
 	if not ClassDB.class_exists("ValleyView"):
 		var l := Label.new()
 		l.text = "The world-engine library is not built yet.\n\nFrom the repo root run:\n  ./scripts/valley.sh\n\nthen open this project again."
@@ -97,6 +107,16 @@ func _ready() -> void:
 		add_child(l)
 		return
 	view = ClassDB.instantiate("ValleyView")
+	if specimen != "":
+		CELLS = 4
+		F = CELLS * SUB
+		L = CELLS * 4.0
+		feet_max = 6
+		add_child(view)
+		_build_render()
+		get_viewport().size_changed.connect(_fit)
+		_build_specimen.call_deferred()
+		return
 	view.set("seed", seed)
 	for k in land_inputs:
 		view.set(k, land_inputs[k])
@@ -108,6 +128,8 @@ func _ready() -> void:
 
 func _process(delta: float) -> void:
 	if view == null:
+		return
+	if not built and specimen != "":
 		return
 	if not built:
 		if view.is_ready():
@@ -155,7 +177,7 @@ func _build_render() -> void:
 	screen.material = post
 	add_child(screen)
 
-	var env := Environment.new()
+	env = Environment.new()
 	env.background_mode = Environment.BG_COLOR
 	env.background_color = Color(0.93, 0.80, 0.55)
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
@@ -533,7 +555,9 @@ func _make_fine_grid(hs: PackedFloat32Array, ws: PackedFloat32Array, cs: PackedF
 			var cz := bz * BLOCK + BLOCK / 2
 			var bp := _pos(cx, cz)
 			var bh := (_bilerp(hs, cx, cz) - lo) * EXAG
-			bt[bz * nb + bx] = int(floor((bh + noise.get_noise_2d(bp.x, bp.z) * 1.2) / LEDGE))
+			# A plant's plinth stays flat: no ledges that are not the plant's.
+			var wander := 0.0 if specimen.begins_with("plant") else noise.get_noise_2d(bp.x, bp.z) * 1.2
+			bt[bz * nb + bx] = int(floor((bh + wander) / LEDGE))
 	for _pass in 2:
 		var nt := bt.duplicate()
 		for bz in range(1, nb - 1):
@@ -726,7 +750,7 @@ func _mat(path: String) -> ShaderMaterial:
 func _build_ground(root: Node3D) -> void:
 	var q := Quads.new()
 	var falls_q := Quads.new()
-	var base := -LEDGE * 2.0
+	var base := -LEDGE * 2.0 if not specimen.begins_with("plant") else -0.6
 	var dirs := [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]
 	var hc := C * 0.5
 	var stone_xf: Array = []
@@ -765,7 +789,7 @@ func _build_ground(root: Node3D) -> void:
 				var b := Vector3(cx, h, cz) + side
 				# The face shows the sim's rock for this spot.
 				var rc := _img_at(rock_img, p)
-				var k := Color(rc.r, rc.g, rc.b, 0.95 if edge else 0.75)
+				var k := Color(rc.r, rc.g, rc.b, 0.95 if edge and specimen == "" else 0.75)
 				q.add(a, b, Vector3(b.x, hn, b.z), Vector3(a.x, hn, a.z), nrm, k, Vector2(h, hn))
 				# Stones standing proud of the face, so a ledge reads as stacked rock with a
 				# ragged outline rather than a flat built wall.
@@ -781,7 +805,7 @@ func _build_ground(root: Node3D) -> void:
 						var c := Vector3(cx, y, cz) + along + nrm * (sd * 0.5 - 0.06)
 						stone_xf.append(Transform3D(Basis(Vector3(-d.y, 0, d.x) * sw, Vector3(0, sh, 0), Vector3(d.x, 0, d.y) * sd), c))
 						var col: Color = rc * (0.85 + 0.3 * srng.randf())
-						if y > h - 0.35 and srng.randf() < 0.55:
+						if y > h - 0.35 and srng.randf() < 0.55 and (specimen == "" or moss):
 							col = MOSS * (0.85 + 0.3 * srng.randf())
 						col.a = 1.0
 						stone_c.append(col)
@@ -799,6 +823,8 @@ func _build_ground(root: Node3D) -> void:
 	gm.set_shader_parameter("soil_tex", ImageTexture.create_from_image(soil_img))
 	gm.set_shader_parameter("origin", Vector2(-L * 0.5 - 4.0, -L * 0.5 - 4.0))
 	gm.set_shader_parameter("span", 4.0 * (CELLS + 2))
+	if specimen != "" and not moss:
+		gm.set_shader_parameter("moss_on", 0.0)
 	mi.material_override = gm
 	root.add_child(mi)
 	var box := BoxMesh.new()
@@ -1023,7 +1049,7 @@ func _boulder(r: float, tint := Color(-1, 0, 0)) -> Dictionary:
 				var col: Color = STONES[rng.randi() % 3] * (0.95 + 0.1 * rng.randf())
 				if tint.r >= 0.0:
 					col = tint * ([1.08, 0.95, 0.82][rng.randi() % 3] * (0.95 + 0.1 * rng.randf()))
-				if dy / (r * squash) > 0.55 and rng.randf() < 0.6:
+				if dy / (r * squash) > 0.55 and rng.randf() < 0.6 and (specimen == "" or moss):
 					col = MOSS * (0.85 + 0.3 * rng.randf())
 				col.a = 1.0
 				vox[Vector3i(dx, dy, dz)] = col
@@ -1100,7 +1126,7 @@ func _build_boulders(root: Node3D, n: int, outcrop: PackedByteArray) -> void:
 				spots.append(Vector3((x + 0.5) * 4.0 - L * 0.5, 0, (z + 0.5) * 4.0 - L * 0.5))
 	var feet := 0
 	var tries := 0
-	while feet < 30 and tries < 6000:
+	while feet < feet_max and tries < 6000:
 		tries += 1
 		var x := rng.randi_range(2, F - 3)
 		var z := rng.randi_range(2, F - 3)
@@ -1182,7 +1208,7 @@ func _build_scatter(root: Node3D) -> void:
 				var nz: int = z + d.y
 				if nx >= 0 and nz >= 0 and nx < F and nz < F and (H[nz * F + nx] > h + 0.3 or wet[nz * F + nx] == 1):
 					by_drop = true
-			if by_drop and rng.randf() < 0.35:
+			if by_drop and rng.randf() < 0.35 and specimen == "":
 				var s := rng.randf_range(0.07, 0.16)
 				pebble_xf.append(Transform3D(Basis.from_scale(Vector3(s, s * 0.6, s * rng.randf_range(0.8, 1.3))), p + Vector3(rng.randf_range(-0.1, 0.1), h + s * 0.25, rng.randf_range(-0.1, 0.1))))
 				var c: Color = STONES[rng.randi() % 3]
@@ -1206,7 +1232,7 @@ func _build_scatter(root: Node3D) -> void:
 				tuft_c.append(c)
 			# Flowers in drifts.
 			var drift := noise.get_noise_2d(p.x * 1.7 + 100.0, p.z * 1.7)
-			if drift > 0.18 and rng.randf() < (drift - 0.18) * 3.0 and cv > 0.2:
+			if drift > 0.18 and rng.randf() < (drift - 0.18) * 3.0 and cv > 0.2 and specimen == "":
 				var s := rng.randf_range(0.07, 0.11)
 				var kind := 0 if drift > 0.42 else (2 if drift < 0.28 else 1)
 				if noise.get_noise_2d(p.x * 0.6, p.z * 0.6 + 50.0) > 0.25:
@@ -1233,6 +1259,8 @@ func _capture() -> void:
 		["close", 5, 0.0, Vector2.ZERO],
 		["whole", 1, 0.0, Vector2.ZERO],
 	]
+	if specimen != "":
+		shots = [["specimen", zoom_i, 0.0, Vector2.ZERO], ["turned", zoom_i, 90.0, Vector2.ZERO], ["close", 5, 0.0, Vector2.ZERO]]
 	# Close-up on a fall if there is one.
 	var fall_at := Vector3.ZERO
 	if not falls.is_empty():
@@ -1254,11 +1282,11 @@ func _capture() -> void:
 		post.set_shader_parameter("blur_px", 0.0)
 		for _f in 3:
 			await RenderingServer.frame_post_draw
-		if s[0] == "corner":
+		if s[0] == "corner" or s[0] == "specimen":
 			get_viewport().get_texture().get_image().save_png(capture_dir.path_join("corner-raw.png"))
 		post.set_shader_parameter("grade", true)
-		post.set_shader_parameter("blur_px", 4.0)
-	var fj := FileAccess.open(capture_dir.path_join("emerged.json"), FileAccess.WRITE)
+		post.set_shader_parameter("blur_px", 4.0 if specimen == "" else 0.0)
+	var fj := FileAccess.open(capture_dir.path_join("specimen.json" if specimen != "" else "emerged.json"), FileAccess.WRITE)
 	fj.store_string(JSON.stringify(emerged, "  "))
 	fj.close()
 	print("corner: stills saved to ", capture_dir)
@@ -1300,3 +1328,84 @@ func _bench() -> void:
 	print("corner bench: video memory %.0f MB, engine memory %.0f MB" % [Performance.get_monitor(Performance.RENDER_VIDEO_MEM_USED) / 1048576.0, Performance.get_monitor(Performance.MEMORY_STATIC) / 1048576.0])
 	print("corner bench: video adapter ", RenderingServer.get_video_adapter_name(), " / ", RenderingServer.get_video_adapter_vendor())
 	get_tree().quit()
+
+
+# ---------------------------------------------------------------------------------------------
+# Specimens: one element alone
+
+
+## One rock or plant on a small plinth, nothing else from the world. Drawn by the same code
+## the corner uses, so what shows here is all the art the code has for it.
+func _build_specimen() -> void:
+	var parts := specimen.split(":")
+	var kind := parts[0]
+	var key := parts[1] if parts.size() > 1 else ""
+	env.background_color = Color(0.56, 0.56, 0.57)
+	# No tilt-shift: a specimen is looked at whole, in focus.
+	post.set_shader_parameter("blur_px", 0.0)
+	rng.seed = seed
+	var m := CELLS + 2
+	var zero := PackedFloat32Array()
+	zero.resize(m * m)
+	var hs := zero.duplicate()
+	var cs := zero.duplicate()
+	var gs := zero.duplicate()
+	var plinth := Color(0.62, 0.62, 0.62)
+	var plants := {"oak": [0.85, 1.0, 1.15], "willow": [0.7, 0.8, 0.9], "shrub": [0.8, 1.0, 1.2]}
+	if kind == "rock":
+		var cols: Dictionary = view.get_rock_colours()
+		if not cols.has(key):
+			push_error("specimen: no rock called %s; rocks are %s" % [key, cols.keys()])
+			get_tree().quit(1)
+			return
+		plinth = cols[key]
+		# A plain mound, so the ledges and boulders the corner code makes stand on their own.
+		var c := (m - 1) * 0.5
+		for z in m:
+			for x in m:
+				hs[z * m + x] = clampf(1.0 - Vector2(x - c, z - c).length() / (m * 0.5), 0.0, 1.0) * mound_m
+	elif kind == "plant" and key == "grass":
+		# Tufts at the sim's full cover, from dry (left) to lush (right).
+		for z in m:
+			for x in m:
+				cs[z * m + x] = 1.0
+				gs[z * m + x] = clampf(float(x - 1) / (m - 3), 0.0, 1.0)
+	elif kind == "plant" and plants.has(key):
+		pass
+	else:
+		push_error("specimen: nothing draws %s yet" % specimen)
+		emerged = {"specimen": specimen, "drawn": false}
+		get_tree().quit(1)
+		return
+	rock_img = Image.create(m, m, false, Image.FORMAT_RGB8)
+	rock_img.fill(plinth)
+	soil_img = rock_img
+	window = Vector2i.ZERO
+	_make_fine_grid(hs, zero, cs, gs, zero, zero)
+	var root := Node3D.new()
+	sub.add_child(root)
+	_build_ground(root)
+	if kind == "rock":
+		var none := PackedByteArray()
+		none.resize(CELLS * CELLS)
+		_build_boulders(root, CELLS, none)
+	elif key == "grass":
+		_build_scatter(root)
+	else:
+		var scales: Array = plants[key]
+		for k in scales.size():
+			var vox: Dictionary
+			match key:
+				"oak": vox = _tree(scales[k], LEAVES)
+				"willow": vox = _tree(scales[k], WILLOW_LEAVES)
+				_: vox = _bush(scales[k])
+			_place_voxels(root, vox, Vector3((k - 1) * 5.0, 0.0, (k - 1) * -1.0), rng.randf() * TAU)
+	emerged = {"specimen": specimen, "seed": seed, "mound_m": mound_m, "moss": moss, "drawn": stats.duplicate()}
+	print("specimen: ", JSON.stringify(emerged))
+	yaw_deg = 45.0
+	zoom_i = 2 if mound_m > 5.0 else 3
+	focus = Vector3(0, LEDGE if kind == "rock" else 1.5, 0)
+	_place_camera()
+	built = true
+	if capture_dir != "":
+		_capture.call_deferred()

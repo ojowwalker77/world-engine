@@ -304,6 +304,18 @@ impl ValleyView {
         s.rocks.iter().copied().collect()
     }
 
+    /// Each rock the land knows, by key, with the colour its faces are drawn in. Needs no world:
+    /// it is how a rock is drawn, for looking at one rock on its own.
+    #[func]
+    fn get_rock_colours(&self) -> VarDictionary {
+        let mut d = VarDictionary::new();
+        for r in we_world::land::Rock::ALL {
+            let [cr, cg, cb] = we_scene::rock_colour(r);
+            d.set(r.key(), Color::from_rgba8(cr, cg, cb, 255));
+        }
+        d
+    }
+
     /// Cells per side.
     #[func]
     fn get_size(&self) -> i64 {

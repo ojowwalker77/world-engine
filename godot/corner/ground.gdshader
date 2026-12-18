@@ -18,6 +18,8 @@ uniform vec3 soil : source_color = vec3(0.40, 0.27, 0.18);
 uniform sampler2D soil_tex : source_color, filter_linear, repeat_disable;
 uniform vec2 origin = vec2(-28.0);
 uniform float span = 56.0;
+// 0 draws stone faces bare, for looking at a rock on its own.
+uniform float moss_on = 1.0;
 
 varying vec3 wp;
 varying vec3 wn;
@@ -128,8 +130,8 @@ void fragment() {
 		float lip = 0.08 + 0.25 * vnoise(vec2(run * 3.0, 1.0));
 		float spot = hash(floor(vec2(run, wp.y) / 0.1));
 		// Moss: a ragged lip hanging from the top, and in the gaps near it.
-		if (below_top < lip) col = moss * (0.85 + 0.3 * spot);
-		else if (gap > 0.5 && below_top < lip + 0.7 && spot > 0.45) col = moss * 0.7;
+		if (moss_on > 0.5 && below_top < lip) col = moss * (0.85 + 0.3 * spot);
+		else if (moss_on > 0.5 && gap > 0.5 && below_top < lip + 0.7 && spot > 0.45) col = moss * 0.7;
 		// Darker toward the foot.
 		col *= mix(0.72, 1.0, smoothstep(0.0, 0.5, wp.y - UV.y));
 	} else {
