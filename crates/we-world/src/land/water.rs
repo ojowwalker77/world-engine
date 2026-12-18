@@ -328,10 +328,9 @@ pub fn water(land: &Land) -> Water {
     let level = (0..g.len())
         .map(|i| {
             std::array::from_fn(|m| {
-                let q = flow[i][m] as f64 / 1000.0;
                 let channel = kind[i] & (kind::STREAM | kind::POND) != 0;
-                let stream = if channel && q >= 0.002 {
-                    30.0 * q.powf(0.4)
+                let stream = if channel {
+                    crate::cell::stream_depth_cm(flow[i][m])
                 } else {
                     0.0
                 };

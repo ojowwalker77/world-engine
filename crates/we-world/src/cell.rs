@@ -36,7 +36,11 @@ pub fn stays_green(land: &Land, i: usize) -> bool {
 /// trickle that does not cover the bed.
 pub fn stream_depth_cm(flow_l_s: u32) -> f64 {
     let m3 = flow_l_s as f64 / 1000.0;
-    if m3 > 0.002 { 30.0 * m3.powf(0.4) } else { 0.0 }
+    if m3 >= 0.002 {
+        30.0 * m3.powf(0.4)
+    } else {
+        0.0
+    }
 }
 
 /// What a cell is on a given day, in plain terms.
@@ -54,13 +58,18 @@ pub struct Cell {
     pub table_cm: f64,
     /// Water [`kind`] flags.
     pub kind: u8,
-    /// Water standing or running over the ground this month, cm: a pond's depth or the
-    /// stream's, before any flood.
+    /// Water standing or running over the ground this month, cm: the land's water level
+    /// (a pond's depth or the stream's), before any flood.
     pub water_cm: f64,
     /// Flood water on top of that today, cm.
     pub flood_cm: f64,
     /// Snow lying, mm of water.
     pub snow_mm: f64,
+    /// Ice on the water today, cm. Only means something where there is water: see
+    /// [`Cell::ice_on_water_cm`].
+    pub ice_cm: f64,
+    /// Wind near the ground on this cell today, m/s.
+    pub wind_ms: f64,
     /// Air temperature today, °C.
     pub temp_c: f64,
     /// Fire: 0 unburnt, 255 burning now, otherwise days since it burned.
@@ -90,9 +99,11 @@ impl Cell {
             humus: soil.humus[i] as f64 / 10.0,
             table_cm: water.table[i] as f64,
             kind: water.kind[i],
-            water_cm: (water.depth[i] as f64).max(stream_depth_cm(water.flow[i][month])),
+            water_cm: water.level[i][month] as f64,
             flood_cm: weather.map_or(0.0, |w| w.flood.get(i).copied().unwrap_or(0) as f64),
             snow_mm: weather.map_or(0.0, |w| w.snow[i] as f64),
+            ice_cm: weather.map_or(0.0, |w| w.ice[i] as f64),
+            wind_ms: weather.map_or(0.0, |w| w.wind_here[i] as f64 / 10.0),
             temp_c: weather.map_or(15.0, |w| w.temperature as f64 / 10.0),
             burn: weather.map_or(0, |w| w.burn[i]),
             roots_wet: plants.map(|p| p.wetness(i).clamp(0.0, 1.0)),
@@ -123,6 +134,15 @@ impl Cell {
         table.max(marsh).max(roots).max(under)
     }
 
+    /// Ice lying on water over the ground, cm (0 where there is no water to hold it).
+    pub fn ice_on_water_cm(&self) -> f64 {
+        if self.water_over_cm() > 0.0 {
+            self.ice_cm
+        } else {
+            0.0
+        }
+    }
+
     pub fn is_burning(&self) -> bool {
         self.burn == 255
     }
@@ -138,5 +158,39 @@ mod tests {
         let d = stream_depth_cm(50);
         assert!((9.0..12.0).contains(&d), "{d}");
         assert!(stream_depth_cm(500) > 2.0 * d);
+    }
+
+    #[test]
+    fn reads_water_ice_and_wind_from_the_sim() {
+        use crate::land::{LandConfig, LandPlugin};
+        use crate::weather::{Calendar, WeatherPlugin};
+        use we_core::prelude::*;
+        let mut sim: Sim<NoGame> = SimBuilder::new(3)
+            .add_plugin(LandPlugin {
+                config: LandConfig {
+                    size: 32,
+                    erosion_steps: 20,
+                    ..LandConfig::default()
+                },
+            })
+            .add_plugin(WeatherPlugin {
+                calendar: Calendar { ticks_per_day: 1 },
+            })
+            .build();
+        for _ in 0..40 {
+            sim.step();
+        }
+        let land = sim.world().resource::<Land>();
+        let w = sim.world().resource::<Weather>();
+        let m = w.month as usize % 12;
+        for i in 0..land.rock.len() {
+            let c = Cell::at(land, Some(w), None, i);
+            assert_eq!(c.water_cm, land.water.level[i][m] as f64);
+            assert_eq!(c.ice_cm, w.ice[i] as f64);
+            assert_eq!(c.wind_ms, w.wind_here[i] as f64 / 10.0);
+            if c.water_over_cm() == 0.0 {
+                assert_eq!(c.ice_on_water_cm(), 0.0);
+            }
+        }
     }
 }
