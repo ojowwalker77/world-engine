@@ -4,6 +4,7 @@
 use we_world::land::rock::deposit;
 use we_world::land::water::kind;
 use we_world::land::{Land, Rock};
+use we_world::life::plants::{FULL, Kind, Plants};
 
 fn crc32(d: &[u8]) -> u32 {
     let mut c = 0xffff_ffffu32;
@@ -210,5 +211,47 @@ pub fn soil(l: &Land) -> Vec<u8> {
         } else {
             ramp(&stops, s.fertility[i] as f64 / 200.0)
         }
+    })
+}
+
+/// Plants from above: bare ground pale, grass green (gold when dry), reeds teal, scrub olive,
+/// oak dark green, willow silver-green, open water blue, burnt ground charcoal.
+pub fn plants(l: &Land, p: &Plants, burn: Option<&[u8]>) -> Vec<u8> {
+    let full = FULL as f64;
+    let mix = |a: [f64; 3], b: [f64; 3], t: f64| {
+        let t = t.clamp(0.0, 1.0);
+        [0, 1, 2].map(|c| a[c] * (1.0 - t) + b[c] * t)
+    };
+    paint(l, |i| {
+        let w = &l.water;
+        if w.is(i, kind::POND) || (w.is(i, kind::STREAM) && w.depth[i] > 5) {
+            return [60.0, 110.0, 190.0];
+        }
+        let mut c = if l.soil.depth[i] == 0 {
+            [168.0, 164.0, 158.0]
+        } else {
+            [204.0, 186.0, 150.0]
+        };
+        let grass = p.get(Kind::Grass, i) as f64 / full;
+        let reed = p.get(Kind::Reed, i) as f64 / full;
+        let dry = p.dry[i] as f64 / 255.0;
+        let green = mix([112.0, 166.0, 72.0], [214.0, 184.0, 104.0], dry);
+        c = mix(c, green, grass);
+        c = mix(c, [72.0, 150.0, 120.0], reed);
+        c = mix(c, [110.0, 118.0, 56.0], p.get(Kind::Shrub, i) as f64 / full * 0.9);
+        let oak = p.get(Kind::Oak, i) as f64 / full;
+        let willow = p.get(Kind::Willow, i) as f64 / full;
+        c = mix(c, [38.0, 82.0, 40.0], oak * 0.95);
+        c = mix(c, [150.0, 186.0, 140.0], willow * 0.95);
+        if let Some(b) = burn {
+            let b = b[i];
+            if b == 255 {
+                return [240.0, 90.0, 30.0];
+            }
+            if b > 0 {
+                c = mix(c, [50.0, 44.0, 40.0], 1.0 - b as f64 / 240.0);
+            }
+        }
+        c
     })
 }
