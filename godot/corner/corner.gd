@@ -10,7 +10,8 @@ extends Control
 ## pixels, a tilt-shift blur, a glow and a golden grade.
 ##
 ## Keys: Q/E turn, mouse wheel or +/- zoom, drag or WASD to pan, G toggle the grade and blur,
-## F toggle the frame-rate readout.
+## F toggle the frame-rate readout, [ and ] step a day (with shift, a month), N jump to the next
+## weather event, H show the land inputs to grow a new land from.
 ##
 ## Command line (after `--`): `--seed N`, `--day N`, `--capture DIR` saves stills and quits,
 ## `--bench SECONDS` pans the camera for that long with vsync off and prints frame times.
@@ -88,6 +89,11 @@ var zoom_i := 3
 var focus := Vector3.ZERO
 var dragging := false
 var built := false
+var corner_root: Node3D            ## everything the corner built for the shown day
+var keep_window := false           ## stepping through days keeps the same corner and camera
+var hud: Label                     ## the date, weather and what lies in this corner
+var panel: PanelContainer          ## land inputs, to rebuild the land from them
+var busy := false
 var fps_label: Label
 var stats := {}
 var rng := RandomNumberGenerator.new()
@@ -142,6 +148,8 @@ func _ready() -> void:
 	view.start_valley()
 	_build_render()
 	get_viewport().size_changed.connect(_fit)
+	if capture_dir == "" and bench_s <= 0.0:
+		_build_controls()
 
 
 func _process(delta: float) -> void:
@@ -314,6 +322,15 @@ func _unhandled_input(e: InputEvent) -> void:
 				post.set_shader_parameter("blur_px", 0.0 if on else EDGE_BLUR)
 			KEY_F:
 				fps_label.visible = not fps_label.visible
+			KEY_BRACKETRIGHT, KEY_PERIOD:
+				_go_to_day(day + (30 if e.shift_pressed else 1))
+			KEY_BRACKETLEFT, KEY_COMMA:
+				_go_to_day(day - (30 if e.shift_pressed else 1))
+			KEY_N:
+				_next_event()
+			KEY_H, KEY_TAB:
+				if panel != null:
+					panel.visible = not panel.visible
 
 
 func _zoom(d: int) -> void:
@@ -358,7 +375,8 @@ func _build_corner() -> void:
 	trees.resize(n * n)
 	for i in n * n:
 		trees[i] = oak[i] + willow[i]
-	window = _choose_window(n, heights, frame, trees, springs)
+	if not keep_window:
+		window = _choose_window(n, heights, frame, trees, springs)
 	print("corner: cells ", window, " to ", window + Vector2i(CELLS, CELLS), ", day ", day, " ", view.get_day(day).get("month_name"))
 
 	# Sample the sim fields over the window, one sim cell of margin for the fine grid's blending.
@@ -401,6 +419,7 @@ func _build_corner() -> void:
 
 	var root := Node3D.new()
 	sub.add_child(root)
+	corner_root = root
 	_build_ground(root)
 	var current: PackedByteArray = view.get_current(day)
 	var speeds := _sample(n, func(i): return current[i] / 255.0)
@@ -445,6 +464,9 @@ func _build_corner() -> void:
 	print("corner: ", stats)
 	print("corner emerged: ", JSON.stringify(emerged))
 
+	_update_hud()
+	if keep_window:
+		return
 	# Look up the slope: the camera stands downhill, so ledge faces turn toward it.
 	var a := rad_to_deg(atan2(uphill.x, uphill.y))
 	yaw_deg = 45.0 + 90.0 * round((a + 180.0 - 45.0) / 90.0)
@@ -2286,3 +2308,151 @@ func _build_specimen() -> void:
 	built = true
 	if capture_dir != "":
 		_capture.call_deferred()
+
+
+# ---------------------------------------------------------------------------------------------
+# Controls: step through days, jump to the next weather event, rebuild the land from new inputs.
+
+
+func _go_to_day(d: int) -> void:
+	if busy or not built or specimen != "":
+		return
+	day = maxi(0, d)
+	_rebuild_corner(true)
+
+
+## Days ahead until the sim's weather says something happened (fire, flood, storm, quake...).
+func _next_event() -> void:
+	if busy or not built:
+		return
+	busy = true
+	hud.text = "Looking ahead for the next weather event..."
+	await get_tree().process_frame
+	var d := day + 1
+	var t0 := Time.get_ticks_msec()
+	while d < day + 720 and Time.get_ticks_msec() - t0 < 20000:
+		while view.get_days_recorded() <= d and Time.get_ticks_msec() - t0 < 20000:
+			view.request_days(mini(400, d + 1 - view.get_days_recorded()))
+			OS.delay_msec(10)
+		var info: Dictionary = view.get_day(d)
+		if (info.get("events", []) as Array).size() > 0:
+			break
+		d += 1
+	busy = false
+	_go_to_day(d)
+
+
+func _rebuild_corner(same_place: bool) -> void:
+	busy = true
+	hud.text = "Building day %d..." % day
+	await get_tree().process_frame
+	await get_tree().process_frame
+	if corner_root != null:
+		corner_root.queue_free()
+		corner_root = null
+	stats = {}
+	spring_cols = {}
+	keep_window = same_place
+	_build_corner()
+	keep_window = false
+	busy = false
+
+
+func _update_hud() -> void:
+	if hud == null:
+		return
+	var d: Dictionary = view.get_day(day)
+	var lines := []
+	lines.append("Year %d, %s %d   (day %d)" % [d.get("year", 0), d.get("month_name", ""), d.get("day_of_month", 0), day])
+	var w := "%.1f C, rain %.1f mm, wind %.0f km/h" % [d.get("temperature", 0.0), d.get("rain", 0.0), d.get("wind", 0.0)]
+	if bool(d.get("drought", false)):
+		w += ", drought (%d dry days)" % d.get("dry_days", 0)
+	lines.append(w)
+	var ev: Array = d.get("events", [])
+	if ev.size() > 0:
+		lines.append("Today: " + ", ".join(ev))
+	var water: Dictionary = emerged.get("corner_water_cells", {})
+	var here := []
+	for k in ["open", "marsh", "dry_bed", "salt", "spring"]:
+		if int(water.get(k, 0)) > 0:
+			here.append("%s %d" % [k.replace("_", " "), water[k]])
+	if here.size() > 0:
+		lines.append("Water cells here: " + ", ".join(here))
+	var lv: Vector2 = leaves.get("oak", Vector2(1, 0))
+	lines.append("Oak leaves %d%%%s" % [int(lv.x * 100.0), ", turning" if lv.y > 0.5 else ""])
+	lines.append("[ ]  day    shift+[ ]  month    N  next weather event    H  land inputs")
+	hud.text = "\n".join(lines)
+
+
+const INPUTS := [
+	["seed", "Seed", 1, 50, 3],
+	["rain_mm", "Rain, mm a year", 100, 2000, 650],
+	["relief_m", "Relief, m", 5, 120, 14],
+	["latitude", "Latitude", 0, 70, 32],
+	["upstream_ha", "Water from upstream, ha", 0, 2000, 300],
+	["erodibility_pct", "Erodibility, %", 10, 300, 100],
+]
+
+
+func _build_controls() -> void:
+	hud = Label.new()
+	hud.position = Vector2(16, 44)
+	hud.add_theme_color_override("font_color", Color(1, 1, 1))
+	hud.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.8))
+	hud.add_theme_constant_override("shadow_offset_x", 1)
+	hud.add_theme_constant_override("shadow_offset_y", 1)
+	hud.text = "Growing the land..."
+	add_child(hud)
+
+	panel = PanelContainer.new()
+	panel.visible = false
+	panel.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	panel.position = Vector2(-340, 16)
+	panel.custom_minimum_size = Vector2(320, 0)
+	add_child(panel)
+	var box := VBoxContainer.new()
+	panel.add_child(box)
+	var title := Label.new()
+	title.text = "Land inputs (the sim grows the land from these)"
+	title.autowrap_mode = TextServer.AUTOWRAP_WORD
+	box.add_child(title)
+	var sliders := {}
+	for inp in INPUTS:
+		var row := Label.new()
+		box.add_child(row)
+		var sl := HSlider.new()
+		sl.min_value = inp[2]
+		sl.max_value = inp[3]
+		sl.step = 1
+		var cur: int = seed if inp[0] == "seed" else int(land_inputs.get(inp[0], view.get(inp[0]) if int(view.get(inp[0])) >= 0 else inp[4]))
+		sl.value = cur
+		row.text = "%s: %d" % [inp[1], cur]
+		sl.value_changed.connect(func(v): row.text = "%s: %d" % [inp[1], int(v)])
+		box.add_child(sl)
+		sliders[inp[0]] = sl
+	var go := Button.new()
+	go.text = "Grow this land"
+	go.pressed.connect(func(): _regrow(sliders))
+	box.add_child(go)
+	# Keep the panel pinned to the right edge.
+	get_viewport().size_changed.connect(func(): panel.position = Vector2(get_viewport_rect().size.x - 340, 16))
+	panel.position = Vector2(get_viewport_rect().size.x - 340, 16)
+
+
+func _regrow(sliders: Dictionary) -> void:
+	if busy:
+		return
+	seed = int(sliders["seed"].value)
+	view.set("seed", seed)
+	for k in sliders:
+		if k != "seed":
+			land_inputs[k] = int(sliders[k].value)
+			view.set(k, land_inputs[k])
+	if corner_root != null:
+		corner_root.queue_free()
+		corner_root = null
+	stats = {}
+	spring_cols = {}
+	built = false
+	hud.text = "Growing the land (a few seconds)..."
+	view.start_valley()
