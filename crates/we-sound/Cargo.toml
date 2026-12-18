@@ -1,0 +1,11 @@
+[package]
+name = "we-sound"
+description = "Sound worked out from the world: what moves, what it touches, and the air in between."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+we-world.workspace = true

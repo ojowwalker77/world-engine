@@ -1,0 +1,91 @@
+//! Golden look: two years of what a view is handed (the scene, every day's frame and stands)
+//! must hash the same on every machine and after every change that means to leave the look
+//! alone. If a change is meant to move how something looks, update the constant in the same
+//! commit and say why.
+
+use we_core::prelude::*;
+use we_scene::{History, Scene};
+use we_world::land::{Land, LandConfig, LandPlugin};
+use we_world::life::plants::{Plants, PlantsConfig, PlantsPlugin};
+use we_world::weather::{Calendar, Weather, WeatherEvent, WeatherPlugin};
+
+fn run(seed: u64, days: u32) -> (Scene, History) {
+    let mut sim: Sim<NoGame> = SimBuilder::new(seed)
+        .add_plugin(LandPlugin {
+            config: LandConfig {
+                size: 48,
+                erosion_steps: 30,
+                // Wet enough to flood, with dry summers that burn.
+                rain_mm: 1100,
+                ..LandConfig::default()
+            },
+        })
+        .add_plugin(WeatherPlugin {
+            calendar: Calendar { ticks_per_day: 1 },
+        })
+        .add_plugin(PlantsPlugin {
+            config: PlantsConfig { spin_up_years: 10 },
+        })
+        .build();
+    let scene = Scene::new(sim.world().resource::<Land>());
+    let mut h = History::default();
+    for _ in 0..days {
+        sim.step();
+        h.record(
+            sim.world().resource::<Weather>(),
+            sim.world().get_resource::<Plants>(),
+        );
+    }
+    (scene, h)
+}
+
+fn hash(scene: &Scene, h: &History) -> String {
+    let mut s = StateHasher::new();
+    for v in &scene.height {
+        s.write(&v.to_le_bytes());
+    }
+    for c in scene.top.iter().chain(&scene.side) {
+        s.write(c);
+    }
+    s.write(&scene.cover);
+    for (&o, &w) in scene.outcrop.iter().zip(&scene.wet) {
+        s.u8(o as u8 | (w as u8) << 1);
+    }
+    for (w, c) in scene.water.iter().zip(&scene.current) {
+        s.write(w);
+        s.write(c);
+    }
+    s.write(&scene.season_green);
+    for d in &h.days {
+        s.write(&scene.frame(d));
+        for st in scene.stands(d) {
+            s.u32(st.cell);
+            s.u8(st.kind as u8);
+            s.u8(st.size);
+        }
+        s.u32(d.flood_cm);
+        s.write(&d.snow.iter().collect::<Vec<_>>());
+    }
+    format!("{:016x}", s.finish())
+}
+
+#[test]
+fn golden_look() {
+    let (scene, h) = run(5, 720);
+    // The run has to hold the weather whose looks this guards.
+    let has = |f: &dyn Fn(&WeatherEvent) -> bool| h.days.iter().any(|d| d.events.iter().any(f));
+    assert!(
+        has(&|e| matches!(e, WeatherEvent::Flood { .. })),
+        "no flood"
+    );
+    assert!(
+        has(&|e| matches!(e, WeatherEvent::LightningStrike { .. })),
+        "no lightning"
+    );
+    assert!(h.days.iter().any(|d| d.burning > 0), "no fire");
+    assert_eq!(hash(&scene, &h), GOLDEN_LOOK);
+}
+
+// Moved when the land's water got a level per month, springs were drawn, and snow, ice and
+// meltwater came (merged with floods per cell).
+const GOLDEN_LOOK: &str = "e51327700357dc2a";
