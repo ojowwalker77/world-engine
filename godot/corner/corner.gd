@@ -115,6 +115,9 @@ var quake_live := 0.0              ## seconds of shaking left from today's quake
 var fps_label: Label
 var ui_scale := 1.0                  ## screen points to pixels, for the text and controls
 var stats := {}
+var ruler := false                 ## --ruler: stand a 1.7 m figure and a banded pole by each kind
+var measured := {}                 ## kind -> [[where, height m, width m], ..] of what was drawn
+var ruler_at := {}                 ## kind -> where its ruler stands
 var rng := RandomNumberGenerator.new()
 
 
@@ -145,6 +148,7 @@ func _ready() -> void:
 			"--burn": burn_code = int(args[i + 1])
 			"--flood": flood_cm = int(args[i + 1])
 			"--mag": quake_mag = int(args[i + 1])
+			"--ruler": ruler = true
 	if not ClassDB.class_exists("ValleyView"):
 		var l := Label.new()
 		l.text = "The world-engine library is not built yet.\n\nFrom the repo root run:\n  ./scripts/valley.sh\n\nthen open this project again."
@@ -461,6 +465,7 @@ func _build_corner() -> void:
 	for z in m:
 		for x in m:
 			var ri := clampi(window.y - 1 + z, 0, n - 1) * n + clampi(window.x - 1 + x, 0, n - 1)
+			# R: the share of the cell reeds hold; G: their stand's mean age, years / 255.
 			reed_img.set_pixel(x, z, Color(reed_cells[ri] / 255.0 if ri < reed_cells.size() else 0.0, 0, 0))
 	var cs := _sample(n, func(i): return frame[i * 4] / 255.0)
 	var gs := _sample(n, func(i): return frame[i * 4 + 3] / 255.0)
@@ -489,6 +494,9 @@ func _build_corner() -> void:
 	if not bare:
 		_build_scatter(root, cs, _sample(n, func(i): return float(outcrop[i])))
 	_build_live_events(root, n, frame)
+	_report_sizes()
+	if ruler:
+		_build_rulers(root)
 	var t4 := Time.get_ticks_msec()
 	print("corner: sim %d ms, fields %d ms, ground+water %d ms, plants+scatter %d ms" % [t_sim, t2 - t1, t3 - t2, t4 - t3])
 	# What emerged, map-wide and in this corner, for labelling stills.
@@ -1441,6 +1449,7 @@ func _build_trees(root: Node3D, n: int, oak: PackedFloat32Array, willow: PackedF
 				"willow": vox = _season(_tree(rng.randf_range(0.7, 0.9), WILLOW_LEAVES), "willow")
 				_: vox = _bush(rng.randf_range(0.8, 1.2))
 			_place_voxels(root, vox, p, rng.randf() * TAU)
+			_measure_voxels(s[3], vox, p)
 			count += 1
 		stats[s[3]] = "%d of %d wanted" % [count, want]
 
@@ -1481,7 +1490,9 @@ func _build_boulders(root: Node3D, n: int, outcrop: PackedByteArray) -> void:
 			stones += 1
 	for s in spots:
 		s.y = _height_at(s) - 0.05
-		_place_voxels(root, _boulder(rng.randf_range(3.0, 6.0), _img_at(rock_img, s), _snow_at(s)), s, 0.0)
+		var bv := _boulder(rng.randf_range(3.0, 6.0), _img_at(rock_img, s), _snow_at(s))
+		_place_voxels(root, bv, s, 0.0)
+		_measure_voxels("boulder", bv, s)
 	stats["boulders"] = spots.size() + stones
 
 
@@ -1669,11 +1680,14 @@ func _build_scatter(root: Node3D, grass: PackedFloat32Array, rock := PackedFloat
 			var shallow := wet[i] == 0 or bank_d[i] < 0.3
 			if shallow and reed_patch < rd and _snow_at(p) < 25.0 and rng.randf() < 0.45:
 				for _k in rng.randi_range(1, 2):
+					# The stand's age sets how tall its shoots grow (the sim's growth curve);
+					# stems in a stand differ.
 					var tall := rng.randf_range(0.7, 1.5) * (0.6 + 0.4 * rd)
 					var base := h + (WATER_DEPTH if wet[i] == 1 else 0.0) * 0.0
 					var q := p + Vector3(rng.randf_range(-0.12, 0.12), base + tall * 0.5, rng.randf_range(-0.12, 0.12))
 					var lean := Basis(Vector3(rng.randf_range(-1, 1), 0, rng.randf_range(-1, 1)).normalized(), rng.randf_range(0.0, 0.18))
 					reed_xf.append(Transform3D(lean * Basis.from_scale(Vector3(0.035, tall, 0.035)), q))
+					_measure("reed", Vector3(q.x, base, q.z), tall, 0.035)
 					reed_s.append(Color(tall * 0.5, tall, 1.0, 1.0))
 					var rc := REED.lerp(Color(0.66, 0.62, 0.36), rng.randf() * 0.5) * (0.85 + 0.3 * rng.randf())
 					rc.a = 1.0
@@ -1728,6 +1742,7 @@ func _build_scatter(root: Node3D, grass: PackedFloat32Array, rock := PackedFloat
 					var tall := height * rng.randf_range(0.93, 1.07)
 					var q := p + Vector3(rng.randf_range(-0.12, 0.12), h + tall * 0.5, rng.randf_range(-0.12, 0.12))
 					tuft_xf.append(Transform3D(Basis.from_scale(Vector3(w, tall, w)), q))
+					_measure("grass", Vector3(q.x, h, q.z), tall, w)
 					tuft_s.append(Color(tall * 0.5, tall, 0.7, 1.0))
 					tuft_c.append(blade)
 			# Flowers in drifts.
@@ -1764,6 +1779,8 @@ func _capture() -> void:
 		["close", 5, 0.0, Vector2.ZERO],
 		["whole", 1, 0.0, Vector2.ZERO],
 	]
+	for kind in ruler_at:
+		shots.append(["ruler-" + kind, 4, 0.0, Vector2.ZERO])
 	if specimen != "":
 		shots = [["specimen", zoom_i, 0.0, Vector2.ZERO], ["turned", zoom_i, 90.0, Vector2.ZERO], ["close", 5, 0.0, Vector2.ZERO]]
 	# Close-up on a fall if there is one.
@@ -1778,6 +1795,8 @@ func _capture() -> void:
 		focus = base_focus
 		if s[0] == "close" and not falls.is_empty():
 			focus = fall_at
+		if s[0].begins_with("ruler-"):
+			focus = ruler_at[s[0].trim_prefix("ruler-")]
 		_place_camera()
 		for _f in 8:
 			await RenderingServer.frame_post_draw
@@ -2828,3 +2847,83 @@ func _ground_and_water_from_levels(raw: PackedFloat32Array, tier: PackedInt32Arr
 				if wet[j] == 1 and surf[j] < surf[i] - 0.4:
 					out.append(Vector2i(x + d.x, z + d.y))
 	return out
+
+
+# ---------------------------------------------------------------------------------------------
+# Measuring: what size each kind was drawn at, and a figure and pole to check it by eye
+
+
+func _measure(kind: String, at: Vector3, height: float, width: float) -> void:
+	if not measured.has(kind):
+		measured[kind] = []
+	measured[kind].append([at, height, width])
+
+
+## A voxel model's drawn height above its foot and its widest span, metres.
+func _measure_voxels(kind: String, vox: Dictionary, at: Vector3) -> void:
+	var lo := Vector3i(1 << 20, 1 << 20, 1 << 20)
+	var hi := -lo
+	for k in vox:
+		lo = Vector3i(mini(lo.x, k.x), mini(lo.y, k.y), mini(lo.z, k.z))
+		hi = Vector3i(maxi(hi.x, k.x), maxi(hi.y, k.y), maxi(hi.z, k.z))
+	if vox.is_empty():
+		return
+	_measure(kind, at, (hi.y + 0.5) * VOX, (maxi(hi.x - lo.x, hi.z - lo.z) + 1) * VOX)
+
+
+## Smallest, middle and largest height and width of each kind, metres, into the stats.
+func _report_sizes() -> void:
+	var out := {}
+	for kind in measured:
+		var hs: Array = measured[kind].map(func(m): return m[1])
+		var ws: Array = measured[kind].map(func(m): return m[2])
+		hs.sort()
+		ws.sort()
+		out[kind] = "n %d, tall %.2f / %.2f / %.2f m, wide %.2f / %.2f / %.2f m" % [hs.size(),
+			hs[0], hs[hs.size() / 2], hs[-1], ws[0], ws[ws.size() / 2], ws[-1]]
+	stats["sizes_m"] = out
+	print("corner sizes (smallest / middle / largest): ", JSON.stringify(out, "  "))
+
+
+## Beside the middle-sized one of each kind: a 1.7 m person and a pole banded every half metre
+## (red and white, a dark band at each whole metre), as tall as the next whole metre above it.
+func _build_rulers(root: Node3D) -> void:
+	var box := BoxMesh.new()
+	box.size = Vector3.ONE
+	var parts: Array = []  # [centre, size, colour]
+	for kind in ["reed", "grass", "shrub", "oak", "willow", "boulder"]:
+		if not measured.has(kind):
+			continue
+		var list: Array = measured[kind].duplicate()
+		list.sort_custom(func(a, b): return a[1] < b[1])
+		var m: Array = list[list.size() / 2]
+		var at: Vector3 = m[0]
+		var side: Vector3 = Vector3(1, 0, 1).normalized() * (float(m[2]) * 0.5 + 0.6)
+		var foot: Vector3 = at + side
+		foot.y = maxf(_height_at(foot), at.y)
+		ruler_at[kind] = foot
+		# The pole.
+		var top: float = maxf(ceilf(float(m[1])), 1.0)
+		var b := 0
+		while b * 0.5 < top:
+			var col := Color(0.85, 0.12, 0.1) if b % 2 == 0 else Color(0.97, 0.97, 0.95)
+			parts.append([foot + Vector3(0, b * 0.5 + 0.25, 0), Vector3(0.08, 0.5, 0.08), col])
+			if b % 2 == 1:
+				parts.append([foot + Vector3(0, b * 0.5 + 0.5, 0), Vector3(0.14, 0.03, 0.14), Color(0.1, 0.1, 0.1)])
+			b += 1
+		# The person, 1.7 m: legs, body, head, arms; a step past the pole.
+		var me: Vector3 = foot + side.normalized() * 0.45
+		me.y = maxf(_height_at(me), at.y)
+		var blue := Color(0.15, 0.35, 0.95)
+		parts.append([me + Vector3(-0.08, 0.43, 0), Vector3(0.12, 0.86, 0.14), Color(0.2, 0.2, 0.3)])
+		parts.append([me + Vector3(0.08, 0.43, 0), Vector3(0.12, 0.86, 0.14), Color(0.2, 0.2, 0.3)])
+		parts.append([me + Vector3(0, 1.18, 0), Vector3(0.36, 0.64, 0.2), blue])
+		parts.append([me + Vector3(-0.23, 1.15, 0), Vector3(0.09, 0.6, 0.1), blue])
+		parts.append([me + Vector3(0.23, 1.15, 0), Vector3(0.09, 0.6, 0.1), blue])
+		parts.append([me + Vector3(0, 1.59, 0), Vector3(0.2, 0.22, 0.2), Color(0.8, 0.6, 0.45)])
+	var xf: Array = []
+	var cols: Array = []
+	for p in parts:
+		xf.append(Transform3D(Basis.from_scale(p[1]), p[0]))
+		cols.append(p[2])
+	_multimesh(root, box, xf, cols, true, "res://corner/voxel.gdshader")
