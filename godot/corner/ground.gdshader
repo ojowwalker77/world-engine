@@ -36,29 +36,6 @@ uniform vec3 tephra : source_color = vec3(0.66, 0.64, 0.60);
 uniform vec3 tephra_dark : source_color = vec3(0.42, 0.41, 0.40);
 uniform vec3 rust : source_color = vec3(0.55, 0.34, 0.20);
 
-// The land around the corner, from farther off (set by the corner on that ground only): smooth
-// whole-map fields in place of 4 m cells. far_field_tex: R cover, G greenness, B dry stream bed,
-// A wet ground. far_shape_tex: R, G the slope along x and z (0.5 level, a unit is 4 of rise per
-// run), B how far the ground lies in a hollow (over 0.5) or on a ridge (under). canopy_tex: how
-// much of the cell trees and scrub cover.
-uniform float far_on = 0.0;
-// 1 on the land around the corner, whose stream beds come in 4 m cells: they are drawn from the
-// smooth field at every zoom, so they wind instead of stepping.
-uniform float far_mesh = 0.0;
-// Where the whole-map fields lie: the map's north-west corner and its side, metres.
-uniform vec2 far_origin = vec2(0.0);
-uniform float far_span = 1.0;
-uniform sampler2D far_field_tex : filter_linear, repeat_disable;
-uniform sampler2D far_shape_tex : filter_linear, repeat_disable;
-uniform sampler2D canopy_tex : filter_linear, repeat_disable;
-// Where tree shade falls from a tree, metres (away from the sun), and how dark (0 no sun).
-uniform vec2 shadow_off = vec2(0.0);
-uniform float shadow_on = 1.0;
-// Slopes are lit this many times steeper than they are, so low hills still read from far off.
-uniform float relief_gain = 2.0;
-uniform vec3 sand : source_color = vec3(0.95, 0.82, 0.56);
-uniform vec3 canopy_floor : source_color = vec3(0.30, 0.32, 0.12);
-
 varying vec3 wp;
 varying vec3 wn;
 varying flat float kind;
@@ -284,91 +261,15 @@ vec3 grass_top(vec3 c) {
 	return col;
 }
 
-// The ground's slope from the smooth field, lit `gain` times steeper than it is.
-vec3 far_nrm(float gain) {
-	vec2 g = (texture(far_shape_tex, (wp.xz - far_origin) / far_span).rg - 0.5) * 4.0;
-	return normalize(vec3(-g.x * gain, 1.0, -g.y * gain));
-}
-
-// A sand river (`stream`, the smooth dry-stream-bed field): its pale bed down the middle of the
-// stream cells, cut banks either side.
-vec3 sand_river(vec3 col, float stream, vec3 ground) {
-	float line = smoothstep(0.52, 0.72, stream);
-	float bank = smoothstep(0.22, 0.42, stream) * (1.0 - line);
-	col *= 1.0 - 0.22 * bank;
-	return mix(col, mix(ground, sand, 0.6), line);
-}
-
-// The ground from farther off, where a 4 m cell is a pixel or three: colour from the smooth
-// fields, a quiet clump texture a few pixels wide, the hollows shaded and the ridges caught by
-// light, sand rivers as thin pale threads between darker banks, and the trees' shade on the
-// ground. `nrm` is the slope to light it by, steeper than the land so its shape reads.
-vec3 far_top(out vec3 nrm, float gain) {
-	vec2 uv = (wp.xz - far_origin) / far_span;
-	vec4 f = texture(far_field_tex, uv);
-	vec4 sh = texture(far_shape_tex, uv);
-	nrm = far_nrm(gain);
-	float hollow = (sh.b - 0.5) * 2.0;
-	// Patches bigger than the sim's cells: many pixels wide at every zoom, so they never flicker.
-	float patch = vnoise(wp.xz / 13.0) * 0.6 + vnoise(wp.xz / 41.0) * 0.4;
-	vec3 base = mix(dry_grass, lush_grass, clamp(f.g * 1.1 - 0.05, 0.0, 1.0));
-	base = mix(base, gold, smoothstep(0.6, 0.85, patch) * 0.25);
-	base = mix(base, deep_grass, smoothstep(0.42, 0.2, patch) * 0.3 + f.a * 0.45);
-	// A whole hillside of one grass is less vivid than a tuft of it.
-	base = mix(base, vec3(dot(base, vec3(0.3, 0.55, 0.15))), 0.22);
-	vec3 ground = texture(soil_tex, (wp.xz - origin) / span).rgb;
-	vec3 col = mix(base, ground, smoothstep(0.5, 0.08, f.r + (patch - 0.5) * 0.3));
-	// Clumps three pixels or more across, faint: texture without static.
-	col *= mix(1.0, grass_clump(wp.xz, max(0.45, px_m * 3.0)), 0.55);
-	// Hollows hold shade (and keep it green), ridges catch the light.
-	col *= 1.0 - 0.28 * smoothstep(0.0, 0.8, hollow);
-	col = mix(col, col * vec3(0.8, 0.95, 0.9), 0.5 * smoothstep(0.0, 0.8, hollow));
-	col *= 1.0 + 0.12 * smoothstep(0.0, 0.8, -hollow);
-	col = sand_river(col, f.b, ground);
-	// Under the trees the ground is shaded and leafy; beside them, away from the sun, their shade.
-	float cv = texture(canopy_tex, uv).r;
-	col = mix(col, canopy_floor, smoothstep(0.25, 0.75, cv) * 0.55);
-	float shade = max(texture(canopy_tex, (wp.xz + shadow_off * 0.5 - far_origin) / far_span).r,
-		texture(canopy_tex, (wp.xz + shadow_off - far_origin) / far_span).r);
-	col *= 1.0 - 0.4 * smoothstep(0.1, 0.45, shade) * shadow_on;
-	return col;
-}
-
 void fragment() {
 	vec3 c = COLOR.rgb;
-	if (far_mesh > 0.5 && kind < 0.6) {
-		// Cover, greenness and wetness from the smooth fields, so bare patches wind with the
-		// land instead of showing the 4 m cells as diamonds.
-		vec4 ff = texture(far_field_tex, (wp.xz - far_origin) / far_span);
-		c = vec3(ff.r, ff.g, max(c.b, ff.a));
-	}
 	vec3 col;
 	float salt = texture(snow_tex, (wp.xz - origin) / span).g;
-	// How much of the far look shows: none close in, all of it once a pixel is a quarter metre.
-	float fw = far_on * smoothstep(0.17, 0.45, px_m);
-	float gain = mix(1.0, relief_gain, fw);
-	if (kind < 0.6 && kind > 0.45 && (fw > 0.0 || far_mesh > 0.5)) {
-		// A dry stream bed's cell around the corner: grass like the rest, with the bed drawn
-		// from the smooth field (the far look does that by itself).
-		col = fw < 1.0 ? grass_top(c) : vec3(0.0);
-		col = sand_river(col, texture(far_field_tex, (wp.xz - far_origin) / far_span).b, texture(soil_tex, (wp.xz - origin) / span).rgb);
-		vec3 fn = far_nrm(1.0);
-		if (fw > 0.0) {
-			col = mix(col, far_top(fn, gain), fw);
-		}
-		NORMAL = normalize((VIEW_MATRIX * vec4(fn, 0.0)).xyz);
-	} else if (kind < 0.25 && salt > 0.5) {
+	if (kind < 0.25 && salt > 0.5) {
 		col = salt_crust();
 	} else if (kind < 0.25) {
-		col = fw < 1.0 ? grass_top(c) : vec3(0.0);
-		if (fw > 0.0) {
-			vec3 fn;
-			col = mix(col, far_top(fn, gain), fw);
-			NORMAL = normalize(mix(NORMAL, (VIEW_MATRIX * vec4(fn, 0.0)).xyz, fw));
-		} else if (far_mesh > 0.5) {
-			// Lit by the smooth slope, not each 4 m quad's own.
-			NORMAL = normalize((VIEW_MATRIX * vec4(far_nrm(1.0), 0.0)).xyz);
-		} else if (wn.y < 0.5) {
+		col = grass_top(c);
+		if (wn.y < 0.5) {
 			// The turf edge of a low step: lit like the ground above it, so a gentle slope of
 			// many small steps reads as one slope from far off. Close up, where a step is several
 			// pixels tall, it shows as a slightly darker band.
