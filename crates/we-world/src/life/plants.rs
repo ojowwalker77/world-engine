@@ -345,15 +345,7 @@ fn site(land: &Land) -> Site {
         temp_month,
         rain_month,
         table: w.table.clone(),
-        soaked: (0..n)
-            .map(|i| {
-                land.is_sea(i)
-                    || w.is(
-                        i,
-                        water::STREAM | water::POND | water::MARSH | water::SPRING,
-                    ) && !w.is(i, water::SEASONAL)
-            })
-            .collect(),
+        soaked: (0..n).map(|i| crate::cell::soaked(land, i)).collect(),
         ground: std::array::from_fn(|k| {
             let t = &TRAITS[k];
             (0..n)
