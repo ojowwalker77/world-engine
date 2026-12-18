@@ -200,8 +200,9 @@ height with taller ledges. With `--capture`, `emerged.json` records the inputs a
 ### On an iPhone or iPad
 
 On a phone or tablet the project opens the corner. One finger drags the ground, two fingers
-pinch to zoom and twist to turn the view a quarter, a three-finger tap shows the frame rate, and
-buttons step the days and open the land settings (`godot/corner/touch.gd`). Quakes, lightning
+pinch to zoom and twist to turn the view a quarter, a double tap jumps to the next weather event
+and a three-finger tap shows the frame rate (`godot/corner/touch.gd`). Nothing is drawn over the
+land on a phone: the text and settings stay on the desktop. Quakes, lightning
 strikes and floods playing in the corner are felt as vibration. `-- --touch` adds the same
 controls on a computer. The phone uses the same Compatibility renderer (OpenGL ES 3) as the
 desktop, so it looks the same.
