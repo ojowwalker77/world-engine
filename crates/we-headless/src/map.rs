@@ -152,6 +152,19 @@ pub fn heat(l: &Land) -> Vec<u8> {
     paint(l, |i| ramp(&stops, l.climate.temp[i] as f64 / 260.0))
 }
 
+/// Snow lying today: bare ground in grey-brown, snow from thin grey-white to full white at
+/// 50 mm of water and more.
+pub fn snow(l: &Land, snow: &[u16]) -> Vec<u8> {
+    paint(l, |i| {
+        let t = (snow[i] as f64 / 50.0).min(1.0);
+        if snow[i] == 0 {
+            [150.0, 138.0, 120.0]
+        } else {
+            [200.0 + 50.0 * t, 205.0 + 45.0 * t, 215.0 + 40.0 * t]
+        }
+    })
+}
+
 /// Water: pale ground, streams blue (lighter where they stop in the dry months, wider with more
 /// flow), ponds deep blue, salt flats white, marsh olive, springs red, shallow water table
 /// greener.
