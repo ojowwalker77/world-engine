@@ -381,9 +381,10 @@ fn next_day(
         p * (1.0 - stick)
     };
     w.wet = (rng.unit_f32() as f64) < p_wet;
-    let scale = (1000 + bias.rain).max(0) as f64 / 1000.0;
     let amount = if w.wet && wet_days > 0.0 {
-        mean / wet_days * exponential(rng) * scale
+        Stat::new(mean / wet_days * exponential(rng))
+            .with("game", Op::Percent(bias.rain as f64 / 1000.0))
+            .value()
     } else {
         0.0
     };
@@ -396,7 +397,10 @@ fn next_day(
         + (vc.temp[m] - vc.temp[(m + 11) % 12]) * (f - 0.5).min(0.0);
     w.anomaly = (w.anomaly as f64 * 0.7 + 20.0 * normalish(rng)).round() as i32;
     let wet_cool = if w.wet { 15.0 } else { 0.0 };
-    w.temperature = (base - wet_cool).round() as i32 + w.anomaly + bias.temperature;
+    w.temperature = Stat::new((base - wet_cool).round())
+        .with("anomaly", Op::Add(w.anomaly as f64))
+        .with("game", Op::Add(bias.temperature as f64))
+        .value() as i32;
 
     // Storms: summer heat with moisture builds thunderstorms; winter fronts bring gales.
     let heat = ((w.temperature as f64 / 10.0 - 18.0) * 25.0).max(0.0);
@@ -405,7 +409,10 @@ fn next_day(
     } else {
         0.0
     };
-    w.storm_chance = ((heat + front + 40.0) as i32 + bias.storm_chance).clamp(0, 1000) as u32;
+    w.storm_chance = Stat::new((heat + front + 40.0).trunc())
+        .with("game", Op::Add(bias.storm_chance as f64))
+        .with("permille", Op::Clamp(0.0, 1000.0))
+        .value() as u32;
     // Hot dry afternoons can still build a thunderhead that gives lightning but little rain.
     let roll = rng.below(1000);
     w.storm = if w.wet {
@@ -430,7 +437,10 @@ fn next_day(
     };
     w.wind_from = (w.wind_from as i32 + shift).rem_euclid(8) as u8;
     let gust = if w.storm { 80.0 } else { 0.0 };
-    w.wind = ((25.0 + 20.0 * exponential(rng) + gust) as i32 + bias.wind).max(0) as u32;
+    w.wind = Stat::new((25.0 + 20.0 * exponential(rng) + gust).trunc())
+        .with("game", Op::Add(bias.wind as f64))
+        .with("no negative wind", Op::Clamp(0.0, f64::MAX))
+        .value() as u32;
 
     // Dry spells and drought.
     if w.rain >= 10 {
@@ -466,8 +476,10 @@ fn next_day(
         + (w.temperature as f64 / 10.0 - 12.0).max(0.0) * 4.0
         + w.wind as f64 / 10.0 * 4.0
         - w.rain as f64 / 2.0;
-    let spread = danger * (1000 + bias.fire_spread).max(0) as f64 / 1000.0;
-    w.fire_spread = spread.clamp(0.0, 255.0) as u32;
+    w.fire_spread = Stat::new(danger)
+        .with("game", Op::Percent(bias.fire_spread as f64 / 1000.0))
+        .with("fire danger scale", Op::Clamp(0.0, 255.0))
+        .value() as u32;
 
     let g = Grid { n: land.size() };
     let n = g.len();
@@ -580,19 +592,19 @@ fn burn(w: &mut Weather, land: &Land, fuel: &[u8], rng: &mut Rng) {
                 let off = (dir as i32 - to as i32)
                     .rem_euclid(8)
                     .min((to as i32 - dir as i32).rem_euclid(8));
-                let wind = match off {
+                let downwind = match off {
                     0 => 3.0,
                     1 => 2.0,
                     2 => 1.0,
                     _ => 0.4,
-                } * (0.5 + w.wind as f64 / 60.0);
-                let up = if land.elevation[j] > land.elevation[i] {
-                    1.5
-                } else {
-                    1.0
                 };
                 let f = fuel[j] as f64 / 255.0;
-                let odds = f * f * w.fire_spread as f64 / 255.0 * wind * up / dist;
+                let mut odds = Stat::new(f * f * w.fire_spread as f64 / 255.0)
+                    .with("wind", Op::Times(downwind * (0.5 + w.wind as f64 / 60.0)));
+                if land.elevation[j] > land.elevation[i] {
+                    odds.push("uphill", Op::Times(1.5));
+                }
+                let odds = odds.value() / dist;
                 if (rng.unit_f32() as f64) < odds * 0.2 {
                     lit.push(j);
                 }
