@@ -104,5 +104,7 @@ fn golden_look() {
 // read as bare rock (cell::bare_rock), and when rock faces and red earth took warmer,
 // brighter colours, and when two tropical trees joined the plant kinds (the growth step draws
 // for them too, so the same seed grows a slightly different patch, though none of them grows
-// in this temperate land).
-const GOLDEN_LOOK: &str = "5709e2303207b429";
+// in this temperate land), and when grass fires began to run at a grass fire's speed (most of a
+// day's fire is out by evening, so a day counts the cells fire ran through) and fronts began to
+// come in from beyond the map.
+const GOLDEN_LOOK: &str = "1d02f5254f429172";

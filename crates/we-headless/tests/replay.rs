@@ -225,5 +225,7 @@ fn golden_world_hash() {
 // beds, ponds rise and fall and carry salt (salinity per cell per month), and when the land
 // began to keep the rock beds under each cell (hashed; nothing else moved), and when two
 // tropical trees joined the plant kinds (thorn tree and fever tree: their cover and age are
-// hashed and the growth step draws for them, though in this temperate land none grows).
-const GOLDEN: &str = "df12483233c9ec4d";
+// hashed and the growth step draws for them, though in this temperate land none grows), and
+// when grass fires began to run at a grass fire's speed, fronts to come in across the upwind
+// edge from beyond the map, and the plants' spin-up to burn with the same fronts.
+const GOLDEN: &str = "be6ea9205da867a0";

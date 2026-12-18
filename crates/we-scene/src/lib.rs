@@ -501,7 +501,8 @@ pub struct Day {
     pub flood_cm: u32,
     /// Flood water standing on each cell, cm (255 and more read as 255).
     pub flood: Rle,
-    /// Cells on fire.
+    /// Cells fire ran through today: still burning (255) or burnt out today (1). A grass fire's
+    /// head crosses a small map within hours, so most of a day's fire is already out by its end.
     pub burning: u32,
     pub burn: Rle,
     /// Snow lying on each cell, mm of water (255 and more read as 255).
@@ -554,7 +555,7 @@ impl History {
                     .map(|&d| d.min(255) as u8)
                     .collect::<Vec<_>>(),
             ),
-            burning: w.burn.iter().filter(|&&b| b == 255).count() as u32,
+            burning: w.burn.iter().filter(|&&b| b == 255 || b == 1).count() as u32,
             burn: Rle::encode(&w.burn),
             snow: Rle::encode(&w.snow.iter().map(|&d| d.min(255) as u8).collect::<Vec<_>>()),
             ice: Rle::encode(&w.ice),

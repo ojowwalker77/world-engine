@@ -181,6 +181,9 @@ fn event_text(e: &WeatherEvent, size: u32) -> String {
     match *e {
         WeatherEvent::LightningStrike { cell } => format!("Lightning struck {}", at(cell)),
         WeatherEvent::FireStarted { cell } => format!("A fire started at {}", at(cell)),
+        WeatherEvent::FireArrived { cells } => {
+            format!("A grass fire ran in from beyond the edge ({cells} cells caught)")
+        }
         WeatherEvent::Flood { cells, rise_cm } => {
             format!("Flood: the stream rose {rise_cm} cm over {cells} cells")
         }
