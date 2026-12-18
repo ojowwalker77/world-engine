@@ -101,7 +101,7 @@ fn golden_look() {
 // per cell and the haze it leaves, and when ponds took their depth month by month (a shrinking
 // pond's bare floor is a dry bed) and a trickle that does not cover its bed is drawn as a dry
 // bed, and when a thin skin of soil (under 25 cm) on ground steeper than one in two began to
-// read as bare rock (cell::bare_rock), and when plants began to grow in fixed
-// bands of cells, each band rolling its own dice, so a bigger map grows on every core (the same
-// on any machine and any number of cores).
-const GOLDEN_LOOK: &str = "bf31b2e5d75da94f";
+// read as bare rock (cell::bare_rock), and when rock faces and red earth took warmer,
+// brighter colours, and when plants began to grow in fixed bands of cells, each band rolling its
+// own dice, so a bigger map grows on every core (the same on any machine and any number of cores).
+const GOLDEN_LOOK: &str = "95e35c1e3ac0bb08";
