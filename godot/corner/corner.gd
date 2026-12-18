@@ -357,7 +357,7 @@ func _build_corner() -> void:
 	_build_trees(root, n, oak, willow, shrub)
 	_build_boulders(root, n, outcrop)
 	if not bare:
-		_build_scatter(root)
+		_build_scatter(root, cs, _sample(n, func(i): return float(outcrop[i])))
 	var t4 := Time.get_ticks_msec()
 	print("corner: sim %d ms, fields %d ms, ground+water %d ms, plants+scatter %d ms" % [t_sim, t2 - t1, t3 - t2, t4 - t3])
 	# What emerged, map-wide and in this corner, for labelling stills.
@@ -1203,7 +1203,7 @@ func _multimesh(root: Node3D, mesh: Mesh, xf: Array, cols: Array, shadows: bool,
 	root.add_child(mi)
 
 
-func _build_scatter(root: Node3D) -> void:
+func _build_scatter(root: Node3D, grass: PackedFloat32Array, rock := PackedFloat32Array()) -> void:
 	var noise := FastNoiseLite.new()
 	noise.seed = seed + 5
 	noise.frequency = 0.25
@@ -1229,36 +1229,43 @@ func _build_scatter(root: Node3D) -> void:
 				continue
 			# Pebbles along banks and at the feet of ledges.
 			var by_drop := false
+			var bank := false
 			for d in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
 				var nx: int = x + d.x
 				var nz: int = z + d.y
 				if nx >= 0 and nz >= 0 and nx < F and nz < F and (H[nz * F + nx] > h + 0.3 or wet[nz * F + nx] == 1):
 					by_drop = true
+					bank = bank or wet[nz * F + nx] == 1
 			if by_drop and rng.randf() < 0.35 and specimen == "":
 				var s := rng.randf_range(0.07, 0.16)
 				pebble_xf.append(Transform3D(Basis.from_scale(Vector3(s, s * 0.6, s * rng.randf_range(0.8, 1.3))), p + Vector3(rng.randf_range(-0.1, 0.1), h + s * 0.25, rng.randf_range(-0.1, 0.1))))
 				var c: Color = STONES[rng.randi() % 3]
 				pebble_c.append(c)
-			var cv := cover[i]
-			var patch := noise.get_noise_2d(p.x, p.z)
-			# Grass sinks under the snow: shorter tufts in thin snow, none once it lies deep.
+			# Follow the plants' response to fertile soil (cover), root moisture and
+			# seasonal warmth (greenness). Sample before the ground's pixel speckle.
+			var cv := _bilerp(grass, x, z)
+			var soil := 1.0 - _bilerp(rock, x, z) if not rock.is_empty() else 1.0
 			var sn := _snow_at(p)
-			var per := int(round(cv * 2.4 * clampf(1.0 - sn / 25.0, 0.0, 1.0) + rng.randf() * 0.6)) if sn < 25.0 else 0
-			for _k in per:
-				var w := rng.randf_range(0.09, 0.15)
-				var tall := rng.randf_range(0.10, 0.26) * (0.7 + cv * 0.6)
-				var q := p + Vector3(rng.randf_range(-0.12, 0.12), h + tall * 0.5, rng.randf_range(-0.12, 0.12))
-				tuft_xf.append(Transform3D(Basis.from_scale(Vector3(w, tall, w)), q))
-				var c := dry.lerp(lush, clampf(green[i], 0.0, 1.0))
-				c = c.lerp(SNOW, clampf(sn / 25.0, 0.0, 0.8))
-				if patch > 0.25:
-					c = c.lerp(gold, 0.6)
-				elif patch < -0.3:
-					c = c.lerp(deep, 0.5)
-				var r := rng.randf()
-				c = c * (0.82 + 0.3 * r)
-				c.a = 1.0
-				tuft_c.append(c)
+			var exposed := clampf(1.0 - sn / 25.0, 0.0, 1.0)
+			var room := soil * (0.25 if bank or chan[i] == 1 else 1.0)
+			# A single soft-edged drift across several metres. It modulates the
+			# stand, never adds blades to empty ground.
+			var patch := smoothstep(0.35, 0.95, cv * soil * (0.75 + 0.25 * green[i]))
+			var density := cv * room * exposed * lerpf(1.2, 2.9, patch)
+			var per := int(density + rng.randf())
+			if per > 0:
+				var growth := cv * room * (0.55 + 0.45 * green[i])
+				var height := (0.09 + growth * (0.09 + patch * 0.13)) * exposed
+				var blade := dry.lerp(lush, green[i])
+				blade = blade.lerp(gold, (1.0 - patch) * (1.0 - growth) * 0.48)
+				blade = blade.lerp(deep, patch * growth * 0.68)
+				blade = blade.lerp(SNOW, 1.0 - exposed)
+				for _k in per:
+					var w := rng.randf_range(0.11, 0.15)
+					var tall := height * rng.randf_range(0.93, 1.07)
+					var q := p + Vector3(rng.randf_range(-0.12, 0.12), h + tall * 0.5, rng.randf_range(-0.12, 0.12))
+					tuft_xf.append(Transform3D(Basis.from_scale(Vector3(w, tall, w)), q))
+					tuft_c.append(blade)
 			# Flowers in drifts.
 			var drift := noise.get_noise_2d(p.x * 1.7 + 100.0, p.z * 1.7)
 			if drift > 0.18 and rng.randf() < (drift - 0.18) * 3.0 and cv > 0.2 and specimen == "" and sn < 2.0:
@@ -1459,7 +1466,7 @@ func _build_specimen() -> void:
 		none.resize(CELLS * CELLS)
 		_build_boulders(root, CELLS, none)
 	elif key == "grass" or key == "marsh":
-		_build_scatter(root)
+		_build_scatter(root, cs)
 	if kind == "water":
 		_build_water(root)
 	elif kind == "plant":
