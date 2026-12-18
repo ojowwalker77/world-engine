@@ -357,6 +357,25 @@ impl ValleyView {
             .unwrap_or_default()
     }
 
+    /// Each plant kind's leaves on a recorded day, by name: x = share on (0..1), y = 1 while
+    /// they are turning and falling (autumn).
+    #[func]
+    fn get_leaves(&self, day: i64) -> VarDictionary {
+        let mut out = VarDictionary::new();
+        self.with_day(day, |_, d| {
+            if let Some(p) = d.plants.as_ref() {
+                for k in we_world::life::plants::ALL {
+                    let i = k as usize;
+                    out.set(
+                        k.traits().name,
+                        Vector2::new(p.leafing[i] as f32 / 255.0, p.turning[i] as u8 as f32),
+                    );
+                }
+            }
+        });
+        out
+    }
+
     /// Ice on water per cell on a recorded day, cm.
     #[func]
     fn get_ice(&self, day: i64) -> PackedByteArray {

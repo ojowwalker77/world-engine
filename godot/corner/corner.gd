@@ -52,6 +52,7 @@ var rock_img: Image
 var emerged := {}
 var soil_img: Image
 var ice_img: Image  ## ice on water per sim cell, R = cm / 100
+var leaves := {}  ## per kind: Vector2(share of leaves on, 1 while turning), from the sim
 var ice_cm := 20.0  ## an ice specimen's thickness, cm
 var reed_img: Image  ## reed cover per sim cell, R = share of the cell (sim's reed cover)
 var snow_img: Image  ## snow lying per sim cell, R = mm of water / 255
@@ -111,6 +112,8 @@ func _ready() -> void:
 			"--moss": moss = true
 			"--snow": snow_mm = float(args[i + 1])
 			"--ice": ice_cm = float(args[i + 1])
+			"--leafing": leaves["oak"] = Vector2(float(args[i + 1]), leaves.get("oak", Vector2.ZERO).y); leaves["willow"] = leaves["oak"]
+			"--turning": leaves["oak"] = Vector2(leaves.get("oak", Vector2.ONE).x, 1.0); leaves["willow"] = leaves["oak"]
 			"--burn": burn_code = int(args[i + 1])
 			"--flood": flood_cm = int(args[i + 1])
 			"--mag": quake_mag = int(args[i + 1])
@@ -369,6 +372,7 @@ func _build_corner() -> void:
 			var salt := 1.0 if frame[si * 4 + 1] == 80 else 0.0
 			# B: fire, the frame's own code (255 burning, else days since it burned).
 			snow_img.set_pixel(x, z, Color(v, salt, frame[si * 4 + 2] / 255.0))
+	leaves = view.get_leaves(day)
 	var ice_cells: PackedByteArray = view.get_ice(day)
 	ice_img = Image.create(m, m, false, Image.FORMAT_RGB8)
 	for z in m:
@@ -1145,6 +1149,33 @@ func _tree(scale: float, leaves: Array) -> Dictionary:
 	return vox
 
 
+## A tree's leaves for the season the sim is in: only the share still on stays, and while they
+## are turning they go yellow, orange and russet; bare branches show the rest of the year.
+func _season(vox: Dictionary, kind: String) -> Dictionary:
+	var lf: Vector2 = leaves.get(kind, Vector2(1, 0))
+	if lf.x >= 0.999 and lf.y < 0.5:
+		return vox
+	var out := {}
+	for k in vox:
+		var c: Color = vox[k]
+		var leaf := c.g >= c.r * 0.85 or c.r > 0.85
+		if not leaf:
+			out[k] = c
+			continue
+		if rng.randf() > lf.x:
+			continue
+		if lf.y > 0.5:
+			var t: Color = AUTUMN[clampi(int((1.0 - c.v) * 3.0 + rng.randf() * 1.2), 0, 3)] * (0.9 + 0.2 * rng.randf())
+			t.a = 1.0
+			out[k] = t
+		else:
+			out[k] = c
+	return out
+
+
+const AUTUMN := [Color(0.96, 0.80, 0.30), Color(0.92, 0.56, 0.18), Color(0.74, 0.34, 0.14), Color(0.48, 0.24, 0.12)]
+
+
 func _bush(scale: float) -> Dictionary:
 	var vox := {}
 	for _k in rng.randi_range(2, 3):
@@ -1245,8 +1276,8 @@ func _build_trees(root: Node3D, n: int, oak: PackedFloat32Array, willow: PackedF
 			placed.append(p)
 			var vox: Dictionary
 			match s[3]:
-				"oak": vox = _tree(rng.randf_range(0.85, 1.15), LEAVES)
-				"willow": vox = _tree(rng.randf_range(0.7, 0.9), WILLOW_LEAVES)
+				"oak": vox = _season(_tree(rng.randf_range(0.85, 1.15), LEAVES), "oak")
+				"willow": vox = _season(_tree(rng.randf_range(0.7, 0.9), WILLOW_LEAVES), "willow")
 				_: vox = _bush(rng.randf_range(0.8, 1.2))
 			_place_voxels(root, vox, p, rng.randf() * TAU)
 			count += 1
@@ -2093,8 +2124,8 @@ func _build_specimen() -> void:
 		for k in scales.size():
 			var vox: Dictionary
 			match key:
-				"oak": vox = _tree(scales[k], LEAVES)
-				"willow": vox = _tree(scales[k], WILLOW_LEAVES)
+				"oak": vox = _season(_tree(scales[k], LEAVES), "oak")
+				"willow": vox = _season(_tree(scales[k], WILLOW_LEAVES), "willow")
 				_: vox = _bush(scales[k])
 			_place_voxels(root, vox, Vector3((k - 1) * 5.0, 0.0, (k - 1) * -1.0), rng.randf() * TAU)
 	emerged = {"specimen": specimen, "quake_mag": quake_mag if key == "quake" else 0, "flood_cm": flood_cm if key == "flood" else 0, "burn": burn_code if key == "fire_started" else 0, "seed": seed, "mound_m": mound_m, "moss": moss, "snow_mm": snow_mm if key == "snow" else 0.0, "drawn": stats.duplicate()}

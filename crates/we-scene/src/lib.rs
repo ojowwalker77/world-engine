@@ -325,6 +325,9 @@ pub struct PlantFrame {
     pub green: Rle,
     /// Reeds alone (also counted in `ground`), 0..=255: they stand taller than grass.
     pub reed: Rle,
+    /// Share of each kind's leaves on (0..=255) and whether they are turning, by kind order.
+    pub leafing: [u8; we_world::life::plants::KINDS],
+    pub turning: [bool; we_world::life::plants::KINDS],
     pub shrub: Rle,
     pub oak: Rle,
     pub willow: Rle,
@@ -351,6 +354,8 @@ impl PlantFrame {
             ground: Rle::encode(&ground),
             green: Rle::encode(&green),
             reed: kind(Kind::Reed),
+            leafing: p.leafing,
+            turning: p.turning,
             shrub: kind(Kind::Shrub),
             oak: kind(Kind::Oak),
             willow: kind(Kind::Willow),
