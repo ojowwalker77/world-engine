@@ -14,6 +14,10 @@ uniform vec3 stone_dark : source_color = vec3(0.74, 0.65, 0.60);
 uniform vec3 moss : source_color = vec3(0.56, 0.64, 0.16);
 uniform vec3 bed : source_color = vec3(0.50, 0.55, 0.42);
 uniform vec3 soil : source_color = vec3(0.40, 0.27, 0.18);
+// The sim's bare-ground colour per cell (soil, or rock where it is thin), over the window.
+uniform sampler2D soil_tex : source_color, filter_linear, repeat_disable;
+uniform vec2 origin = vec2(-28.0);
+uniform float span = 56.0;
 
 varying vec3 wp;
 varying vec3 wn;
@@ -45,9 +49,10 @@ vec3 grass_top(vec3 c) {
 	base = mix(base, gold, smoothstep(0.55, 0.8, patch) * 0.55);
 	base = mix(base, deep_grass, smoothstep(0.42, 0.2, patch) * 0.5 + c.b * 0.35);
 	vec3 col = base * (n < 0.33 ? 0.86 : (n < 0.8 ? 1.0 : 1.12));
-	// Bare earth where the grass is thin.
+	// Bare ground where the grass is thin: the sim's soil, or its rock where soil is thin.
+	vec3 ground = texture(soil_tex, (wp.xz - origin) / span).rgb;
 	float bare = smoothstep(0.35, 0.05, c.r + (n - 0.5) * 0.15);
-	col = mix(col, dirt * (0.9 + 0.2 * n), bare);
+	col = mix(col, ground * (0.88 + 0.24 * n), bare);
 	return col;
 }
 
@@ -58,7 +63,7 @@ vec2 hash2(vec2 p) {
 // Dry-stacked stones: a cellular pattern on the face, stretched so stones lie flat, each stone
 // its own tone and size, rounded (lit along its top, shaded along its foot), with dark gaps
 // between stones where moss creeps in. Snapped to 5 cm so it stays pixel art.
-vec3 stone_face(out float gap) {
+vec3 stone_face(vec3 rockc, out float gap) {
 	float along = abs(wn.x) > 0.5 ? wp.z : wp.x;
 	vec2 q = floor(vec2(along, wp.y) / 0.05) * 0.05 + 0.025;
 	vec2 p = q / vec2(0.62, 0.38);
@@ -85,8 +90,9 @@ vec3 stone_face(out float gap) {
 	float edge = f2 - f1;
 	gap = 1.0 - smoothstep(0.05, 0.12, edge);
 	float h = hash(id);
-	vec3 col = mix(stone, stone_dark, h * 0.9);
-	col = mix(col, vec3(0.80, 0.66, 0.58), step(0.8, hash(id + 3.1)) * 0.6);
+	// Tones of the sim's rock here: lighter and darker stones of the same kind.
+	vec3 col = mix(rockc * 1.1, rockc * 0.78, h * 0.9);
+	col = mix(col, rockc * vec3(1.05, 0.95, 0.9), step(0.8, hash(id + 3.1)) * 0.6);
 	// Rounded: brighter toward the stone's top, darker toward its foot and in toward the gaps.
 	float up = clamp((p.y - centre.y) * 1.6, -1.0, 1.0);
 	col *= 1.0 + 0.16 * up;
@@ -102,15 +108,21 @@ void fragment() {
 	vec3 col;
 	if (kind < 0.25) {
 		col = grass_top(c);
-	} else if (kind < 0.6) {
+	} else if (kind < 0.45) {
 		// Brook bed: pebbles under the water.
 		vec2 t = floor(wp.xz / 0.12);
 		float n = hash(t);
 		col = bed * (0.8 + 0.4 * n);
+	} else if (kind < 0.6) {
+		// A dry stream bed: pale gravel and cobbles of the ground around.
+		vec2 t = floor(wp.xz / 0.1);
+		float n = hash(t);
+		vec3 ground = texture(soil_tex, (wp.xz - origin) / span).rgb;
+		col = mix(ground, vec3(0.82, 0.78, 0.70), 0.45) * (0.78 + 0.4 * n);
 	} else if (kind < 0.9) {
 		// Stone ledge face. UV.x is the height of the top it hangs from, UV.y its foot.
 		float gap;
-		col = stone_face(gap);
+		col = stone_face(c, gap);
 		float run = abs(wn.x) > 0.5 ? wp.z : wp.x;
 		float below_top = UV.x - wp.y;
 		float lip = 0.08 + 0.25 * vnoise(vec2(run * 3.0, 1.0));
