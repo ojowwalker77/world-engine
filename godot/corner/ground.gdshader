@@ -5,16 +5,16 @@ render_mode cull_back, specular_disabled;
 #include "res://corner/look.gdshaderinc"
 #include "res://corner/pixel.gdshaderinc"
 
-uniform vec3 dry_grass : source_color = vec3(0.74, 0.62, 0.24);
-uniform vec3 lush_grass : source_color = vec3(0.48, 0.54, 0.17);
-uniform vec3 deep_grass : source_color = vec3(0.30, 0.44, 0.13);
-uniform vec3 gold : source_color = vec3(0.88, 0.76, 0.26);
-uniform vec3 dirt : source_color = vec3(0.62, 0.40, 0.22);
+uniform vec3 dry_grass : source_color = vec3(0.86, 0.68, 0.22);
+uniform vec3 lush_grass : source_color = vec3(0.46, 0.66, 0.17);
+uniform vec3 deep_grass : source_color = vec3(0.20, 0.50, 0.17);
+uniform vec3 gold : source_color = vec3(0.98, 0.78, 0.20);
+uniform vec3 dirt : source_color = vec3(0.72, 0.40, 0.20);
 uniform vec3 stone : source_color = vec3(0.98, 0.86, 0.74);
-uniform vec3 stone_dark : source_color = vec3(0.74, 0.65, 0.60);
-uniform vec3 moss : source_color = vec3(0.56, 0.64, 0.16);
+uniform vec3 stone_dark : source_color = vec3(0.74, 0.56, 0.44);
+uniform vec3 moss : source_color = vec3(0.52, 0.72, 0.16);
 uniform vec3 bed : source_color = vec3(0.50, 0.55, 0.42);
-uniform vec3 soil : source_color = vec3(0.40, 0.27, 0.18);
+uniform vec3 soil : source_color = vec3(0.52, 0.28, 0.16);
 // The sim's bare-ground colour per cell (soil, or rock where it is thin), over the window.
 uniform sampler2D soil_tex : source_color, filter_linear, repeat_disable;
 // The sim's soil kind per cell (R = kind / 255: 3 red earth, 4 black clay, 5 river silt,
@@ -322,7 +322,7 @@ void fragment() {
 		// The cut sides of the block: soil over rock.
 		float below_top = UV.x - wp.y;
 		float n = hash(floor(px_snap(vec2((abs(wn.x) > 0.5 ? wp.z : wp.x), wp.y), 0.12) / 0.12)) * resolves(0.12) + 0.5 * (1.0 - resolves(0.12));
-		vec3 earth = texture(soil_tex, (wp.xz - origin) / span).rgb * 0.8;
+		vec3 earth = texture(soil_tex, (wp.xz - origin) / span).rgb * vec3(0.92, 0.76, 0.62);
 		vec3 turf = soil_only > 0.5 ? earth : lush_grass;
 		col = below_top < 0.12 ? turf : (below_top < 1.0 ? earth : stone_dark * 0.8);
 		// On a salt flat the crust caps the step, over the grey mud it formed on.
