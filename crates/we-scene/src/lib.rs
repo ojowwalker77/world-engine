@@ -72,6 +72,9 @@ pub struct Scene {
     pub size: usize,
     /// Metres per cell side.
     pub cell_m: u32,
+    /// Degrees north and minutes of daylight for each month.
+    pub latitude: i32,
+    pub daylight: [u16; 12],
     /// Ground height per cell, metres.
     pub height: Vec<f32>,
     /// Colour of the bare ground on top of each cell (soil, or rock where there is none).
@@ -87,6 +90,8 @@ pub struct Scene {
     pub wet: Vec<bool>,
     /// Water class per cell per month, before floods.
     pub water: Vec<[u8; 12]>,
+    /// Brook current by month, 0 for standing water or a dry bed, 255 at peak flow.
+    pub current: Vec<[u8; 12]>,
     /// How high a flood must rise to cover the cell, cm. 0: never floods (or is the stream).
     pub flood_at: Vec<u16>,
     /// How green the valley's cover is in each month, 0..=255, lagging the rain and warmth.
@@ -189,6 +194,8 @@ impl Scene {
         Self {
             size: n,
             cell_m: land.config.cell_m,
+            latitude: land.config.latitude,
+            daylight: land.climate.daylight,
             outcrop,
             height: land.elevation.iter().map(|&e| e as f32 / 100.0).collect(),
             top,
@@ -196,6 +203,17 @@ impl Scene {
             cover,
             wet,
             water,
+            // The frame packs both pond depth and discharge into one byte and clips
+            // high flows. Keep a separate seasonal speed for the moving surface.
+            current: (0..cells)
+                .map(|i| {
+                    if !w.is(i, kind::STREAM) || w.is(i, kind::POND) {
+                        return [0; 12];
+                    }
+                    let peak = w.flow[i].iter().copied().max().unwrap_or(0).max(1);
+                    w.flow[i].map(|f| (255.0 * (f as f64 / peak as f64).sqrt()).round() as u8)
+                })
+                .collect(),
             flood_at,
             season_green: season_green(land),
         }
@@ -305,6 +323,8 @@ pub struct PlantFrame {
     pub ground: Rle,
     /// How green the ground layer is, 0 dry gold to 255 lush.
     pub green: Rle,
+    /// Reeds alone (also counted in `ground`), 0..=255: they stand taller than grass.
+    pub reed: Rle,
     pub shrub: Rle,
     pub oak: Rle,
     pub willow: Rle,
@@ -330,6 +350,7 @@ impl PlantFrame {
         Self {
             ground: Rle::encode(&ground),
             green: Rle::encode(&green),
+            reed: kind(Kind::Reed),
             shrub: kind(Kind::Shrub),
             oak: kind(Kind::Oak),
             willow: kind(Kind::Willow),
@@ -512,7 +533,10 @@ mod tests {
             .add_plugin(LandPlugin::default())
             .add_plugin(WeatherPlugin::default())
             .build();
-        let scene = Scene::new(sim.world().resource::<Land>());
+        let land = sim.world().resource::<Land>();
+        let scene = Scene::new(land);
+        assert_eq!(scene.latitude, land.config.latitude);
+        assert_eq!(scene.daylight, land.climate.daylight);
         let n = scene.size;
         assert_eq!(scene.height.len(), n * n);
         // The stream shows as open water in the wettest month.
@@ -535,6 +559,21 @@ mod tests {
         let lo = scene.season_green.iter().min().unwrap();
         let hi = scene.season_green.iter().max().unwrap();
         assert!(hi - lo > 100, "{:?}", scene.season_green);
+    }
+
+    #[test]
+    fn brook_slows_in_dry_months_and_ponds_stay_still() {
+        let sim: Sim<NoGame> = SimBuilder::new(3).add_plugin(LandPlugin::default()).build();
+        let mut land = sim.world().resource::<Land>().clone();
+        land.water.kind[0] = kind::STREAM;
+        land.water.kind[1] = kind::POND;
+        land.water.flow[0] = [0; 12];
+        land.water.flow[0][1] = 500;
+        land.water.flow[0][2] = 2000;
+        land.water.flow[1] = [500; 12];
+        let scene = Scene::new(&land);
+        assert_eq!(&scene.current[0][..3], &[0, 128, 255]);
+        assert_eq!(scene.current[1], [0; 12]);
     }
 
     #[test]

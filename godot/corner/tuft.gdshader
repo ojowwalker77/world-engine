@@ -13,6 +13,6 @@ void vertex() {
 
 void fragment() {
 	NORMAL = normalize((VIEW_MATRIX * vec4(0.0, 1.0, 0.0, 0.0)).xyz);
-	ALBEDO = COLOR.rgb * mix(0.72, 1.12, tip);
+	ALBEDO = COLOR.rgb * mix(0.84, 1.06, step(0.6, tip));
 	ROUGHNESS = 1.0;
 }

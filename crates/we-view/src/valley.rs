@@ -338,6 +338,18 @@ impl ValleyView {
         d
     }
 
+    /// Reed cover on each cell on a recorded day, 0..=255 (empty before plants exist).
+    #[func]
+    fn get_reed(&self, day: i64) -> PackedByteArray {
+        self.with_day(day, |_, d| {
+            d.plants
+                .as_ref()
+                .map(|p| p.reed.iter().collect::<PackedByteArray>())
+                .unwrap_or_default()
+        })
+        .unwrap_or_default()
+    }
+
     /// Snow lying on each cell on a recorded day, mm of water (capped at 255).
     #[func]
     fn get_snow(&self, day: i64) -> PackedByteArray {
@@ -421,6 +433,15 @@ impl ValleyView {
             .unwrap_or_default()
     }
 
+    /// Current relative to peak flow, one byte per cell for the recorded month.
+    #[func]
+    fn get_current(&self, day: i64) -> PackedByteArray {
+        self.with_day(day, |s, d| {
+            s.current.iter().map(|c| c[d.month as usize]).collect()
+        })
+        .unwrap_or_default()
+    }
+
     /// What happened on a recorded day.
     #[func]
     fn get_day(&self, day: i64) -> VarDictionary {
@@ -429,6 +450,12 @@ impl ValleyView {
             let size = s.size as u32;
             out.set("day", d.day as i64);
             out.set("year", (d.day / DAYS_PER_YEAR) as i64 + 1);
+            out.set(
+                "year_phase",
+                (d.day % DAYS_PER_YEAR) as f64 / DAYS_PER_YEAR as f64,
+            );
+            out.set("latitude", s.latitude as i64);
+            out.set("daylight_minutes", s.daylight[d.month as usize] as i64);
             out.set("month", d.month as i64);
             out.set("month_name", MONTH_NAMES[d.month as usize % 12]);
             out.set("day_of_month", (d.day % 30) as i64 + 1);

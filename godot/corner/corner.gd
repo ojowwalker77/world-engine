@@ -28,8 +28,7 @@ const VOX := 0.18          ## voxel size for trees, bushes and boulders, metres
 const LOW_RES := Vector2i(640, 360)
 const ZOOMS := [8.0, 12.0, 16.0, 22.0, 30.0, 44.0]  ## low-res pixels per metre
 const PITCH_DEG := 38.0
-const SUN_TURN := -65.0   ## sun bearing from the camera's, degrees
-const SUN_HEIGHT := 32.0
+const EDGE_BLUR := 2.5
 
 var view: Node
 var seed := 3
@@ -52,8 +51,11 @@ var marsh := PackedFloat32Array()
 var rock_img: Image
 var emerged := {}
 var soil_img: Image
+var reed_img: Image  ## reed cover per sim cell, R = share of the cell (sim's reed cover)
 var snow_img: Image  ## snow lying per sim cell, R = mm of water / 255
 var snow_mm := 40.0  ## a snow specimen's depth, mm of water
+var shake_t := 0.0
+var quake_mag := 55  ## a quake specimen's magnitude times ten (the sim's Quake.magnitude)
 var flood_cm := 150  ## a flood specimen's rise over the stream, cm (the sim's flood_cm)
 var burn_code := 255  ## a fire specimen's cell, in the sim's code: 255 burning, else days since it burned
 
@@ -108,6 +110,7 @@ func _ready() -> void:
 			"--snow": snow_mm = float(args[i + 1])
 			"--burn": burn_code = int(args[i + 1])
 			"--flood": flood_cm = int(args[i + 1])
+			"--mag": quake_mag = int(args[i + 1])
 	if not ClassDB.class_exists("ValleyView"):
 		var l := Label.new()
 		l.text = "The world-engine library is not built yet.\n\nFrom the repo root run:\n  ./scripts/valley.sh\n\nthen open this project again."
@@ -182,6 +185,7 @@ func _build_render() -> void:
 	post = ShaderMaterial.new()
 	post.shader = load("res://corner/post.gdshader")
 	post.set_shader_parameter("low_res", Vector2(LOW_RES))
+	post.set_shader_parameter("blur_px", EDGE_BLUR)
 	screen.material = post
 	add_child(screen)
 
@@ -189,18 +193,18 @@ func _build_render() -> void:
 	env.background_mode = Environment.BG_COLOR
 	env.background_color = Color(0.93, 0.80, 0.55)
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	env.ambient_light_color = Color(0.60, 0.55, 0.66)
-	env.ambient_light_energy = 0.55
+	env.ambient_light_color = Color(0.53, 0.50, 0.77)
+	env.ambient_light_energy = 0.60
 	env.tonemap_mode = Environment.TONE_MAPPER_LINEAR
 	var we := WorldEnvironment.new()
 	we.environment = env
 	sub.add_child(we)
 
 	sun = DirectionalLight3D.new()
-	sun.light_color = Color(1.0, 0.83, 0.58)
-	sun.light_energy = 1.15
+	sun.light_color = Color(1.0, 0.80, 0.54)
+	sun.light_energy = 1.0
 	sun.shadow_enabled = true
-	sun.shadow_blur = 0.7
+	sun.shadow_blur = 1.15
 	sun.shadow_bias = 0.03
 	sun.shadow_normal_bias = 1.0
 	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL
@@ -218,7 +222,7 @@ func _build_render() -> void:
 	fps_label.position = Vector2(16, 12)
 	fps_label.add_theme_font_size_override("font_size", 14)
 	fps_label.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.8))
-	fps_label.visible = capture_dir == ""
+	fps_label.visible = capture_dir == "" and specimen == ""
 	add_child(fps_label)
 	_fit()
 
@@ -242,12 +246,26 @@ func _place_camera() -> void:
 	var ty := focus.dot(basis.y)
 	var snapped := focus + basis.x * (snappedf(tx, 1.0 / ppu) - tx) + basis.y * (snappedf(ty, 1.0 / ppu) - ty)
 	cam.transform = Transform3D(basis, snapped + back * 70.0)
-	# Sun: low and warm from the viewer's right, so one set of ledge faces catches it, the other
-	# falls into shade, and shadows stretch across the ground to the left where they show.
-	var sy := yaw + deg_to_rad(SUN_TURN)
-	var se := deg_to_rad(SUN_HEIGHT)
-	var to_sun := Vector3(sin(sy) * cos(se), sin(se), cos(sy) * cos(se))
-	sun.transform = Transform3D(Basis.looking_at(-to_sun, Vector3.UP), Vector3.ZERO)
+	if specimen != "":
+		# A specimen has no calendar. Keep its original display light.
+		sun.rotation_degrees = Vector3(-32.0, yaw_deg - 65.0, 0.0)
+
+
+func _afternoon(date: Dictionary) -> void:
+	# The camera can turn around the valley without taking the sun with it.
+	# Look two and a half hours before sunset on the valley's own clock.
+	var latitude := deg_to_rad(float(date.latitude))
+	var declination := -deg_to_rad(23.44) * cos(TAU * float(date.year_phase))
+	var hour_angle := deg_to_rad(15.0 * maxf(0.0, float(date.daylight_minutes) / 120.0 - 2.5))
+	var west := cos(declination) * sin(hour_angle)
+	var meridian := cos(declination) * cos(hour_angle)
+	var up := sin(latitude) * sin(declination) + cos(latitude) * meridian
+	var south := sin(latitude) * meridian - cos(latitude) * sin(declination)
+	var direction := Vector3(-west, up, south)
+	sun.basis = Basis.looking_at(-direction, Vector3.UP)
+	sun.light_energy = smoothstep(0.0, 0.24, up) * (0.77 + 0.48 * up)
+	sun.light_color = Color(1.0, 0.70, 0.44).lerp(Color(1.0, 0.86, 0.64), clampf(up, 0.0, 1.0))
+	print("corner: daylight ", date.daylight_minutes, " minutes, sun elevation ", rad_to_deg(asin(clampf(up, -1.0, 1.0))))
 
 
 func _unhandled_input(e: InputEvent) -> void:
@@ -281,7 +299,7 @@ func _unhandled_input(e: InputEvent) -> void:
 			KEY_G:
 				var on: bool = post.get_shader_parameter("grade")
 				post.set_shader_parameter("grade", not on)
-				post.set_shader_parameter("blur_px", 0.0 if on else 4.0)
+				post.set_shader_parameter("blur_px", 0.0 if on else EDGE_BLUR)
 			KEY_F:
 				fps_label.visible = not fps_label.visible
 
@@ -315,6 +333,7 @@ func _build_corner() -> void:
 	var n: int = view.get_size()
 	var heights: PackedFloat32Array = view.get_heights()
 	var frame: PackedByteArray = view.get_frame(day)
+	_afternoon(view.get_day(day))
 	view.set_ground(heights)
 	var oak := _stand_cover(n, "oak")
 	var willow := _stand_cover(n, "willow")
@@ -347,6 +366,12 @@ func _build_corner() -> void:
 			var salt := 1.0 if frame[si * 4 + 1] == 80 else 0.0
 			# B: fire, the frame's own code (255 burning, else days since it burned).
 			snow_img.set_pixel(x, z, Color(v, salt, frame[si * 4 + 2] / 255.0))
+	var reed_cells: PackedByteArray = view.get_reed(day)
+	reed_img = Image.create(m, m, false, Image.FORMAT_RGB8)
+	for z in m:
+		for x in m:
+			var ri := clampi(window.y - 1 + z, 0, n - 1) * n + clampi(window.x - 1 + x, 0, n - 1)
+			reed_img.set_pixel(x, z, Color(reed_cells[ri] / 255.0 if ri < reed_cells.size() else 0.0, 0, 0))
 	var cs := _sample(n, func(i): return frame[i * 4] / 255.0)
 	var gs := _sample(n, func(i): return frame[i * 4 + 3] / 255.0)
 	var t1 := Time.get_ticks_msec()
@@ -356,13 +381,18 @@ func _build_corner() -> void:
 	var root := Node3D.new()
 	sub.add_child(root)
 	_build_ground(root)
-	_build_water(root)
+	var current: PackedByteArray = view.get_current(day)
+	var speeds := _sample(n, func(i): return current[i] / 255.0)
+	# On standing water the frame encodes pond depth in steps of four cm.
+	var depths := _sample(n, func(i):
+		return maxf(0.0, (frame[i * 4 + 1] - 128) * 0.04) if current[i] == 0 else 0.0)
+	_build_water(root, hs, speeds, depths)
 	var t3 := Time.get_ticks_msec()
 	rng.seed = seed * 7919 + window.x * 131 + window.y
 	_build_trees(root, n, oak, willow, shrub)
 	_build_boulders(root, n, outcrop)
 	if not bare:
-		_build_scatter(root)
+		_build_scatter(root, cs, _sample(n, func(i): return float(outcrop[i])))
 	var t4 := Time.get_ticks_msec()
 	print("corner: sim %d ms, fields %d ms, ground+water %d ms, plants+scatter %d ms" % [t_sim, t2 - t1, t3 - t2, t4 - t3])
 	# What emerged, map-wide and in this corner, for labelling stills.
@@ -845,7 +875,7 @@ func _build_ground(root: Node3D) -> void:
 					var top := h + WATER_DEPTH
 					var bot := hn + WATER_DEPTH
 					falls_q.add(a + out + Vector3(0, WATER_DEPTH, 0), b + out + Vector3(0, WATER_DEPTH, 0),
-						Vector3(b.x, bot, b.z) + out, Vector3(a.x, bot, a.z) + out, nrm, Color.WHITE)
+						Vector3(b.x, bot, b.z) + out, Vector3(a.x, bot, a.z) + out, nrm, Color.WHITE, Vector2(top, bot))
 					falls.append([Vector3(cx, bot, cz), nrm])
 	var mi := MeshInstance3D.new()
 	mi.mesh = q.mesh()
@@ -872,7 +902,34 @@ func _build_ground(root: Node3D) -> void:
 	stats["ground_tris"] = q.idx.size() / 3
 
 
-func _build_water(root: Node3D) -> void:
+## Follow the brook around bends. Each wet neighbour contributes its fall along
+## the channel, so the banks don't pull the ripples sideways. A level reach
+## borrows the fall of the whole corner. Ponds have no current.
+func _current_field(hs: PackedFloat32Array, speeds: PackedFloat32Array) -> Array[PackedFloat32Array]:
+	var vx := PackedFloat32Array()
+	var vz := PackedFloat32Array()
+	var m := CELLS + 2
+	vx.resize(m * m)
+	vz.resize(m * m)
+	for i in speeds.size():
+		if speeds[i] <= 0.0:
+			continue
+		var downhill := Vector2.ZERO
+		for z in range(maxi(0, i / m - 1), mini(m, i / m + 2)):
+			for x in range(maxi(0, i % m - 1), mini(m, i % m + 2)):
+				var j := z * m + x
+				if speeds[j] > 0.0 and i != j:
+					var step := Vector2(x - i % m, z - i / m)
+					downhill += step * (hs[i] - hs[j]) / step.length_squared()
+		var velocity := (-uphill if downhill.is_zero_approx() else downhill.normalized()) * speeds[i]
+		vx[i] = velocity.x
+		vz[i] = velocity.y
+	return [vx, vz]
+
+
+func _build_water(root: Node3D, hs := PackedFloat32Array(), speeds := PackedFloat32Array(),
+		depths := PackedFloat32Array()) -> void:
+	var field := _current_field(hs, speeds)
 	var q := Quads.new()
 	var hc := C * 0.5
 	for z in F:
@@ -882,40 +939,67 @@ func _build_water(root: Node3D) -> void:
 				continue
 			var p := _pos(x, z)
 			var y := H[i] + WATER_DEPTH
+			var velocity := Vector2(_bilerp(field[0], x, z), _bilerp(field[1], x, z))
+			var depth := 0.0 if depths.is_empty() else minf(1.0, _bilerp(depths, x, z))
 			q.add(Vector3(p.x - hc, y, p.z - hc), Vector3(p.x + hc, y, p.z - hc), Vector3(p.x + hc, y, p.z + hc), Vector3(p.x - hc, y, p.z + hc),
-				Vector3.UP, Color(bank_d[i], churn[i], 0, 1))
+				Vector3.UP, Color(bank_d[i], churn[i], depth, 1), velocity)
 	var mi := MeshInstance3D.new()
 	mi.mesh = q.mesh()
 	mi.material_override = _mat("res://corner/water.gdshader")
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	root.add_child(mi)
-	# Spray at the foot of each fall.
+	# One cloud and a handful of sunlit drops per metre of falling water.
 	var spray_mesh := BoxMesh.new()
-	spray_mesh.size = Vector3(0.07, 0.07, 0.07)
+	spray_mesh.size = Vector3(0.06, 0.08, 0.06)
 	var sm := StandardMaterial3D.new()
-	sm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	sm.albedo_color = Color(0.95, 1.0, 0.98)
+	sm.emission_enabled = true
+	sm.emission = Color(0.32, 0.48, 0.56)
 	spray_mesh.material = sm
 	var seen := {}
 	for f in falls:
 		var key := Vector3i((f[0] as Vector3).round())
 		if seen.has(key):
 			continue
-		seen[key] = true
+		var normal: Vector3 = f[1]
+		var impact: Vector3 = f[0] + normal * 0.18
+		seen[key] = impact
 		var sp := CPUParticles3D.new()
 		sp.mesh = spray_mesh
-		sp.amount = 24
-		sp.lifetime = 0.8
-		sp.position = f[0] + (f[1] as Vector3) * 0.25
+		sp.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		sp.amount = 9
+		sp.lifetime = 0.55
+		sp.preprocess = sp.lifetime
+		sp.position = impact
 		sp.emission_shape = CPUParticles3D.EMISSION_SHAPE_BOX
-		sp.emission_box_extents = Vector3(0.5, 0.05, 0.5)
-		sp.direction = Vector3(f[1].x, 1.0, f[1].z)
-		sp.spread = 35.0
-		sp.initial_velocity_min = 0.8
-		sp.initial_velocity_max = 1.8
-		sp.gravity = Vector3(0, -6, 0)
+		sp.emission_box_extents = Vector3(0.08, 0.04, 0.08) + normal.cross(Vector3.UP).abs() * 0.35
+		sp.direction = Vector3.UP + normal * 0.46
+		sp.spread = 25.0
+		sp.initial_velocity_min = 1.6
+		sp.initial_velocity_max = 2.9
+		sp.gravity = Vector3(0, -9.81, 0)
 		sp.local_coords = false
 		root.add_child(sp)
+	if not seen.is_empty():
+		# Batch the mist into one draw, just above the lower water surface.
+		var cloud := QuadMesh.new()
+		cloud.size = Vector2(1.6, 1.0)
+		var veil := _mat("res://corner/fall.gdshader")
+		veil.set_shader_parameter("mist", true)
+		veil.render_priority = 1
+		cloud.material = veil
+		var clouds := MultiMesh.new()
+		clouds.transform_format = MultiMesh.TRANSFORM_3D
+		clouds.mesh = cloud
+		clouds.instance_count = seen.size()
+		var i := 0
+		for impact in seen.values():
+			clouds.set_instance_transform(i, Transform3D(Basis.IDENTITY, impact + Vector3.UP * 0.16))
+			i += 1
+		var mist := MultiMeshInstance3D.new()
+		mist.multimesh = clouds
+		mist.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		root.add_child(mist)
 	stats["water_tris"] = q.idx.size() / 3
 	stats["spray_emitters"] = seen.size()
 
@@ -1063,6 +1147,8 @@ func _bush(scale: float) -> Dictionary:
 const STONES := [Color(0.96, 0.86, 0.74), Color(0.86, 0.76, 0.66), Color(0.74, 0.67, 0.61)]
 const MOSS := Color(0.58, 0.64, 0.18)
 const SNOW := Color(0.93, 0.95, 1.0)
+const REED := Color(0.42, 0.56, 0.22)
+const PLUME := Color(0.46, 0.34, 0.30)
 const CHAR := Color(0.09, 0.085, 0.085)
 const SCORCH := [Color(0.52, 0.32, 0.14), Color(0.40, 0.24, 0.11), Color(0.28, 0.18, 0.10), Color(0.18, 0.12, 0.08)]
 const FLAME := [Color(1.0, 0.95, 0.55), Color(1.0, 0.74, 0.22), Color(0.98, 0.45, 0.10), Color(0.78, 0.20, 0.06)]
@@ -1218,7 +1304,7 @@ func _multimesh(root: Node3D, mesh: Mesh, xf: Array, cols: Array, shadows: bool,
 	root.add_child(mi)
 
 
-func _build_scatter(root: Node3D) -> void:
+func _build_scatter(root: Node3D, grass: PackedFloat32Array, rock := PackedFloat32Array()) -> void:
 	var noise := FastNoiseLite.new()
 	noise.seed = seed + 5
 	noise.frequency = 0.25
@@ -1230,6 +1316,10 @@ func _build_scatter(root: Node3D) -> void:
 	var flower_c: Array = []
 	var pebble_xf: Array = []
 	var pebble_c: Array = []
+	var reed_xf: Array = []
+	var reed_c: Array = []
+	var plume_xf: Array = []
+	var plume_c: Array = []
 	var dry := Color(0.82, 0.68, 0.27)
 	var lush := Color(0.54, 0.60, 0.18)
 	var gold := Color(0.94, 0.78, 0.27)
@@ -1240,44 +1330,72 @@ func _build_scatter(root: Node3D) -> void:
 			var i := z * F + x
 			var p := _pos(x, z)
 			var h := H[i]
+			# Reeds: tall stems with a plume, where the sim grows them, standing in water too.
+			var rd := _img_at(reed_img, p).r if reed_img != null else 0.0
+			# In clumps with gaps, as reeds spread by runners from a few roots.
+			var clump := clampf(noise.get_noise_2d(p.x * 2.2 + 40.0, p.z * 2.2) * 1.6 + 0.5, 0.0, 1.0)
+			# In water they keep to the shallows near the bank.
+			var shallow := wet[i] == 0 or bank_d[i] < 0.3
+			if shallow and rd > 0.03 and _snow_at(p) < 25.0 and rng.randf() < rd * clump * 0.7:
+				for _k in rng.randi_range(1, 2):
+					var tall := rng.randf_range(0.7, 1.5) * (0.6 + 0.4 * rd)
+					var base := h + (WATER_DEPTH if wet[i] == 1 else 0.0) * 0.0
+					var q := p + Vector3(rng.randf_range(-0.12, 0.12), base + tall * 0.5, rng.randf_range(-0.12, 0.12))
+					var lean := Basis(Vector3(rng.randf_range(-1, 1), 0, rng.randf_range(-1, 1)).normalized(), rng.randf_range(0.0, 0.18))
+					reed_xf.append(Transform3D(lean * Basis.from_scale(Vector3(0.035, tall, 0.035)), q))
+					var rc := REED.lerp(Color(0.66, 0.62, 0.36), rng.randf() * 0.5) * (0.85 + 0.3 * rng.randf())
+					rc.a = 1.0
+					reed_c.append(rc)
+					if rng.randf() < 0.3:
+						plume_xf.append(Transform3D(lean * Basis.from_scale(Vector3(0.07, 0.2, 0.07)), q + lean * Vector3(0, tall * 0.5 + 0.08, 0)))
+						var pc := PLUME * (0.85 + 0.3 * rng.randf())
+						pc.a = 1.0
+						plume_c.append(pc)
 			if wet[i] == 1:
 				continue
 			# Pebbles along banks and at the feet of ledges.
 			var by_drop := false
+			var bank := false
 			for d in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
 				var nx: int = x + d.x
 				var nz: int = z + d.y
 				if nx >= 0 and nz >= 0 and nx < F and nz < F and (H[nz * F + nx] > h + 0.3 or wet[nz * F + nx] == 1):
 					by_drop = true
+					bank = bank or wet[nz * F + nx] == 1
 			if by_drop and rng.randf() < 0.35 and specimen == "":
 				var s := rng.randf_range(0.07, 0.16)
 				pebble_xf.append(Transform3D(Basis.from_scale(Vector3(s, s * 0.6, s * rng.randf_range(0.8, 1.3))), p + Vector3(rng.randf_range(-0.1, 0.1), h + s * 0.25, rng.randf_range(-0.1, 0.1))))
 				var c: Color = STONES[rng.randi() % 3]
 				pebble_c.append(c)
-			var cv := cover[i]
-			var patch := noise.get_noise_2d(p.x, p.z)
-			# Grass sinks under the snow: shorter tufts in thin snow, none once it lies deep.
+			# Follow the plants' response to fertile soil (cover), root moisture and
+			# seasonal warmth (greenness). Sample before the ground's pixel speckle.
+			var cv := _bilerp(grass, x, z)
+			var soil := 1.0 - _bilerp(rock, x, z) if not rock.is_empty() else 1.0
 			var sn := _snow_at(p)
-			var per := int(round(cv * 2.4 * clampf(1.0 - sn / 25.0, 0.0, 1.0) + rng.randf() * 0.6)) if sn < 25.0 else 0
-			for _k in per:
-				var w := rng.randf_range(0.09, 0.15)
-				var tall := rng.randf_range(0.10, 0.26) * (0.7 + cv * 0.6)
-				var q := p + Vector3(rng.randf_range(-0.12, 0.12), h + tall * 0.5, rng.randf_range(-0.12, 0.12))
-				tuft_xf.append(Transform3D(Basis.from_scale(Vector3(w, tall, w)), q))
-				var c := dry.lerp(lush, clampf(green[i], 0.0, 1.0))
-				c = c.lerp(SNOW, clampf(sn / 25.0, 0.0, 0.8))
-				if patch > 0.25:
-					c = c.lerp(gold, 0.6)
-				elif patch < -0.3:
-					c = c.lerp(deep, 0.5)
-				var r := rng.randf()
-				c = c * (0.82 + 0.3 * r)
+			var exposed := clampf(1.0 - sn / 25.0, 0.0, 1.0)
+			var room := soil * (0.25 if bank or chan[i] == 1 else 1.0)
+			# A single soft-edged drift across several metres. It modulates the
+			# stand, never adds blades to empty ground.
+			var patch := smoothstep(0.35, 0.95, cv * soil * (0.75 + 0.25 * green[i]))
+			var density := cv * room * exposed * lerpf(1.2, 2.9, patch)
+			var per := int(density + rng.randf())
+			if per > 0:
+				var growth := cv * room * (0.55 + 0.45 * green[i])
+				var height := (0.09 + growth * (0.09 + patch * 0.13)) * exposed
+				var blade := dry.lerp(lush, green[i])
+				blade = blade.lerp(gold, (1.0 - patch) * (1.0 - growth) * 0.48)
+				blade = blade.lerp(deep, patch * growth * 0.68)
+				blade = blade.lerp(SNOW, 1.0 - exposed)
 				# Burnt: black stubble, browning back toward the grass as the scar ages.
 				var bc := _burn_at(p)
 				if bc > 0:
-					c = c.lerp(CHAR * (0.8 + 0.5 * r), 0.92 if bc == 255 else 0.92 * (1.0 - bc / 240.0))
-				c.a = 1.0
-				tuft_c.append(c)
+					blade = blade.lerp(CHAR, 0.92 if bc == 255 else 0.92 * (1.0 - bc / 240.0))
+				for _k in per:
+					var w := rng.randf_range(0.11, 0.15)
+					var tall := height * rng.randf_range(0.93, 1.07)
+					var q := p + Vector3(rng.randf_range(-0.12, 0.12), h + tall * 0.5, rng.randf_range(-0.12, 0.12))
+					tuft_xf.append(Transform3D(Basis.from_scale(Vector3(w, tall, w)), q))
+					tuft_c.append(blade)
 			# Flowers in drifts.
 			var drift := noise.get_noise_2d(p.x * 1.7 + 100.0, p.z * 1.7)
 			if drift > 0.18 and rng.randf() < (drift - 0.18) * 3.0 and cv > 0.2 and specimen == "" and sn < 2.0:
@@ -1290,6 +1408,9 @@ func _build_scatter(root: Node3D) -> void:
 	_multimesh(root, box, tuft_xf, tuft_c, false)
 	_multimesh(root, box, flower_xf, flower_c, false)
 	_multimesh(root, box, pebble_xf, pebble_c, true, "res://corner/voxel.gdshader")
+	_multimesh(root, box, reed_xf, reed_c, true, "res://corner/voxel.gdshader")
+	_multimesh(root, box, plume_xf, plume_c, true, "res://corner/voxel.gdshader")
+	stats["reeds"] = reed_xf.size()
 	stats["tufts"] = tuft_xf.size()
 	stats["flowers"] = flower_xf.size()
 	stats["pebbles"] = pebble_xf.size()
@@ -1333,7 +1454,7 @@ func _capture() -> void:
 		if s[0] == "corner" or s[0] == "specimen":
 			get_viewport().get_texture().get_image().save_png(capture_dir.path_join("corner-raw.png"))
 		post.set_shader_parameter("grade", true)
-		post.set_shader_parameter("blur_px", 4.0 if specimen == "" else 0.0)
+		post.set_shader_parameter("blur_px", EDGE_BLUR if specimen == "" else 0.0)
 	var fj := FileAccess.open(capture_dir.path_join("specimen.json" if specimen != "" else "emerged.json"), FileAccess.WRITE)
 	fj.store_string(JSON.stringify(emerged, "  "))
 	fj.close()
@@ -1476,6 +1597,145 @@ func _build_fire(root: Node3D) -> void:
 	glow.position = Vector3(0, 1.2, 0)
 	root.add_child(glow)
 	stats["flame_voxels"] = flames.size()
+
+
+## A quake with real physics: the ground itself (the specimen's root, an animatable body)
+## heaves back and forth, harder the bigger the sim's magnitude; loose stones on every ledge lip
+## are rigid bodies that get thrown off and tumble; trees and bushes sway on springs; dust
+## puffs up where a stone lands.
+var quake_body: AnimatableBody3D
+var quake_home := Vector3.ZERO
+var quake_prev := Vector3.ZERO
+var quake_vel := Vector3.ZERO
+var quake_stones: Array = []
+var quake_sway: Array = []   ## [node, angle velocity Vector2, angle Vector2, stiffness]
+var quake_dust: ShaderMaterial
+
+
+func _quake_strength() -> float:
+	return clampf((quake_mag / 10.0 - 3.5) / 2.5, 0.1, 1.0)
+
+
+func _build_quake(root: Node3D) -> void:
+	quake_body = root as AnimatableBody3D
+	quake_body.sync_to_physics = false
+	# The ground collides as it is drawn.
+	for ch in root.get_children():
+		if ch is MeshInstance3D and (ch as MeshInstance3D).mesh != null:
+			var cs := CollisionShape3D.new()
+			cs.shape = (ch as MeshInstance3D).mesh.create_trimesh_shape()
+			root.add_child(cs)
+			break
+	var strength := _quake_strength()
+	# Loose stones on ledge lips.
+	for z in range(1, F - 1, 3):
+		for x in range(1, F - 1, 3):
+			var i := z * F + x
+			var drop := 0.0
+			for d in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
+				var nx: int = x + d.x * 3
+				var nz: int = z + d.y * 3
+				if nx >= 0 and nz >= 0 and nx < F and nz < F:
+					drop = maxf(drop, H[i] - H[nz * F + nx])
+			if drop < 1.0 or rng.randf() > 0.5:
+				continue
+			var r := rng.randf_range(1.2, 2.6)
+			var body := RigidBody3D.new()
+			var mi := MeshInstance3D.new()
+			mi.mesh = _voxel_mesh(_boulder(r), VOX)
+			mi.material_override = _mat("res://corner/voxel.gdshader")
+			mi.position = Vector3(0, -r * VOX * 0.35, 0)
+			body.add_child(mi)
+			var col := CollisionShape3D.new()
+			var sph := SphereShape3D.new()
+			sph.radius = r * VOX * 0.75
+			col.shape = sph
+			body.add_child(col)
+			body.mass = pow(r * VOX, 3.0) * 2600.0
+			var pm := PhysicsMaterial.new()
+			pm.bounce = 0.25
+			pm.friction = 0.8
+			body.physics_material_override = pm
+			body.position = _pos(x, z) + Vector3(0, H[i] + r * VOX * 0.8, 0)
+			body.rotation.y = rng.randf() * TAU
+			sub.add_child(body)
+			quake_stones.append([body, Vector3.ZERO, false])
+	# Trees and bushes on the knoll, swaying on springs as the ground moves under them.
+	var plants := [[_tree(0.8, LEAVES), Vector3(-2.0, 0, 2.5), 6.0], [_bush(1.0), Vector3(3.0, 0, -2.0), 14.0], [_bush(0.8), Vector3(-4.0, 0, -3.5), 14.0]]
+	for pl in plants:
+		var at: Vector3 = pl[1]
+		var pivot := Node3D.new()
+		pivot.position = Vector3(at.x, _height_at(at), at.z)
+		root.add_child(pivot)
+		_place_voxels(pivot, pl[0], Vector3.ZERO, rng.randf() * TAU)
+		quake_sway.append([pivot, Vector2.ZERO, Vector2.ZERO, pl[2]])
+	quake_dust = _mat("res://corner/dust.gdshader")
+	quake_home = root.position
+	quake_prev = root.position
+	stats["loose_stones"] = quake_stones.size()
+
+
+func _physics_process(delta: float) -> void:
+	if quake_body == null or not built:
+		return
+	shake_t += delta
+	var strength := _quake_strength()
+	# Shaking builds over a second, holds, then dies away: two frequencies so it never settles
+	# into a plain swing, a little vertical.
+	var env := smoothstep(0.3, 1.3, shake_t) * (1.0 - smoothstep(5.0, 8.0, shake_t))
+	var a := 0.09 * strength * env
+	var off := Vector3(sin(shake_t * TAU * 2.3) + 0.5 * sin(shake_t * TAU * 3.7 + 1.0),
+		0.3 * sin(shake_t * TAU * 4.1),
+		0.7 * cos(shake_t * TAU * 1.9) + 0.4 * sin(shake_t * TAU * 3.1)) * a
+	var pos := quake_home + off
+	var vel := (pos - quake_prev) / delta
+	var acc := (vel - quake_vel) / delta
+	quake_prev = pos
+	quake_vel = vel
+	quake_body.position = pos
+	# Plants: a damped spring whose root is dragged by the ground; the crown lags behind.
+	for s in quake_sway:
+		var k: float = s[3]
+		var av: Vector2 = s[1]
+		var ang: Vector2 = s[2]
+		av += (-Vector2(acc.z, -acc.x) * 0.004 - ang * k * k * 0.04 - av * 1.5) * delta * 10.0
+		ang += av * delta
+		ang = ang.clampf(-0.3, 0.3)
+		s[1] = av
+		s[2] = ang
+		(s[0] as Node3D).rotation = Vector3(ang.x, (s[0] as Node3D).rotation.y, ang.y)
+	# Dust where a falling stone lands.
+	for st in quake_stones:
+		if not is_instance_valid(st[0]):
+			continue
+		var b: RigidBody3D = st[0]
+		# Off the edge of the specimen's plinth: gone.
+		if b.global_position.y < -6.0:
+			b.queue_free()
+			continue
+		var was: Vector3 = st[1]
+		if was.y < -2.0 and b.linear_velocity.y > -0.6:
+			_puff(b.global_position)
+		st[1] = b.linear_velocity
+
+
+func _puff(at: Vector3) -> void:
+	var vox := {}
+	for _k in 5:
+		var c := Color(0.86, 0.80, 0.70) * (0.9 + 0.15 * rng.randf())
+		c.a = 1.0
+		_sphere(vox, (at + Vector3(rng.randf_range(-0.3, 0.3), rng.randf_range(0.0, 0.3), rng.randf_range(-0.3, 0.3))) / VOX, rng.randf_range(1.5, 2.8), c)
+	var mi := MeshInstance3D.new()
+	mi.mesh = _voxel_mesh(vox, VOX)
+	var m := quake_dust.duplicate() as ShaderMaterial
+	mi.material_override = m
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	sub.add_child(mi)
+	var tw := create_tween()
+	tw.set_parallel(true)
+	tw.tween_property(mi, "position", Vector3(0, 0.6, 0), 1.6)
+	tw.tween_method(func(v: float): m.set_shader_parameter("opacity", v), 0.6, 0.0, 1.6)
+	tw.chain().tween_callback(mi.queue_free)
 
 
 ## The slid soil: clods of earth and torn turf heaped at the foot, a few stones, a bush on its side.
@@ -1678,6 +1938,17 @@ func _build_specimen() -> void:
 			for x in m:
 				cs[z * m + x] = 1.0
 				gs[z * m + x] = clampf(float(x - 1) / (m - 3), 0.0, 1.0)
+	elif kind == "plant" and key == "reed":
+		# Reeds at the sim's full cover on waterlogged ground with pools: they only grow wet-footed.
+		for z in m:
+			for x in m:
+				var i := z * m + x
+				ms[i] = 1.0
+				cs[i] = 0.4
+				gs[i] = 1.0
+				var pool := 1.0 if Vector2(x - c - 0.6, z - c + 0.4).length() < 0.9 else 0.0
+				ws[i] = pool
+				bs[i] = pool
 	elif kind == "plant" and plants.has(key):
 		pass
 	elif kind == "water" and (key == "stream" or key == "seasonal"):
@@ -1715,6 +1986,13 @@ func _build_specimen() -> void:
 				hs[z * m + x] = clampf(1.0 - Vector2(x - c, z - c).length() / (m * 0.5), 0.0, 1.0) * mound_m
 				cs[z * m + x] = 0.8
 				gs[z * m + x] = 0.75
+	elif kind == "weather" and key == "quake":
+		# A stepped grassy knoll; the sim's quake shakes the ground and looses what stands steep.
+		for z in m:
+			for x in m:
+				hs[z * m + x] = clampf(1.0 - Vector2(x - c, z - c).length() / (m * 0.5), 0.0, 1.0) * mound_m
+				cs[z * m + x] = 0.8
+				gs[z * m + x] = 0.6
 	elif kind == "weather" and key == "drought_began":
 		# A drought: the stream bed dry, the grass the sim's driest gold and thinned.
 		for z in m:
@@ -1771,20 +2049,22 @@ func _build_specimen() -> void:
 		# Torn ground shows raw wet earth, not the plinth's stone.
 		soil_img = Image.create(m, m, false, Image.FORMAT_RGB8)
 		soil_img.fill(Color(0.40, 0.27, 0.18))
+	reed_img = Image.create(m, m, false, Image.FORMAT_RGB8)
+	reed_img.fill(Color(1.0 if key == "reed" else 0.0, 0, 0))
 	snow_img = Image.create(m, m, false, Image.FORMAT_RGB8)
 	var sv := snow_mm / 255.0 if key == "snow" else 0.0
 	snow_img.fill(Color(sv, 1.0 if key == "evaporite" else 0.0, burn_code / 255.0 if key == "fire_started" else 0.0))
 	window = Vector2i.ZERO
 	_make_fine_grid(hs, ws, cs, gs, bs, ms)
-	var root := Node3D.new()
+	var root: Node3D = AnimatableBody3D.new() if key == "quake" else Node3D.new()
 	sub.add_child(root)
 	_build_ground(root)
 	if kind == "rock" or key == "snow":
 		var none := PackedByteArray()
 		none.resize(CELLS * CELLS)
 		_build_boulders(root, CELLS, none)
-	elif key == "grass" or key == "marsh" or key == "fire_started" or key == "lightning_strike" or key == "flood" or key == "landslide" or key == "drought_began":
-		_build_scatter(root)
+	elif key == "grass" or key == "marsh" or key == "reed" or key == "fire_started" or key == "lightning_strike" or key == "flood" or key == "landslide" or key == "drought_began" or key == "quake":
+		_build_scatter(root, cs)
 	if key == "fire_started":
 		_build_fire(root)
 	elif key == "lightning_strike":
@@ -1793,7 +2073,9 @@ func _build_specimen() -> void:
 		_build_flood(root)
 	elif key == "landslide":
 		_build_slide(root)
-	if kind == "water" or key == "flood":
+	elif key == "quake":
+		_build_quake(root)
+	if kind == "water" or key == "flood" or key == "reed":
 		_build_water(root)
 	elif kind == "plant":
 		var scales: Array = plants[key]
@@ -1804,7 +2086,7 @@ func _build_specimen() -> void:
 				"willow": vox = _tree(scales[k], WILLOW_LEAVES)
 				_: vox = _bush(scales[k])
 			_place_voxels(root, vox, Vector3((k - 1) * 5.0, 0.0, (k - 1) * -1.0), rng.randf() * TAU)
-	emerged = {"specimen": specimen, "flood_cm": flood_cm if key == "flood" else 0, "burn": burn_code if key == "fire_started" else 0, "seed": seed, "mound_m": mound_m, "moss": moss, "snow_mm": snow_mm if key == "snow" else 0.0, "drawn": stats.duplicate()}
+	emerged = {"specimen": specimen, "quake_mag": quake_mag if key == "quake" else 0, "flood_cm": flood_cm if key == "flood" else 0, "burn": burn_code if key == "fire_started" else 0, "seed": seed, "mound_m": mound_m, "moss": moss, "snow_mm": snow_mm if key == "snow" else 0.0, "drawn": stats.duplicate()}
 	print("specimen: ", JSON.stringify(emerged))
 	yaw_deg = 45.0
 	zoom_i = 2 if mound_m > 5.0 else 3
