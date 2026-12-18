@@ -10,6 +10,7 @@ publish.workspace = true
 [dependencies]
 we-core.workspace = true
 we-world.workspace = true
+we-sound.workspace = true
 
 [dev-dependencies]
 serde.workspace = true
