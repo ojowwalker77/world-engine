@@ -448,6 +448,8 @@ pub struct Day {
     pub burn: Rle,
     /// Snow lying on each cell, mm of water (255 and more read as 255).
     pub snow: Rle,
+    /// Ice on water per cell, cm (capped at 255).
+    pub ice: Rle,
     pub events: Vec<WeatherEvent>,
     /// The plants that day, if the world has them.
     pub plants: Option<Arc<PlantFrame>>,
@@ -495,6 +497,7 @@ impl History {
             burning: w.burn.iter().filter(|&&b| b == 255).count() as u32,
             burn: Rle::encode(&w.burn),
             snow: Rle::encode(&w.snow.iter().map(|&d| d.min(255) as u8).collect::<Vec<_>>()),
+            ice: Rle::encode(&w.ice),
             events: w.events.clone(),
             plants,
         });

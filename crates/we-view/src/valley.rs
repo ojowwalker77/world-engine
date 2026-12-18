@@ -357,6 +357,13 @@ impl ValleyView {
             .unwrap_or_default()
     }
 
+    /// Ice on water per cell on a recorded day, cm.
+    #[func]
+    fn get_ice(&self, day: i64) -> PackedByteArray {
+        self.with_day(day, |_, d| d.ice.iter().collect::<PackedByteArray>())
+            .unwrap_or_default()
+    }
+
     /// Cells per side.
     #[func]
     fn get_size(&self) -> i64 {

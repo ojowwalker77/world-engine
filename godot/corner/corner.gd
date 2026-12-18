@@ -51,6 +51,8 @@ var marsh := PackedFloat32Array()
 var rock_img: Image
 var emerged := {}
 var soil_img: Image
+var ice_img: Image  ## ice on water per sim cell, R = cm / 100
+var ice_cm := 20.0  ## an ice specimen's thickness, cm
 var reed_img: Image  ## reed cover per sim cell, R = share of the cell (sim's reed cover)
 var snow_img: Image  ## snow lying per sim cell, R = mm of water / 255
 var snow_mm := 40.0  ## a snow specimen's depth, mm of water
@@ -108,6 +110,7 @@ func _ready() -> void:
 			"--mound": mound_m = float(args[i + 1])
 			"--moss": moss = true
 			"--snow": snow_mm = float(args[i + 1])
+			"--ice": ice_cm = float(args[i + 1])
 			"--burn": burn_code = int(args[i + 1])
 			"--flood": flood_cm = int(args[i + 1])
 			"--mag": quake_mag = int(args[i + 1])
@@ -366,6 +369,12 @@ func _build_corner() -> void:
 			var salt := 1.0 if frame[si * 4 + 1] == 80 else 0.0
 			# B: fire, the frame's own code (255 burning, else days since it burned).
 			snow_img.set_pixel(x, z, Color(v, salt, frame[si * 4 + 2] / 255.0))
+	var ice_cells: PackedByteArray = view.get_ice(day)
+	ice_img = Image.create(m, m, false, Image.FORMAT_RGB8)
+	for z in m:
+		for x in m:
+			var ii := clampi(window.y - 1 + z, 0, n - 1) * n + clampi(window.x - 1 + x, 0, n - 1)
+			ice_img.set_pixel(x, z, Color(minf(ice_cells[ii] / 100.0, 1.0) if ii < ice_cells.size() else 0.0, 0, 0))
 	var reed_cells: PackedByteArray = view.get_reed(day)
 	reed_img = Image.create(m, m, false, Image.FORMAT_RGB8)
 	for z in m:
@@ -942,7 +951,7 @@ func _build_water(root: Node3D, hs := PackedFloat32Array(), speeds := PackedFloa
 			var velocity := Vector2(_bilerp(field[0], x, z), _bilerp(field[1], x, z))
 			var depth := 0.0 if depths.is_empty() else minf(1.0, _bilerp(depths, x, z))
 			q.add(Vector3(p.x - hc, y, p.z - hc), Vector3(p.x + hc, y, p.z - hc), Vector3(p.x + hc, y, p.z + hc), Vector3(p.x - hc, y, p.z + hc),
-				Vector3.UP, Color(bank_d[i], churn[i], depth, 1), velocity)
+				Vector3.UP, Color(bank_d[i], churn[i], depth, 1.0 - (_img_at(ice_img, p).r if ice_img != null else 0.0)), velocity)
 	var mi := MeshInstance3D.new()
 	mi.mesh = q.mesh()
 	mi.material_override = _mat("res://corner/water.gdshader")
@@ -1913,7 +1922,7 @@ func _build_specimen() -> void:
 	var bs := zero.duplicate()
 	var ms := zero.duplicate()
 	var c := (m - 1) * 0.5
-	flat_plinth = kind == "plant" or (kind == "weather" and key != "flood") or (kind == "water" and (key == "pond" or key == "marsh"))
+	flat_plinth = kind == "plant" or (kind == "weather" and key != "flood") or (kind == "water" and (key == "pond" or key == "marsh" or key == "ice"))
 	if kind == "rock":
 		var cols: Dictionary = view.get_rock_colours()
 		if not cols.has(key):
@@ -1959,7 +1968,7 @@ func _build_specimen() -> void:
 				var bed := clampf(1.0 - absf(x - c) / 1.2, 0.0, 1.0)
 				bs[z * m + x] = bed
 				ws[z * m + x] = bed if key == "stream" else 0.0
-	elif kind == "water" and key == "pond":
+	elif kind == "water" and (key == "pond" or key == "ice"):
 		for z in m:
 			for x in m:
 				var w := 1.0 if Vector2(x - c, z - c).length() < 1.3 else 0.0
@@ -2039,7 +2048,7 @@ func _build_specimen() -> void:
 				gs[z * m + x] = 0.8
 	else:
 		push_error("specimen: nothing draws %s yet" % specimen)
-		emerged = {"specimen": specimen, "drawn": false}
+		emerged = {"specimen": specimen, "ice_cm": ice_cm if key == "ice" else 0, "drawn": false}
 		get_tree().quit(1)
 		return
 	rock_img = Image.create(m, m, false, Image.FORMAT_RGB8)
@@ -2049,6 +2058,8 @@ func _build_specimen() -> void:
 		# Torn ground shows raw wet earth, not the plinth's stone.
 		soil_img = Image.create(m, m, false, Image.FORMAT_RGB8)
 		soil_img.fill(Color(0.40, 0.27, 0.18))
+	ice_img = Image.create(m, m, false, Image.FORMAT_RGB8)
+	ice_img.fill(Color(minf(ice_cm / 100.0, 1.0) if key == "ice" else 0.0, 0, 0))
 	reed_img = Image.create(m, m, false, Image.FORMAT_RGB8)
 	reed_img.fill(Color(1.0 if key == "reed" else 0.0, 0, 0))
 	snow_img = Image.create(m, m, false, Image.FORMAT_RGB8)

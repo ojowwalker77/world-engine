@@ -169,6 +169,14 @@ pub struct Weather {
     pub burn: Vec<u8>,
     /// Per cell: snow lying on the ground, as the water it holds, mm.
     pub snow: Vec<u16>,
+    /// Per cell: water reaching the ground today, tenths of mm: the rain that fell as rain,
+    /// plus snowmelt. Snowfall waits in the snowpack instead.
+    pub water_in: Vec<u16>,
+    /// Per cell: ice on standing or running water, cm. Grows with frost (thicker ice grows
+    /// slower), melts in the warmth. Only means something where there is water.
+    pub ice: Vec<u8>,
+    /// Snowmelt today, mm, averaged over the map.
+    pub melt_mm: u32,
     /// What happened today.
     pub events: Vec<WeatherEvent>,
 }
@@ -196,6 +204,11 @@ impl Weather {
             h.u32(*r);
         }
         h.write(&self.burn);
+        for d in &self.water_in {
+            h.u32(*d as u32);
+        }
+        h.write(&self.ice);
+        h.u32(self.melt_mm);
         for d in &self.snow {
             h.u32(*d as u32);
         }
@@ -325,6 +338,8 @@ impl Plugin for WeatherPlugin {
         let weather = Weather {
             burn: vec![0; n],
             snow: vec![0; n],
+            water_in: vec![0; n],
+            ice: vec![0; n],
             rain_90: 1000,
             ..Default::default()
         };
@@ -516,19 +531,43 @@ const MELT_PER_DEGREE: f64 = 3.0;
 /// One day of snow: the day's rain falls as snow on cells at freezing and adds to what lies;
 /// on warmer cells what lies melts, faster the warmer it is.
 fn snow(w: &mut Weather, land: &Land, vc: &ValleyClimate, m: usize) {
+    let mut melted = 0.0f64;
+    let mut cells = 0.0f64;
     for i in 0..w.snow.len() {
         if land.is_sea(i) {
             continue;
         }
+        cells += 1.0;
         let t = w.temperature + vc.warmth[i][m] as i32;
         let lying = w.snow[i] as f64;
-        let after = if t <= SNOW_BELOW {
-            lying + w.rain as f64 * vc.share[i] / 10.0
+        let rain = w.rain as f64 * vc.share[i];
+        let (after, reaches) = if t <= SNOW_BELOW {
+            (lying + rain / 10.0, 0.0)
         } else {
-            lying - MELT_PER_DEGREE * t as f64 / 10.0
+            let melt = (MELT_PER_DEGREE * t as f64 / 10.0).min(lying);
+            melted += melt;
+            (lying - melt, rain + melt * 10.0)
         };
         w.snow[i] = after.round().clamp(0.0, u16::MAX as f64) as u16;
+        w.water_in[i] = reaches.round().clamp(0.0, u16::MAX as f64) as u16;
+        w.ice[i] = ice(w.ice[i], t);
     }
+    w.melt_mm = (melted / cells.max(1.0)).round() as u32;
+}
+
+/// Ice on water after a day at `t` tenths of °C. Frost thickens it by Stefan's law (growth
+/// slows as it thickens: about 2.7 cm × √(frost degree-days)); warmth melts about 1 cm per
+/// degree-day.
+fn ice(cm: u8, t: i32) -> u8 {
+    let h = cm as f64;
+    let deg = t as f64 / 10.0;
+    let next = if deg < 0.0 {
+        let k = 2.7f64 * 2.7;
+        (h * h + k * -deg).sqrt()
+    } else {
+        h - deg * 1.0
+    };
+    next.round().clamp(0.0, 100.0) as u8
 }
 
 /// One day of fire: burning cells light their neighbours (more downwind and uphill, on more
@@ -619,7 +658,8 @@ fn burn(w: &mut Weather, land: &Land, fuel: &[u8], rng: &mut Rng) {
 fn flood(w: &mut Weather, land: &Land, vc: &ValleyClimate) {
     let rain_mm = w.rain as f64 / 10.0;
     let two_days = w.recent.iter().rev().take(2).sum::<u32>() as f64 / 10.0;
-    let heavy = rain_mm.max(two_days * 0.75);
+    // Snowmelt runs off into the streams too: a fast thaw on a deep pack floods like a storm.
+    let heavy = rain_mm.max(two_days * 0.75) + w.melt_mm as f64;
     if heavy < 35.0 {
         return;
     }
@@ -783,6 +823,54 @@ mod tests {
         }
         assert!(deepest[1] > 10, "no winter snow: {deepest:?}");
         assert_eq!(deepest[7], 0, "snow through August: {deepest:?}");
+    }
+
+    #[test]
+    fn a_cold_winter_freezes_water_and_its_thaw_reaches_the_ground() {
+        let mut s: Sim<NoGame> = SimBuilder::new(3)
+            .add_plugin(LandPlugin {
+                config: LandConfig {
+                    size: 48,
+                    erosion_steps: 30,
+                    latitude: 68,
+                    ..LandConfig::default()
+                },
+            })
+            .add_plugin(WeatherPlugin {
+                calendar: Calendar { ticks_per_day: 1 },
+            })
+            .build();
+        let mut thickest = [0u8; 12];
+        let mut melt = [0u32; 12];
+        let mut snowing_reaches = 0u64;
+        for _ in 0..DAYS_PER_YEAR * 2 {
+            s.step();
+            let w = s.world().resource::<Weather>();
+            let m = w.month as usize;
+            thickest[m] = thickest[m].max(w.ice.iter().copied().max().unwrap_or(0));
+            melt[m] += w.melt_mm;
+            // On a day cold enough that every cell gets snow, nothing reaches the soil.
+            if w.temperature < -100 && w.rain > 0 {
+                snowing_reaches += w.water_in.iter().map(|&v| v as u64).sum::<u64>();
+            }
+        }
+        assert!(thickest[1] > 20, "no winter ice: {thickest:?}");
+        assert_eq!(thickest[7], 0, "ice through August: {thickest:?}");
+        assert!(melt.iter().sum::<u32>() > 0, "snow never melted: {melt:?}");
+        assert_eq!(snowing_reaches, 0, "snowfall reached the soil as rain");
+    }
+
+    #[test]
+    fn stefan_ice_grows_slower_as_it_thickens() {
+        let mut h = 0u8;
+        let mut steps = vec![];
+        for _ in 0..30 {
+            let next = ice(h, -100);
+            steps.push(next - h);
+            h = next;
+        }
+        assert!(steps[0] > steps[29], "{steps:?}");
+        assert_eq!(ice(10, 50), 5);
     }
 
     #[test]

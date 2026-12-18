@@ -209,5 +209,6 @@ fn golden_world_hash() {
     play(&mut sim, 500);
     assert_eq!(format!("{:016x}", sim.state_hash()), GOLDEN);
 }
-// Moved when snow came (the weather now keeps the snow lying on each cell).
-const GOLDEN: &str = "c1c30d4db5884908";
+// Moved when snow came (the weather keeps the snow lying on each cell), and again when
+// meltwater and ice came (water reaching the ground, ice on water).
+const GOLDEN: &str = "b0b61012f6067fea";

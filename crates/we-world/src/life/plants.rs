@@ -478,7 +478,16 @@ impl Plants {
     /// One day: rain into the bucket, plants and sun draw it down, groundwater tops it up; fire
     /// and storms take their share. Every [`STEP_DAYS`], the plants grow.
     /// Returns whether anything grew or burned.
-    fn live_day(&mut self, s: &Site, day: Day, burnt: Option<&[u8]>, rng: &mut Rng) -> bool {
+    /// `water_in`: the water reaching each cell today, tenths of mm (rain as rain plus
+    /// snowmelt); without it, the day's rain falls on each cell by its share.
+    fn live_day(
+        &mut self,
+        s: &Site,
+        day: Day,
+        burnt: Option<&[u8]>,
+        water_in: Option<&[u16]>,
+        rng: &mut Rng,
+    ) -> bool {
         let n = self.water.len();
         let pet_day = s.pet_month[day.month] * day.days as f64 / DAYS_PER_MONTH as f64;
         for i in 0..n {
@@ -488,7 +497,11 @@ impl Plants {
                 self.water_sum[i] += 1000 * day.days;
                 continue;
             }
-            let mut w = self.water[i] as f64 + day.rain * s.rain_share[i];
+            let arrives = match water_in {
+                Some(v) => v[i] as f64,
+                None => day.rain * s.rain_share[i],
+            };
+            let mut w = self.water[i] as f64 + arrives;
             let pet = s.pet[i] * pet_day;
             // Leaves pull water up; bare ground only loses the top.
             let green = self.leaf[i] as f64 / 1000.0;
@@ -720,7 +733,7 @@ impl Plugin for PlantsPlugin {
                 rain,
                 gale: 0,
             };
-            p.live_day(&s, day, None, &mut rng);
+            p.live_day(&s, day, None, None, &mut rng);
         }
         p.days = 0;
         let fuel = Fuel((0..n).map(|i| p.fuel(i)).collect());
@@ -761,7 +774,13 @@ fn live(
     };
     let p = &mut *plants;
     // Fuel changes when the plants grow or burn.
-    if p.live_day(&site, day, Some(&weather.burn), &mut stream.rng) {
+    if p.live_day(
+        &site,
+        day,
+        Some(&weather.burn),
+        Some(&weather.water_in),
+        &mut stream.rng,
+    ) {
         for (i, f) in fuel.0.iter_mut().enumerate() {
             *f = p.fuel(i);
         }
