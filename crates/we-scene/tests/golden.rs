@@ -86,4 +86,6 @@ fn golden_look() {
     assert_eq!(hash(&scene, &h), GOLDEN_LOOK);
 }
 
-const GOLDEN_LOOK: &str = "0da7a192d0322f46";
+// Moved when the land's water got a level per month, springs were drawn, and snow, ice and
+// meltwater came (merged with floods per cell).
+const GOLDEN_LOOK: &str = "e51327700357dc2a";

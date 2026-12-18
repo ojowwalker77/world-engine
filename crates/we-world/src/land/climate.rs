@@ -8,7 +8,10 @@
 //!   warms as it sinks, so the land beyond is dry (rain shadow). Moisture is carried cell by cell
 //!   along the wind and wrung out as it climbs, the way mapgen4 does it.
 //! - **Seasons.** Each cell keeps a yearly mean and swing; months follow a fixed curve with the
-//!   warmest month in July and, at these latitudes, rain falling mostly in winter.
+//!   warmest month in July. Away from the tropics rain falls mostly in winter. In the tropics
+//!   rain follows the belt of rising air that trails the overhead sun north and south through
+//!   the year: near the equator it passes twice, so there are two wet seasons and two dry ones;
+//!   further out it passes once, so one wet summer and a long dry winter.
 //!
 //! Stored as integers. Months are 0 = January to 11 = December.
 
@@ -52,6 +55,11 @@ pub struct Climate {
     pub sea_dist: Vec<u16>,
     /// Daylight at mid-month, minutes, same everywhere on the map.
     pub daylight: [u16; 12],
+    /// How much the tropical rain belt rules the year's rain here, 0..=1000. 0 away from the
+    /// tropics, where the winter rule alone decides.
+    pub tropics: u16,
+    /// Share of the year's rain the tropical rain belt brings in each month, thousandths.
+    pub belt: [u16; 12],
 }
 
 impl Climate {
@@ -64,7 +72,11 @@ impl Climate {
     pub fn month_rain(&self, i: usize, m: usize) -> u32 {
         // Share of the year's rain in this month: winter-heavy when winter_rain > 500.
         let tilt = (self.winter_rain[i] as f64 - 500.0) / 500.0;
-        let share = (1.0 - tilt * YEAR_CURVE[m % 12]) / 12.0;
+        let mut share = (1.0 - tilt * YEAR_CURVE[m % 12]) / 12.0;
+        if self.tropics > 0 {
+            let t = self.tropics as f64 / 1000.0;
+            share = (1.0 - t) * share + t * self.belt[m % 12] as f64 / 1000.0;
+        }
         (self.rain[i] as f64 * share).round().max(0.0) as u32
     }
 
@@ -102,6 +114,12 @@ impl Climate {
         }
         for d in self.daylight {
             h.write(&d.to_le_bytes());
+        }
+        if self.tropics > 0 {
+            h.write(&self.tropics.to_le_bytes());
+            for b in self.belt {
+                h.write(&b.to_le_bytes());
+            }
         }
     }
 }
@@ -175,7 +193,9 @@ pub fn climate(land: &Land) -> Climate {
             land.height_m(i)
         };
         temp[i] = sea_level_mean - 0.0065 * h + 1.0 * inland(i);
-        swing[i] = 0.12 * lat + 1.8 + 5.0 * inland(i);
+        // Inland summers and winters drift apart, but only where the sun's height changes much
+        // through the year: on the equator the months stay alike even far from the sea.
+        swing[i] = 0.12 * lat + 1.8 + 5.0 * inland(i) * (lat / 30.0).min(1.0);
     }
 
     // Rain: carry moisture east along each row on the west wind.
@@ -230,7 +250,31 @@ pub fn climate(land: &Land) -> Climate {
         pet: vec![0; g.len()],
         sea_dist,
         daylight: [0; 12],
+        tropics: 0,
+        belt: [0; 12],
     };
+    // The tropical rain belt: where the air rises, about 12° north in July and 12° south in
+    // January, trailing the sun by a month. Rain falls while it is within a few degrees.
+    // It rules the year inside about 18°, fades out by 28°.
+    if lat < 28.0 {
+        let t = if lat <= 18.0 {
+            1.0
+        } else {
+            (28.0 - lat) / 10.0
+        };
+        out.tropics = (t * 1000.0).round() as u16;
+        let near: Vec<f64> = YEAR_CURVE
+            .iter()
+            .map(|&c| {
+                let d = (lat - 12.0 * c) / 6.0;
+                1.0 / ((1.0 + d * d) * (1.0 + d * d))
+            })
+            .collect();
+        let sum: f64 = near.iter().sum();
+        for (b, v) in out.belt.iter_mut().zip(&near) {
+            *b = (1000.0 * v / sum).round() as u16;
+        }
+    }
     // Potential evaporation from monthly warmth (a simple Thornthwaite-style rule).
     for i in 0..g.len() {
         let warm: i32 = (0..12).map(|m| out.month_temp(i, m).max(0)).sum();
@@ -303,5 +347,22 @@ mod tests {
         assert!(c.month_rain(shore, 0) > c.month_rain(shore, 6) * 3);
         assert!(c.daylight[5] > c.daylight[11] + 200);
         let _ = Rock::Granite;
+    }
+
+    #[test]
+    fn on_the_equator_there_are_two_wet_seasons_and_two_dry_ones() {
+        let l = Land::generate(LandConfig::rift_floor(), &mut Rng::from_seed(2));
+        let c = &l.climate;
+        let i = l.index(l.size() * 3 / 4, l.size() / 2);
+        let r: Vec<u32> = (0..12).map(|m| c.month_rain(i, m)).collect();
+        // Wet months: above the year's mean. They come in two runs, with dry months between.
+        let mean = r.iter().sum::<u32>() / 12;
+        let starts = (0..12)
+            .filter(|&m| r[m] > mean && r[(m + 11) % 12] <= mean)
+            .count();
+        assert_eq!(starts, 2, "{r:?}");
+        assert!(c.dry_months(i) >= 4, "{r:?}");
+        // The months hardly differ in warmth.
+        assert!(c.swing[i] < 40, "swing {}", c.swing[i]);
     }
 }

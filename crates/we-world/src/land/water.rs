@@ -39,6 +39,11 @@ pub struct Water {
     pub spring: Vec<u32>,
     /// Depth of standing water, cm.
     pub depth: Vec<u16>,
+    /// How high water stands over the cell's ground in each month, cm: a pond's standing depth,
+    /// or, in a stream or pond, the flow depth (about 30 cm x flow in m3/s ^ 0.4, Leopold and Maddock's
+    /// at-a-station rule, from 2 L/s up), whichever is more. Views draw the water's surface at
+    /// ground + this, so still water lies level and ground above it stands out as islands.
+    pub level: Vec<[u16; 12]>,
     /// Depth down to the water table, cm (0 where the ground is wet at the surface).
     pub table: Vec<u16>,
     /// Height above the nearest stream downhill, cm: how high a flood must rise to reach it.
@@ -64,6 +69,9 @@ impl Water {
             }
             h.u32(self.spring[i]);
             h.write(&self.depth[i].to_le_bytes());
+            for l in self.level[i] {
+                h.write(&l.to_le_bytes());
+            }
             h.write(&self.table[i].to_le_bytes());
             h.write(&self.rise[i].to_le_bytes());
             h.write(&[self.kind[i]]);
@@ -317,8 +325,23 @@ pub fn water(land: &Land) -> Water {
         }
     }
 
+    let level = (0..g.len())
+        .map(|i| {
+            std::array::from_fn(|m| {
+                let q = flow[i][m] as f64 / 1000.0;
+                let channel = kind[i] & (kind::STREAM | kind::POND) != 0;
+                let stream = if channel && q >= 0.002 {
+                    30.0 * q.powf(0.4)
+                } else {
+                    0.0
+                };
+                (stream.round() as u16).max(depth[i])
+            })
+        })
+        .collect();
     Water {
         flow,
+        level,
         spring: spring
             .iter()
             .map(|&s| (s * 1000.0).round() as u32)
@@ -346,6 +369,28 @@ mod tests {
             ..LandConfig::default()
         };
         Land::generate(cfg, &mut Rng::from_seed(5))
+    }
+
+    #[test]
+    fn water_stands_in_streams_and_ponds_only() {
+        let land = valley();
+        let w = &land.water;
+        let mut streams = 0;
+        for i in 0..w.kind.len() {
+            for m in 0..12 {
+                if w.level[i][m] > 0 {
+                    assert!(
+                        w.is(i, kind::STREAM | kind::POND),
+                        "water standing on dry ground at {i}"
+                    );
+                }
+                assert!(w.level[i][m] >= w.depth[i], "a pond keeps its depth");
+            }
+            if w.is(i, kind::STREAM) && w.level[i].iter().any(|&l| l > 0) {
+                streams += 1;
+            }
+        }
+        assert!(streams > 0, "streams carry water");
     }
 
     #[test]

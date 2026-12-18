@@ -46,6 +46,36 @@ void fragment() {
 	float froth = step(0.58, churn + 0.32 * wave + 0.18 * bubbles);
 	col = mix(col, vec3(0.54, 0.84, 0.79), step(0.25, churn + 0.22 * wave) * 0.6);
 	col = mix(col, foam, max(edge * 0.69, froth));
+	float alpha = mix(mix(0.40, 0.87, depth), 0.98, max(max(froth, glint), max(edge, lip * 0.55)));
+	// Ice (COLOR.a = 1 - cm/100): thin new ice is dark and clear with white bubbles; thicker
+	// ice goes milky blue-white, crazed with cracks, and stops the water moving.
+	float ice_cm = (1.0 - COLOR.a) * 100.0;
+	if (ice_cm > 1.0) {
+		vec2 q = floor(world_xz / 0.06) * 0.06;
+		vec2 cell = floor(q / 0.7);
+		float f1 = 9.0;
+		float f2 = 9.0;
+		for (int j = -1; j <= 1; j++) {
+			for (int i = -1; i <= 1; i++) {
+				vec2 cc = cell + vec2(float(i), float(j));
+				vec2 o = (cc + 0.2 + 0.6 * fract(sin(vec2(dot(cc, vec2(127.1, 311.7)), dot(cc, vec2(269.5, 183.3)))) * 43758.5453)) * 0.7;
+				float d = length(q - o);
+				if (d < f1) { f2 = f1; f1 = d; } else if (d < f2) { f2 = d; }
+			}
+		}
+		float crack = 1.0 - step(0.05, f2 - f1);
+		float thick = smoothstep(2.0, 25.0, ice_cm);
+		vec3 black_ice = mix(deep * 0.8, vec3(0.30, 0.40, 0.46), 0.35);
+		vec3 white_ice = vec3(0.80, 0.88, 0.94);
+		vec3 ic = mix(black_ice, white_ice, thick);
+		float bub = step(0.93, fract(sin(dot(q, vec2(12.9898, 78.233))) * 43758.5453));
+		ic = mix(ic, vec3(0.95, 0.97, 1.0), bub * (1.0 - thick) * 0.8);
+		ic = mix(ic, mix(vec3(0.92, 0.96, 1.0), vec3(0.52, 0.62, 0.72), thick), crack * mix(0.25, 0.7, thick));
+		ic = mix(ic, vec3(0.94, 0.97, 1.0), edge * 0.6);
+		float k = smoothstep(1.0, 3.0, ice_cm);
+		col = mix(col, ic, k);
+		alpha = mix(alpha, 0.97, k);
+	}
 	ALBEDO = col * light_k;
-	ALPHA = mix(mix(0.40, 0.87, depth), 0.98, max(max(froth, glint), max(edge, lip * 0.55)));
+	ALPHA = alpha;
 }

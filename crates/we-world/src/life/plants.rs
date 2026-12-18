@@ -101,6 +101,8 @@ pub struct Traits {
     pub survives_fire: f64,
     /// How well it burns, 0..1, when dry.
     pub burns: f64,
+    /// Drops its leaves in the cold and leafs out again in the warmth.
+    pub deciduous: bool,
 }
 
 /// The kinds, in [`Kind`] order.
@@ -122,6 +124,7 @@ pub const TRAITS: [Traits; KINDS] = [
         die_back: 0.6,
         survives_fire: 0.6,
         burns: 1.0,
+        deciduous: false,
     },
     Traits {
         name: "reed",
@@ -140,6 +143,7 @@ pub const TRAITS: [Traits; KINDS] = [
         die_back: 2.0,
         survives_fire: 0.5,
         burns: 0.6,
+        deciduous: false,
     },
     Traits {
         name: "shrub",
@@ -158,6 +162,7 @@ pub const TRAITS: [Traits; KINDS] = [
         die_back: 0.8,
         survives_fire: 0.35,
         burns: 1.0,
+        deciduous: false,
     },
     Traits {
         name: "oak",
@@ -176,6 +181,7 @@ pub const TRAITS: [Traits; KINDS] = [
         die_back: 0.5,
         survives_fire: 0.6,
         burns: 0.35,
+        deciduous: true,
     },
     Traits {
         name: "willow",
@@ -194,6 +200,7 @@ pub const TRAITS: [Traits; KINDS] = [
         die_back: 2.0,
         survives_fire: 0.15,
         burns: 0.3,
+        deciduous: true,
     },
 ];
 
@@ -222,6 +229,10 @@ pub struct Plants {
     leaf: Vec<u16>,
     /// Sum of each cell's water share (permille) since the last growth step.
     water_sum: Vec<u32>,
+    /// Share of each kind's leaves on, 0..=255: deciduous kinds drop them in the cold.
+    pub leafing: [u8; KINDS],
+    /// Whether each kind's leaves are turning and falling now (autumn).
+    pub turning: [bool; KINDS],
 }
 
 impl Plants {
@@ -262,6 +273,10 @@ impl Plants {
         h.write(&self.dry);
         for v in &self.leaf {
             h.write(&v.to_le_bytes());
+        }
+        h.write(&self.leafing);
+        for t in self.turning {
+            h.u8(t as u8);
         }
         h.u32(self.days);
     }
@@ -463,6 +478,8 @@ impl Plants {
             dry: vec![0; n],
             days: 0,
             leaf: vec![0; n],
+            leafing: [255; KINDS],
+            turning: [false; KINDS],
             water_sum: vec![0; n],
         }
     }
@@ -470,7 +487,32 @@ impl Plants {
     /// One day: rain into the bucket, plants and sun draw it down, groundwater tops it up; fire
     /// and storms take their share. Every [`STEP_DAYS`], the plants grow.
     /// Returns whether anything grew or burned.
-    fn live_day(&mut self, s: &Site, day: Day, burnt: Option<&[u8]>, rng: &mut Rng) -> bool {
+    /// `water_in`: the water reaching each cell today, tenths of mm (rain as rain plus
+    /// snowmelt); without it, the day's rain falls on each cell by its share.
+    fn live_day(
+        &mut self,
+        s: &Site,
+        day: Day,
+        burnt: Option<&[u8]>,
+        water_in: Option<&[u16]>,
+        rng: &mut Rng,
+    ) -> bool {
+        // Leaves: deciduous kinds lose them over about three weeks once days stay under 5 °C
+        // and leaf out again once they pass 10 °C.
+        for k in ALL {
+            if !k.traits().deciduous {
+                continue;
+            }
+            let i = k as usize;
+            let step = (12 * day.days).min(255) as u8;
+            if day.temperature <= 50.0 {
+                self.turning[i] = self.leafing[i] > 0;
+                self.leafing[i] = self.leafing[i].saturating_sub(step);
+            } else if day.temperature >= 100.0 {
+                self.turning[i] = false;
+                self.leafing[i] = self.leafing[i].saturating_add(step);
+            }
+        }
         let n = self.water.len();
         let pet_day = s.pet_month[day.month] * day.days as f64 / DAYS_PER_MONTH as f64;
         for i in 0..n {
@@ -480,7 +522,11 @@ impl Plants {
                 self.water_sum[i] += 1000 * day.days;
                 continue;
             }
-            let mut w = self.water[i] as f64 + day.rain * s.rain_share[i];
+            let arrives = match water_in {
+                Some(v) => v[i] as f64,
+                None => day.rain * s.rain_share[i],
+            };
+            let mut w = self.water[i] as f64 + arrives;
             let pet = s.pet[i] * pet_day;
             // Leaves pull water up; bare ground only loses the top.
             let green = self.leaf[i] as f64 / 1000.0;
@@ -624,8 +670,8 @@ impl Plants {
             let green = cov(self, Kind::Grass, i) * (1.0 - self.dry[i] as f64 / 255.0)
                 + cov(self, Kind::Reed, i)
                 + cov(self, Kind::Shrub, i)
-                + cov(self, Kind::Oak, i)
-                + cov(self, Kind::Willow, i);
+                + cov(self, Kind::Oak, i) * self.leafing[Kind::Oak as usize] as f64 / 255.0
+                + cov(self, Kind::Willow, i) * self.leafing[Kind::Willow as usize] as f64 / 255.0;
             self.leaf[i] = (green.min(1.0) * 1000.0) as u16;
         }
     }
@@ -712,7 +758,7 @@ impl Plugin for PlantsPlugin {
                 rain,
                 gale: 0,
             };
-            p.live_day(&s, day, None, &mut rng);
+            p.live_day(&s, day, None, None, &mut rng);
         }
         p.days = 0;
         let fuel = Fuel((0..n).map(|i| p.fuel(i)).collect());
@@ -753,7 +799,13 @@ fn live(
     };
     let p = &mut *plants;
     // Fuel changes when the plants grow or burn.
-    if p.live_day(&site, day, Some(&weather.burn), &mut stream.rng) {
+    if p.live_day(
+        &site,
+        day,
+        Some(&weather.burn),
+        Some(&weather.water_in),
+        &mut stream.rng,
+    ) {
         for (i, f) in fuel.0.iter_mut().enumerate() {
             *f = p.fuel(i);
         }
@@ -784,6 +836,38 @@ mod tests {
                 },
             })
             .build()
+    }
+
+    #[test]
+    fn oaks_drop_their_leaves_in_winter_and_shrubs_keep_theirs() {
+        let mut s: Sim<NoGame> = SimBuilder::new(3)
+            .add_plugin(LandPlugin {
+                config: LandConfig {
+                    size: 64,
+                    erosion_steps: 40,
+                    latitude: 55,
+                    ..LandConfig::default()
+                },
+            })
+            .add_plugin(WeatherPlugin {
+                calendar: Calendar { ticks_per_day: 1 },
+            })
+            .add_plugin(PlantsPlugin {
+                config: PlantsConfig { spin_up_years: 5 },
+            })
+            .build();
+        let mut oak = [0u8; 12];
+        let mut shrub = [0u8; 12];
+        for _ in 0..DAYS_PER_YEAR {
+            s.step();
+            let m = s.world().resource::<Weather>().month as usize;
+            let p = s.world().resource::<Plants>();
+            oak[m] = oak[m].max(p.leafing[Kind::Oak as usize]);
+            shrub[m] = shrub[m].max(p.leafing[Kind::Shrub as usize]);
+        }
+        assert_eq!(oak[0], 0, "oaks in leaf in January: {oak:?}");
+        assert_eq!(oak[6], 255, "oaks bare in July: {oak:?}");
+        assert!(shrub.iter().all(|&v| v == 255), "{shrub:?}");
     }
 
     #[test]

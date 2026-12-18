@@ -50,6 +50,7 @@ pub fn rock_colour(r: Rock) -> [u8; 3] {
         Rock::Basalt => [84, 78, 82],
         Rock::Alluvium => [164, 138, 108],
         Rock::Evaporite => [238, 232, 216],
+        Rock::Tuff => [214, 196, 160],
     }
 }
 
@@ -87,10 +88,14 @@ pub struct Scene {
     /// Bare bedrock at the surface (no soil, not river sediment, not under water): ledges and
     /// outcrops.
     pub outcrop: Vec<bool>,
+    /// Where groundwater comes up: it ran into rock that will not pass it, or a fault.
+    pub spring: Vec<bool>,
     /// Ground that stays green through the dry months (marsh, shallow water table, stream banks).
     pub wet: Vec<bool>,
     /// Water class per cell per month, before floods.
     pub water: Vec<[u8; 12]>,
+    /// How high water stands over each cell's ground per month, cm (the land's water level).
+    pub level: Vec<[u16; 12]>,
     /// Brook current by month, 0 for standing water or a dry bed, 255 at peak flow.
     pub current: Vec<[u8; 12]>,
     /// How green the valley's cover is in each month, 0..=255, lagging the rain and warmth.
@@ -182,6 +187,8 @@ impl Scene {
             latitude: land.config.latitude,
             daylight: land.climate.daylight,
             outcrop,
+            spring: (0..cells).map(|i| w.is(i, kind::SPRING)).collect(),
+            level: w.level.clone(),
             height: land.elevation.iter().map(|&e| e as f32 / 100.0).collect(),
             top,
             side,
@@ -306,6 +313,9 @@ pub struct PlantFrame {
     pub green: Rle,
     /// Reeds alone (also counted in `ground`), 0..=255: they stand taller than grass.
     pub reed: Rle,
+    /// Share of each kind's leaves on (0..=255) and whether they are turning, by kind order.
+    pub leafing: [u8; we_world::life::plants::KINDS],
+    pub turning: [bool; we_world::life::plants::KINDS],
     pub shrub: Rle,
     pub oak: Rle,
     pub willow: Rle,
@@ -332,6 +342,8 @@ impl PlantFrame {
             ground: Rle::encode(&ground),
             green: Rle::encode(&green),
             reed: kind(Kind::Reed),
+            leafing: p.leafing,
+            turning: p.turning,
             shrub: kind(Kind::Shrub),
             oak: kind(Kind::Oak),
             willow: kind(Kind::Willow),
@@ -432,6 +444,8 @@ pub struct Day {
     pub burn: Rle,
     /// Snow lying on each cell, mm of water (255 and more read as 255).
     pub snow: Rle,
+    /// Ice on water per cell, cm (capped at 255).
+    pub ice: Rle,
     pub events: Vec<WeatherEvent>,
     /// The plants that day, if the world has them.
     pub plants: Option<Arc<PlantFrame>>,
@@ -473,6 +487,7 @@ impl History {
             burning: w.burn.iter().filter(|&&b| b == 255).count() as u32,
             burn: Rle::encode(&w.burn),
             snow: Rle::encode(&w.snow.iter().map(|&d| d.min(255) as u8).collect::<Vec<_>>()),
+            ice: Rle::encode(&w.ice),
             events: w.events.clone(),
             plants,
         });

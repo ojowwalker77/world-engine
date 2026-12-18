@@ -190,6 +190,10 @@ fn event_text(e: &WeatherEvent, size: u32) -> String {
 pub struct ValleyView {
     #[export]
     seed: i64,
+    /// Which land to start from: "patch" (the default stream patch) or "rift_floor" (a stretch of
+    /// an East African rift floor). The inputs below change it from there.
+    #[export]
+    land: GString,
     /// Land inputs; below zero keeps the default patch's value.
     #[export]
     relief_m: i64,
@@ -217,6 +221,7 @@ impl INode for ValleyView {
     fn init(base: Base<Node>) -> Self {
         Self {
             seed: 3,
+            land: GString::from("patch"),
             relief_m: -1,
             rain_mm: -1,
             latitude: -1,
@@ -253,7 +258,11 @@ impl ValleyView {
     fn start_valley(&mut self) {
         self.thread = None;
         self.asked = 0;
-        let mut land = LandConfig::patch();
+        let mut land = if self.land == "rift_floor" {
+            LandConfig::rift_floor()
+        } else {
+            LandConfig::patch()
+        };
         let set = |v: i64, f: &mut u32| {
             if v >= 0 {
                 *f = v as u32;
@@ -357,6 +366,32 @@ impl ValleyView {
             .unwrap_or_default()
     }
 
+    /// Each plant kind's leaves on a recorded day, by name: x = share on (0..1), y = 1 while
+    /// they are turning and falling (autumn).
+    #[func]
+    fn get_leaves(&self, day: i64) -> VarDictionary {
+        let mut out = VarDictionary::new();
+        self.with_day(day, |_, d| {
+            if let Some(p) = d.plants.as_ref() {
+                for k in we_world::life::plants::ALL {
+                    let i = k as usize;
+                    out.set(
+                        k.traits().name,
+                        Vector2::new(p.leafing[i] as f32 / 255.0, p.turning[i] as u8 as f32),
+                    );
+                }
+            }
+        });
+        out
+    }
+
+    /// Ice on water per cell on a recorded day, cm.
+    #[func]
+    fn get_ice(&self, day: i64) -> PackedByteArray {
+        self.with_day(day, |_, d| d.ice.iter().collect::<PackedByteArray>())
+            .unwrap_or_default()
+    }
+
     /// Flood water standing on each cell on a recorded day, cm (capped at 255).
     #[func]
     fn get_flood(&self, day: i64) -> PackedByteArray {
@@ -408,6 +443,14 @@ impl ValleyView {
             .unwrap_or_default()
     }
 
+    /// 1 per cell where the sim has a spring, else 0.
+    #[func]
+    fn get_springs(&self) -> PackedByteArray {
+        self.scene()
+            .map(|s| s.spring.iter().map(|&b| b as u8).collect())
+            .unwrap_or_default()
+    }
+
     /// Days recorded so far; any index below this can be shown.
     #[func]
     fn get_days_recorded(&self) -> i64 {
@@ -445,6 +488,19 @@ impl ValleyView {
     fn get_current(&self, day: i64) -> PackedByteArray {
         self.with_day(day, |s, d| {
             s.current.iter().map(|c| c[d.month as usize]).collect()
+        })
+        .unwrap_or_default()
+    }
+
+    /// How high water stands over each cell's ground on a recorded day, metres (the land's
+    /// level for that month).
+    #[func]
+    fn get_water_level(&self, day: i64) -> PackedFloat32Array {
+        self.with_day(day, |s, d| {
+            s.level
+                .iter()
+                .map(|l| l[d.month as usize] as f32 / 100.0)
+                .collect()
         })
         .unwrap_or_default()
     }

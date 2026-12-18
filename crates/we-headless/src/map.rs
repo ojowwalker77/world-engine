@@ -118,6 +118,7 @@ pub fn rock(l: &Land) -> Vec<u8> {
         Rock::Basalt => [58.0, 56.0, 60.0],
         Rock::Alluvium => [150.0, 196.0, 104.0],
         Rock::Evaporite => [250.0, 250.0, 250.0],
+        Rock::Tuff => [214.0, 196.0, 160.0],
     })
 }
 

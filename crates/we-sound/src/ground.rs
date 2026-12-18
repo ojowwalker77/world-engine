@@ -77,6 +77,8 @@ fn rock_face(rock: Rock) -> (f64, f64) {
         Rock::Shale => (0.45, 0.5),
         Rock::Evaporite => (0.5, 0.35),
         Rock::Alluvium => (0.3, 0.6),
+        // Welded ash: soft, crumbly, gritty.
+        Rock::Tuff => (0.5, 0.55),
     }
 }
 
