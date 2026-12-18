@@ -19,6 +19,8 @@ pub struct Shaped {
     pub sea: Vec<bool>,
     /// Cells where water leaves the map.
     pub outlets: Vec<usize>,
+    /// Where a brook from upstream comes in, if any.
+    pub inlet: Option<usize>,
 }
 
 /// The rock column, top down, in metres of thickness at each cell.
@@ -88,7 +90,7 @@ pub fn shape(cfg: &LandConfig, rng: &mut Rng) -> Shaped {
     // Uplift per step, in metres, from the template.
     let lift_max = cfg.relief_m as f64 / cfg.erosion_steps as f64 * 1.6;
     let plan = match cfg.template {
-        Template::Valley => valley(g, lift_max, relief, &rough, rng),
+        Template::Valley => valley(g, lift_max, relief, cfg.upstream_ha > 0, &rough, rng),
         Template::RiftCoast => rift_coast(g, lift_max, &rough, rng),
     };
     let Plan {
@@ -100,7 +102,19 @@ pub fn shape(cfg: &LandConfig, rng: &mut Rng) -> Shaped {
         outlets,
         base,
         carries_rock,
+        inlet,
     } = plan;
+    // Drainage area each cell stands for: the inlet carries the land upstream of the map.
+    let cell_ha = cell * cell / 10_000.0;
+    let catch: Vec<f64> = (0..g.len())
+        .map(|i| {
+            if Some(i) == inlet {
+                1.0 + cfg.upstream_ha as f64 / cell_ha
+            } else {
+                1.0
+            }
+        })
+        .collect();
     // Where the top of the rock column sits now: carried up with the ground, or (for a broad
     // warp) level with the highest ground, so ridges keep the caprock and valleys cut below it.
     let column_top = |i: usize, lifted: &[f64]| {
@@ -135,7 +149,7 @@ pub fn shape(cfg: &LandConfig, rng: &mut Rng) -> Shaped {
             };
         }
         let d = drain(g, &h, &outlets);
-        let area = d.accumulate(&vec![1.0; g.len()]);
+        let area = d.accumulate(&catch);
         // Hollows slowly fill with what the rivers bring.
         for i in 0..g.len() {
             let depth = d.filled[i] - h[i];
@@ -151,6 +165,11 @@ pub fn shape(cfg: &LandConfig, rng: &mut Rng) -> Shaped {
             if r == i || h[i] <= h[r] {
                 continue;
             }
+            // Above a few thousand square metres water gathers into a channel and cuts; below
+            // that, sheet wash and creep round the slope off instead (`creep`).
+            if area[i] * cell * cell < CHANNEL_M2 {
+                continue;
+            }
             let k = k0 * rock[i].erodibility();
             let f = k * area[i].sqrt() / (d.dist[i] * cell);
             let new = (h[i] + f * h[r]) / (1.0 + f);
@@ -162,9 +181,10 @@ pub fn shape(cfg: &LandConfig, rng: &mut Rng) -> Shaped {
         if step % 2 == 0 {
             slump(g, &mut h, &rock, &mut sediment, cell);
         }
+        creep(g, &mut h, &outlets, cell);
     }
 
-    floodplain(g, &h, &outlets, &mut sediment, cell);
+    floodplain(g, &h, &outlets, &catch, &mut sediment, cell);
     for i in 0..g.len() {
         rock[i] = if volcanic[i] {
             Rock::Basalt
@@ -182,14 +202,22 @@ pub fn shape(cfg: &LandConfig, rng: &mut Rng) -> Shaped {
         volcanic,
         sea,
         outlets,
+        inlet,
     }
 }
 
 /// Streams spread gravel and silt across the flat ground beside them: any cell standing only a
 /// little above its nearest stream (more for bigger streams) is covered with alluvium.
-fn floodplain(g: Grid, h: &[f64], outlets: &[usize], sediment: &mut [f64], cell: f64) {
+fn floodplain(
+    g: Grid,
+    h: &[f64],
+    outlets: &[usize],
+    catch: &[f64],
+    sediment: &mut [f64],
+    cell: f64,
+) {
     let d = drain(g, h, outlets);
-    let area = d.accumulate(&vec![1.0; g.len()]);
+    let area = d.accumulate(catch);
     // A stream starts where about four hectares drain to one spot.
     let start = (40_000.0 / (cell * cell)).max(8.0);
     let mut near = vec![0usize; g.len()];
@@ -225,13 +253,21 @@ struct Plan {
     /// How much of the lifting carries the rock layers with it (1) rather than being a broad
     /// warp the layers sit flat through (0). Decides which layer each depth exposes.
     carries_rock: f64,
+    inlet: Option<usize>,
 }
 
 /// A small valley a few people can walk across in an hour: two ridges, a winding valley floor
 /// tilting south, the stream leaving at the south edge, and a small fault crossing it.
 /// The valley's broad shape is old (an older, bigger river cut it); the present stream and
 /// its side gullies are carved into it by the erosion steps, with slow uplift keeping pace.
-fn valley(g: Grid, lift_max: f64, relief: f64, rough: &[f64], rng: &mut Rng) -> Plan {
+fn valley(
+    g: Grid,
+    lift_max: f64,
+    relief: f64,
+    upstream: bool,
+    rough: &[f64],
+    rng: &mut Rng,
+) -> Plan {
     let n = g.n;
     let nf = n as f64;
     let wob = fbm(n, rng, &[(n / 3, 0.7), (n / 8, 0.3)]);
@@ -251,6 +287,7 @@ fn valley(g: Grid, lift_max: f64, relief: f64, rough: &[f64], rng: &mut Rng) -> 
         outlets: Vec::new(),
         base: Vec::new(),
         carries_rock: 0.0,
+        inlet: upstream.then(|| axis(0).round().clamp(1.0, nf - 2.0) as usize),
     };
     for i in 0..g.len() {
         let (x, y) = g.xy(i);
@@ -296,6 +333,7 @@ fn rift_coast(g: Grid, lift_max: f64, rough: &[f64], rng: &mut Rng) -> Plan {
         outlets: Vec::new(),
         base: Vec::new(),
         carries_rock: 1.0,
+        inlet: None,
     };
     for i in 0..g.len() {
         let (x, y) = g.xy(i);
@@ -328,6 +366,35 @@ fn rift_coast(g: Grid, lift_max: f64, rough: &[f64], rng: &mut Rng) -> Plan {
 }
 
 /// One pass of thermal erosion, all cells read before any is written.
+/// Drainage area, square metres, where water starts to gather into a channel that cuts down.
+const CHANNEL_M2: f64 = 2_000.0;
+
+/// Soil creep: slopes round off as the ground slowly moves from high to low (linear diffusion,
+/// rate over the cell width squared). Matters at a few metres a cell; vanishes at 20 m and up.
+fn creep(g: Grid, h: &mut [f64], outlets: &[usize], cell: f64) {
+    let k = (2.4 / (cell * cell)).min(0.2);
+    if k < 0.001 {
+        return;
+    }
+    let n = g.n;
+    let mut next = h.to_vec();
+    for i in 0..g.len() {
+        let (x, y) = g.xy(i);
+        let mut sum = 0.0;
+        for (dx, dy) in [(1i32, 0i32), (-1, 0), (0, 1), (0, -1)] {
+            let (nx, ny) = (x as i32 + dx, y as i32 + dy);
+            if nx >= 0 && ny >= 0 && (nx as usize) < n && (ny as usize) < n {
+                sum += h[ny as usize * n + nx as usize] - h[i];
+            }
+        }
+        next[i] = h[i] + k * sum;
+    }
+    for &o in outlets {
+        next[o] = h[o];
+    }
+    h.copy_from_slice(&next);
+}
+
 fn slump(g: Grid, h: &mut [f64], rock: &[Rock], sediment: &mut [f64], cell: f64) {
     let mut delta = vec![0.0; g.len()];
     for i in 0..g.len() {

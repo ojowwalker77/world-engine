@@ -141,15 +141,29 @@ pub fn water(land: &Land) -> Water {
         }
     }
 
+    // The brook from upstream: the land above the map behaves like the inlet cell, many times
+    // over. Its runoff comes in month by month and its groundwater as the brook's base flow.
+    let catch = land.catchment();
+    let mut inflow_base = vec![0.0f64; g.len()];
+    for i in 0..g.len() {
+        if catch[i] > 1.0 {
+            let k = catch[i] - 1.0;
+            for q in quick[i].iter_mut() {
+                *q *= 1.0 + k;
+            }
+            inflow_base[i] = recharge[i] * k;
+        }
+    }
+
     // 2. Groundwater follows the slope through rock that lets it pass. Where it runs into
     //    rock that does not (or a fault), it comes up as a spring. Where it reaches a stream it
     //    feeds it from below. Upstream first.
     let channel_start = (40_000.0 / (cell * cell)).max(8.0);
-    let area = d.accumulate(&vec![1.0; g.len()]);
+    let area = d.accumulate(&catch);
     let channel: Vec<bool> = (0..g.len()).map(|i| area[i] >= channel_start).collect();
     let fault = |i: usize| land.has(i, super::flag::FAULT);
     let mut ground = recharge.clone();
-    let mut emerge = vec![0.0f64; g.len()];
+    let mut emerge = inflow_base;
     let mut spring = vec![0.0f64; g.len()];
     for &i in d.order.iter().rev() {
         let r = d.to[i];

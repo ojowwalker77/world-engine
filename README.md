@@ -27,9 +27,12 @@ godot/addons/world_engine/   .gdextension file; the built library goes in bin/
 ## The land
 
 `LandPlugin` builds the ground once from the world seed, bottom-up, so each layer reads only the
-layers below it. The default is a small valley, about 2.5 km across (128 x 128 cells of 20 m):
-enough ground for a few people to know every part of it. A larger Rift Coast template
-(`LandConfig::rift_coast()`, `--rift`) is kept for later.
+layers below it. The default is a small patch, about 500 m across (128 x 128 cells of 4 m): a
+stretch of a valley floor with a brook running through it, low rises either side capped with
+limestone, and side gullies. Enough ground for a few people to know every rock of it. The patch
+is part of a longer valley, so its brook comes in at the north edge carrying the water of 300 ha
+upstream (`upstream_ha`). Bigger presets are kept for later: a 2.5 km valley of 20 m cells
+(`LandConfig::valley()`, `--valley`) and a Rift Coast region (`LandConfig::rift_coast()`, `--rift`).
 
 1. **Rock column.** Limestone caprock over a shale band over sandstone over granite, thicknesses
    varying and dipping gently east (plus a basalt volcano on the Rift Coast).
@@ -39,7 +42,9 @@ enough ground for a few people to know every part of it. A larger Rift Coast tem
 3. **Carve.** Rounds of lifting and river erosion (implicit stream power, Braun and Willett
    2013): every cell drains to its steepest lower neighbour, streams cut in proportion to the
    square root of the area upstream and to how soft the rock is, steep slopes slump down to what
-   their rock holds, and hollows slowly fill with sediment. Cuts expose the layers below and
+   their rock holds, and hollows slowly fill with sediment. Water only gathers into a cutting
+   channel once it drains about 2,000 m²; above that, soil creep rounds the slopes off (this
+   matters at 4 m cells and vanishes at 20 m and up). Cuts expose the layers below and
    hard limestone keeps cliffs.
 4. **Floodplain.** Ground standing only a little above its nearest stream (more for bigger
    streams) is covered with alluvium.
@@ -63,7 +68,7 @@ enough ground for a few people to know every part of it. A larger Rift Coast tem
    granite.
 
 Each cell keeps its height (cm), surface rock, sediment (cm), flags (sea, fault, volcano,
-outlet), climate, water, soil and deposits. The valley builds in about 0.3 s, a 256 x 256 Rift Coast in about 1.4 s.
+outlet, inlet), climate, water, soil and deposits. The patch or valley builds in about 0.3 s, a 256 x 256 Rift Coast in about 1.4 s.
 `--map DIR` on the headless runner writes `relief.png`, `rock.png`, `rain.png`, `heat.png`, `water.png` and `soil.png`.
 
 Land generation uses `f64` but only `+ - * /` and `sqrt`, which IEEE 754 rounds identically on

@@ -37,9 +37,10 @@ jobs:
           cargo run --release -p we-headless -- --seed 7 --ticks 5000 --record run.welog | tee live.txt
           cargo run --release -p we-headless -- --replay run.welog | tee replay.txt
           diff <(grep hash live.txt) <(grep hash replay.txt)
-      - name: Land pictures (valley, and a 256 x 256 rift coast)
+      - name: Land pictures (the default patch, the valley, and a 256 x 256 rift coast)
         run: |
-          cargo run --release -p we-headless -- --seed 3 --ticks 0 --map maps/valley
+          cargo run --release -p we-headless -- --seed 3 --ticks 0 --map maps/patch
+          cargo run --release -p we-headless -- --seed 3 --valley --ticks 0 --map maps/valley
           cargo run --release -p we-headless -- --seed 3 --rift --land 256 --ticks 0 --map maps/rift
       - uses: actions/upload-artifact@v4
         with:

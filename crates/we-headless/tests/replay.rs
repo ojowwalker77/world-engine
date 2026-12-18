@@ -205,4 +205,5 @@ fn golden_world_hash() {
     play(&mut sim, 500);
     assert_eq!(format!("{:016x}", sim.state_hash()), GOLDEN);
 }
-const GOLDEN: &str = "f065bc7588b9543a";
+// Moved when the default land became a 500 m patch with a brook from upstream and soil creep.
+const GOLDEN: &str = "b9dfc0f53ff0bcab";
