@@ -74,9 +74,10 @@ fn hash(scene: &Scene, h: &History) -> String {
 
 #[test]
 fn golden_look() {
-    // Seed 6: its two years hold a flood, lightning, a fire and dust (seed 5 lost its fire when
-    // fires began to run at their real speed).
-    let (scene, h) = run(6, 720);
+    // Seed 14: its two years hold a flood, lightning, a fire and dust (seed 5 lost its fire when
+    // fires began to run at their real speed, seed 6 its lightning when strikes began to follow
+    // the land's area: this 190 m patch gets one about every other year).
+    let (scene, h) = run(14, 720);
     // The run has to hold the weather whose looks this guards.
     let has = |f: &dyn Fn(&WeatherEvent) -> bool| h.days.iter().any(|d| d.events.iter().any(f));
     assert!(
@@ -111,5 +112,6 @@ fn golden_look() {
 // map grows on every core (the same on any machine and any number of cores).
 // Then grass fires began to run at a grass fire's speed (most of a day's fire is out by evening,
 // so a day counts the cells fire ran through) and fronts began to come in from beyond the map;
-// the run moved to seed 6 to keep a fire in it.
-const GOLDEN_LOOK: &str = "e6708dbe67c719fc";
+// the run moved to seed 6 to keep a fire in it. Then lightning began to strike in proportion to
+// the land's area, and the run moved to seed 14 to keep a strike in it.
+const GOLDEN_LOOK: &str = "e9862d972bf748dc";
