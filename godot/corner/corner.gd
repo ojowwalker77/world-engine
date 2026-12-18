@@ -913,6 +913,9 @@ func _build_water(root: Node3D) -> void:
 # Voxel things: trees, bushes, boulders
 
 
+var leaf_normals := {}
+
+
 ## Mesh a set of voxels (Vector3i -> Color), drawing only faces open to the air.
 func _voxel_mesh(vox: Dictionary, size: float) -> ArrayMesh:
 	var q := Quads.new()
@@ -929,7 +932,8 @@ func _voxel_mesh(vox: Dictionary, size: float) -> ArrayMesh:
 			var u := Vector3(n.y, n.z, n.x) * h
 			var w := n.cross(u.normalized()) * h
 			var cc := p + n * h
-			q.add(cc - u - w, cc + u - w, cc + u + w, cc - u + w, n, c)
+			q.add(cc - u - w, cc + u - w, cc + u + w, cc - u + w, n.lerp(leaf_normals.get(k, n), 0.46).normalized(), c)
+	leaf_normals.clear()
 	return q.mesh()
 
 
@@ -991,9 +995,13 @@ func _clump(vox: Dictionary, c: Vector3, r: float, palette: Array) -> void:
 					col = palette[3]
 				col = col * (0.94 + 0.12 * rng.randf())
 				col.a = 1.0
-				vox[Vector3i(roundi(c.x) + dx, roundi(c.y) + dy, roundi(c.z) + dz)] = col
+				var k := Vector3i(roundi(c.x) + dx, roundi(c.y) + dy, roundi(c.z) + dz)
+				vox[k] = col
+				# Bend the light around each tuft while keeping the stepped outline.
+				leaf_normals[k] = Vector3(dx, dy / sq, dz).normalized()
 
 
+const PLANT_SCALES := {"oak": [0.85, 1.0, 1.15], "willow": [0.7, 0.8, 0.9], "shrub": [0.8, 1.0, 1.2]}
 const LEAVES := [Color(0.92, 0.84, 0.32), Color(0.58, 0.70, 0.20), Color(0.32, 0.48, 0.14), Color(0.15, 0.27, 0.10)]
 const WILLOW_LEAVES := [Color(0.78, 0.84, 0.42), Color(0.50, 0.66, 0.28), Color(0.30, 0.46, 0.18), Color(0.16, 0.28, 0.13)]
 const BARK := Color(0.46, 0.32, 0.24)
@@ -1001,7 +1009,7 @@ const BARK := Color(0.46, 0.32, 0.24)
 
 ## An old tree: flared roots, a leaning, twisting trunk, limbs that fork, and leafy clumps at
 ## their tips held up off the trunk, so the limbs show under the canopy.
-func _tree(scale: float, leaves: Array) -> Dictionary:
+func _tree(scale: float, willow: bool) -> Dictionary:
 	var vox := {}
 	var trunk_r := 1.5 * scale
 	for _r in rng.randi_range(3, 5):
@@ -1019,12 +1027,12 @@ func _tree(scale: float, leaves: Array) -> Dictionary:
 		p = np
 		r *= 0.88
 	var tips: Array[Vector3] = []
-	var limbs := rng.randi_range(3, 4)
+	var limbs := rng.randi_range(4, 5)
 	var a0 := rng.randf() * TAU
 	for b in limbs:
 		var a := a0 + TAU * (float(b) + rng.randf_range(-0.2, 0.2)) / limbs
 		var out := Vector3(cos(a), rng.randf_range(0.35, 0.75), sin(a)).normalized()
-		var len := rng.randf_range(6.0, 9.0) * scale
+		var len := rng.randf_range(7.0, 10.0) * scale * (1.0 if willow else 1.18)
 		var mid := p + out * len * 0.5 + Vector3(0, rng.randf_range(-0.5, 1.0), 0)
 		var end := p + out * len + Vector3(0, rng.randf_range(0.5, 2.5), 0)
 		_limb(vox, p, mid, r * 0.8, r * 0.55, BARK)
@@ -1035,17 +1043,47 @@ func _tree(scale: float, leaves: Array) -> Dictionary:
 		var fork := mid + (side + Vector3(0, 0.9, 0)).normalized() * rng.randf_range(3.0, 5.0) * scale
 		_limb(vox, mid, fork, r * 0.45, 0.6, BARK)
 		tips.append(fork)
-	tips.append(p + Vector3(0, 4.0 * scale, 0))
+	var top := p + Vector3.UP * 7.0 * scale
+	_limb(vox, p, top, r, 0.6, BARK)
+	tips.append(top)
 	for t in tips:
-		_clump(vox, t + Vector3(0, 2.0, 0), rng.randf_range(3.6, 5.0) * scale, leaves)
+		var centre := t + Vector3.UP * scale
+		var leaves := WILLOW_LEAVES if willow else LEAVES
+		var radius := rng.randf_range(3.0, 4.3) * scale
+		_clump(vox, centre, radius, leaves)
+		var phase := rng.randf() * TAU
+		for i in 3:
+			var a := phase + i * TAU / 3.0
+			var rim := centre + Vector3(cos(a), rng.randf_range(-0.3, 0.45), sin(a)) * radius * 0.78
+			_clump(vox, rim, radius * 0.59, leaves)
+			if willow:
+				# Curtains of uneven length with little breaks between the strands.
+				var drop := rng.randi_range(4, 10)
+				for y in range(1, drop + 1):
+					var at := rim + Vector3(cos(a), 0, sin(a)) * minf(1.5, y * 0.45)
+					at.y -= y
+					_sphere(vox, at, 0.95 if y < drop / 2.0 else 0.5, leaves[1 if y < 3 else 2])
 	return vox
 
 
 func _bush(scale: float) -> Dictionary:
 	var vox := {}
-	for _k in rng.randi_range(2, 3):
-		var c := Vector3(rng.randf_range(-2.0, 2.0), 2.0 * scale, rng.randf_range(-2.0, 2.0))
-		_clump(vox, c, rng.randf_range(2.5, 3.6) * scale, LEAVES)
+	_clump(vox, Vector3.UP * scale * 2.0, 3.3 * scale, LEAVES)
+	var phase := rng.randf() * TAU
+	for i in 5:
+		var a := phase + i * TAU / 5.0
+		var c := Vector3(cos(a) * 2.7, rng.randf_range(1.0, 2.0), sin(a) * 2.7)
+		_clump(vox, c * scale, rng.randf_range(1.8, 2.6) * scale, LEAVES)
+	return vox
+
+
+# Keep the number of leaves from changing the next plant's placement or shape.
+func _plant(key: String, scale: float) -> Dictionary:
+	var instance_seed := rng.randi()
+	var resume := rng.state
+	rng.state = instance_seed
+	var vox := _bush(scale) if key == "shrub" else _tree(scale, key == "willow")
+	rng.state = resume
 	return vox
 
 
@@ -1133,11 +1171,8 @@ func _build_trees(root: Node3D, n: int, oak: PackedFloat32Array, willow: PackedF
 				continue
 			p.y = _height_at(p)
 			placed.append(p)
-			var vox: Dictionary
-			match s[3]:
-				"oak": vox = _tree(rng.randf_range(0.85, 1.15), LEAVES)
-				"willow": vox = _tree(rng.randf_range(0.7, 0.9), WILLOW_LEAVES)
-				_: vox = _bush(rng.randf_range(0.8, 1.2))
+			var scales: Array = PLANT_SCALES[s[3]]
+			var vox := _plant(s[3], rng.randf_range(scales[0], scales[2]))
 			_place_voxels(root, vox, p, rng.randf() * TAU)
 			count += 1
 		stats[s[3]] = "%d of %d wanted" % [count, want]
@@ -1380,7 +1415,7 @@ func _build_specimen() -> void:
 	var cs := zero.duplicate()
 	var gs := zero.duplicate()
 	var plinth := Color(0.62, 0.62, 0.62)
-	var plants := {"oak": [0.85, 1.0, 1.15], "willow": [0.7, 0.8, 0.9], "shrub": [0.8, 1.0, 1.2]}
+	var plants := PLANT_SCALES
 	var ws := zero.duplicate()
 	var bs := zero.duplicate()
 	var ms := zero.duplicate()
@@ -1465,11 +1500,7 @@ func _build_specimen() -> void:
 	elif kind == "plant":
 		var scales: Array = plants[key]
 		for k in scales.size():
-			var vox: Dictionary
-			match key:
-				"oak": vox = _tree(scales[k], LEAVES)
-				"willow": vox = _tree(scales[k], WILLOW_LEAVES)
-				_: vox = _bush(scales[k])
+			var vox := _plant(key, scales[k])
 			_place_voxels(root, vox, Vector3((k - 1) * 5.0, 0.0, (k - 1) * -1.0), rng.randf() * TAU)
 	emerged = {"specimen": specimen, "seed": seed, "mound_m": mound_m, "moss": moss, "snow_mm": snow_mm if key == "snow" else 0.0, "drawn": stats.duplicate()}
 	print("specimen: ", JSON.stringify(emerged))
