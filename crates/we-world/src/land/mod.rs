@@ -228,6 +228,8 @@ impl Land {
                 pet: Vec::new(),
                 sea_dist: Vec::new(),
                 daylight: [0; 12],
+                tropics: 0,
+                belt: [0; 12],
             },
             water: water::Water::default(),
             soil: soil::Soil::default(),
