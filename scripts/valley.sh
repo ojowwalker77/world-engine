@@ -26,8 +26,10 @@ if [[ "${1:-}" == "--run" || "${1:-}" == "--corner" ]]; then
       godot_bin=godot
     fi
   fi
-  # First run imports the project (shaders, scene), then plays it.
-  "$godot_bin" --headless --path godot --import >/dev/null 2>&1 || true
+  # No separate `--import` pass: the project has only scripts, scenes and shaders, which load
+  # without importing. On Godot 4.8 (macOS) a headless editor import of a fresh project with our
+  # extension loaded crashes while loading the editor, and each crash pops a macOS
+  # "Godot quit unexpectedly" dialog even though the game then opens fine.
   if [[ "$1" == "--corner" ]]; then
     shift
     exec "$godot_bin" --path godot corner/corner.tscn "$@"
