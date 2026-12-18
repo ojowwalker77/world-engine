@@ -1,0 +1,296 @@
+//! Sim health: the numbers a run produced, held against what real savannas and real weather
+//! do. Each check names its source. CI runs the rift floor for some years and fails on any
+//! check that is out of range and not listed in [`KNOWN`].
+//!
+//! The ranges are wide on purpose: they catch a world that is wrong by a large factor (ten
+//! times the lightning, half the rain, a kind gone), not one that differs from a single field
+//! site.
+
+use we_world::life::herds;
+use we_world::life::plants::{self, Layer};
+use we_world::life::tally::What;
+
+use crate::report::Report;
+
+/// Checks known to fail today, each with what has to change. Remove a line when its fix lands;
+/// CI fails if a listed check starts to pass, so the list never goes stale.
+pub const KNOWN: &[(&str, &str)] = &[
+    (
+        "lightning",
+        "a storm sends 1 to 4 strikes whatever the size of the map; strikes should scale with \
+         area and the region's flash density",
+    ),
+    (
+        "plant-eaters",
+        "only zebra and Grant's gazelle live here so far, a fifth of the plant-eater weight \
+         the rain carries (their shares in the species table add up to 0.2); the rest of the \
+         grazers and browsers are missing",
+    ),
+];
+
+/// One check.
+#[derive(Clone, Debug)]
+pub struct Check {
+    /// Short name, used in [`KNOWN`].
+    pub name: &'static str,
+    /// What was measured, in words.
+    pub what: String,
+    pub value: f64,
+    pub low: f64,
+    pub high: f64,
+    pub unit: &'static str,
+    pub source: &'static str,
+    /// Set when the check does not apply to this land (too wet, too cold...).
+    pub skipped: Option<String>,
+}
+
+impl Check {
+    pub fn pass(&self) -> bool {
+        self.skipped.is_some() || (self.value >= self.low && self.value <= self.high)
+    }
+
+    /// Why it is listed as known to fail, if it is.
+    pub fn known(&self) -> Option<&'static str> {
+        KNOWN
+            .iter()
+            .find(|(n, _)| *n == self.name)
+            .map(|(_, why)| *why)
+    }
+}
+
+fn mean(v: impl Iterator<Item = f64>) -> f64 {
+    let (s, n) = v.fold((0.0, 0usize), |(s, n), x| (s + x, n + 1));
+    if n == 0 { 0.0 } else { s / n as f64 }
+}
+
+/// Every check for a run.
+pub fn checks(r: &Report) -> Vec<Check> {
+    let years = (r.months.len() / 12).max(1) as f64;
+    let km2 = r.land_ha / 100.0;
+    let map = r.climate_rain;
+    let mut out = Vec::new();
+
+    // Rain: the weather plays out the land's climate.
+    let rain = r.months.iter().map(|m| m.rain_mm).sum::<f64>() / years;
+    out.push(Check {
+        name: "rain",
+        what: "rain a year against the land's climate".into(),
+        value: rain / map.max(1.0) * 100.0,
+        low: 85.0,
+        high: 115.0,
+        unit: "% of the climate's yearly rain",
+        source: "the land's own climate; a long run of daily weather should give back its mean",
+        skipped: None,
+    });
+
+    // Drought: about one day in six is in drought by the standard definition.
+    let drought = r.months.iter().map(|m| m.drought_days as f64).sum::<f64>()
+        / (r.months.len().max(1) as f64 * 30.0)
+        * 100.0;
+    out.push(Check {
+        name: "drought",
+        what: "days in drought".into(),
+        value: drought,
+        low: 5.0,
+        high: 30.0,
+        unit: "% of days",
+        source: "McKee, Doesken & Kleist 1993 (standardized precipitation index): about 16% of the time is moderate drought or worse",
+        skipped: None,
+    });
+
+    // Lightning: strikes to the ground.
+    let strikes = r
+        .months
+        .iter()
+        .map(|m| *m.events.get("lightning_strike").unwrap_or(&0) as f64)
+        .sum::<f64>()
+        / years
+        / km2.max(1e-9);
+    out.push(Check {
+        name: "lightning",
+        what: "lightning strikes to the ground".into(),
+        value: strikes,
+        low: 0.0,
+        high: 40.0,
+        unit: "strikes per km² a year",
+        source: "LIS/OTD flash climatology (Cecil et al. 2014): East Africa away from Lake Victoria sees under ~40 flashes per km² a year, a quarter of them to ground; the wettest spot on Earth, Lake Maracaibo, 233 (Albrecht et al. 2016)",
+        skipped: None,
+    });
+
+    // Fire.
+    let burned = r.months.iter().map(|m| m.burned_ha).sum::<f64>() / years / r.land_ha * 100.0;
+    out.push(Check {
+        name: "fire",
+        what: "land burned a year".into(),
+        value: burned,
+        low: 1.0,
+        high: 40.0,
+        unit: "% of the land",
+        source: "Archibald et al. 2009 (Global Change Biology 15:613): southern African savannas with 400 to 900 mm of rain burn from a few percent up to about 40% a year",
+        skipped: (!(300.0..=900.0).contains(&map))
+            .then(|| format!("{map:.0} mm of rain is outside the 300 to 900 mm the range is for")),
+    });
+
+    // Woody cover can't pass what the rain allows.
+    let woody = mean(r.months.iter().map(|m| {
+        plants::ALL
+            .iter()
+            .enumerate()
+            .filter(|(_, k)| k.traits().layer != Layer::Ground)
+            .map(|(i, _)| m.cover[i])
+            .sum::<f64>()
+            .min(100.0)
+    }));
+    let woody_max = (0.14 * map - 14.2).clamp(0.0, 100.0);
+    out.push(Check {
+        name: "woody cover",
+        what: "trees and shrubs, mean cover".into(),
+        value: woody,
+        low: 0.0,
+        high: woody_max + 5.0,
+        unit: "% of the land",
+        source: "Sankaran et al. 2005 (Nature 438:846): below 650 mm of rain, woody cover in African savannas is at most 0.14 × rain − 14.2 %",
+        skipped: (map >= 650.0).then(|| format!("{map:.0} mm of rain: above 650 mm the rain sets no cap")),
+    });
+
+    // Grass: the year's peak standing crop against the rain.
+    let peak = mean(
+        r.months
+            .chunks(12)
+            .map(|c| c.iter().map(|m| m.grass_t).fold(0.0, f64::max)),
+    ) * 1e6
+        / (r.land_ha * 1e4);
+    out.push(Check {
+        name: "grass",
+        what: "peak standing grass, per mm of rain".into(),
+        value: peak / map.max(1.0),
+        low: 0.1,
+        high: 1.5,
+        unit: "g dry matter per m² per mm",
+        source: "Deshmukh 1984 (J. Applied Ecology 21:651) and Le Houérou 1984 (J. Arid Environments 7:213): East and southern African grassland makes about 0.1 to 1.5 g/m² of grass per mm of rain",
+        skipped: None,
+    });
+
+    // Plant-eaters on the land against what the country carries.
+    let expected = herds::herbivore_kg_km2(map);
+    let kg = mean(r.months.iter().map(|m| {
+        herds::ALL_SPECIES
+            .iter()
+            .map(|s| m.animals[*s as usize] * s.traits().kg)
+            .sum::<f64>()
+    })) / km2.max(1e-9);
+    let any_wild = herds::ALL_SPECIES
+        .iter()
+        .any(|s| s.traits().belt.holds(r.latitude));
+    out.push(Check {
+        name: "plant-eaters",
+        what: "plant-eaters on the land, by weight".into(),
+        value: kg / expected.max(1.0) * 100.0,
+        low: 33.0,
+        high: 300.0,
+        unit: "% of what the rain carries",
+        source: "Coe, Cumming & Phillipson 1976 (Oecologia 22:341): large plant-eater biomass in African savannas follows rain, log10 kg/km² = 1.685 log10 mm − 1.095",
+        skipped: (!any_wild).then(|| "no plant-eater lives wild at this latitude".to_string()),
+    });
+
+    // Every animal is accounted for.
+    let mut lost = 0.0;
+    for (i, name) in r.species.iter().enumerate() {
+        let sum = |what: What| -> f64 {
+            r.tallies
+                .iter()
+                .filter(|((_, who, w, _), _)| who == name && *w == what)
+                .map(|(_, n)| *n as f64)
+                .sum()
+        };
+        let left_on = sum(What::Arrived) + sum(What::Born) - sum(What::Left) - sum(What::Died);
+        lost += (left_on - r.final_animals[i] as f64).abs();
+    }
+    out.push(Check {
+        name: "animal budget",
+        what: "animals unaccounted for (came, born, left, died against those on the land)"
+            .into(),
+        value: lost,
+        low: 0.0,
+        high: 0.0,
+        unit: "animals",
+        source: "bookkeeping: every animal that comes or is born either is still here, left or died",
+        skipped: None,
+    });
+
+    // Nobody eats food that isn't there.
+    let over = r
+        .months
+        .iter()
+        .filter(|m| m.eaten_t > m.grass_t + m.browse_t)
+        .count();
+    out.push(Check {
+        name: "food budget",
+        what: "months the animals ate more than all the food standing".into(),
+        value: over as f64,
+        low: 0.0,
+        high: 0.0,
+        unit: "months",
+        source: "bookkeeping: a month's grazing can't pass the food on the land",
+        skipped: None,
+    });
+
+    // Nothing that belongs dies out, explodes or swings wildly.
+    out.push(Check {
+        name: "life settles",
+        what: "warnings about a plant kind or an animal species".into(),
+        value: r
+            .warnings
+            .iter()
+            .filter(|w| r.kinds.contains(&w.about.as_str()) || r.species.contains(&w.about.as_str()))
+            .count() as f64,
+        low: 0.0,
+        high: 0.0,
+        unit: "warnings",
+        source: "a world left alone should settle: kinds that belong keep their ground, none takes it all",
+        skipped: None,
+    });
+    out
+}
+
+/// Checks that failed and aren't known to, and known ones that now pass.
+pub fn verdict(checks: &[Check]) -> (Vec<&Check>, Vec<&Check>) {
+    let failed = checks
+        .iter()
+        .filter(|c| !c.pass() && c.known().is_none())
+        .collect();
+    let fixed = checks
+        .iter()
+        .filter(|c| c.pass() && c.skipped.is_none() && c.known().is_some())
+        .collect();
+    (failed, fixed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn known_names_are_real_checks() {
+        let names = [
+            "rain",
+            "drought",
+            "lightning",
+            "fire",
+            "woody cover",
+            "grass",
+            "plant-eaters",
+            "animal budget",
+            "food budget",
+            "life settles",
+        ];
+        for (n, _) in KNOWN {
+            assert!(names.contains(n), "{n} is not a check");
+        }
+    }
+
+    #[test]
+    fn sankaran_cap_at_500_mm_is_56_percent() {
+        assert!((0.14 * 500.0 - 14.2 - 55.8_f64).abs() < 1e-9);
+    }
+}
