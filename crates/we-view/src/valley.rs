@@ -427,6 +427,14 @@ impl ValleyView {
             .unwrap_or_default()
     }
 
+    /// 1 per cell where the sim has a spring, else 0.
+    #[func]
+    fn get_springs(&self) -> PackedByteArray {
+        self.scene()
+            .map(|s| s.spring.iter().map(|&b| b as u8).collect())
+            .unwrap_or_default()
+    }
+
     /// Days recorded so far; any index below this can be shown.
     #[func]
     fn get_days_recorded(&self) -> i64 {

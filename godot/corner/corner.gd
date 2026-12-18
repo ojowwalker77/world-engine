@@ -47,6 +47,7 @@ var env: Environment
 ## Land inputs passed to the sim (see ValleyView); missing ones keep the default patch's.
 var land_inputs := {}
 var chan := PackedByteArray()          ## 1 where a stream bed runs, wet or dry
+var spring_cols := {}                  ## fine columns under a spring's pool or trickle: no grass
 var marsh := PackedFloat32Array()
 var rock_img: Image
 var emerged := {}
@@ -350,12 +351,14 @@ func _build_corner() -> void:
 	var willow := _stand_cover(n, "willow")
 	var shrub := _stand_cover(n, "shrub")
 	var outcrop: PackedByteArray = view.get_outcrops()
+	var springs: PackedByteArray = view.get_springs()
+	print("corner: springs on the map ", springs.count(1))
 
 	var trees := PackedFloat32Array()
 	trees.resize(n * n)
 	for i in n * n:
 		trees[i] = oak[i] + willow[i]
-	window = _choose_window(n, heights, frame, trees)
+	window = _choose_window(n, heights, frame, trees, springs)
 	print("corner: cells ", window, " to ", window + Vector2i(CELLS, CELLS), ", day ", day, " ", view.get_day(day).get("month_name"))
 
 	# Sample the sim fields over the window, one sim cell of margin for the fine grid's blending.
@@ -409,6 +412,7 @@ func _build_corner() -> void:
 	rng.seed = seed * 7919 + window.x * 131 + window.y
 	_build_trees(root, n, oak, willow, shrub)
 	_build_boulders(root, n, outcrop)
+	_build_springs(root, n, springs)
 	if not bare:
 		_build_scatter(root, cs, _sample(n, func(i): return float(outcrop[i])))
 	var t4 := Time.get_ticks_msec()
@@ -417,11 +421,12 @@ func _build_corner() -> void:
 	var rock_names := ["granite", "sandstone", "shale", "limestone", "basalt", "alluvium", "evaporite"]
 	var rocks: PackedByteArray = view.get_rocks()
 	var here := {}
-	var water_here := {"open": 0, "dry_bed": 0, "marsh": 0, "salt": 0}
+	var water_here := {"open": 0, "dry_bed": 0, "marsh": 0, "salt": 0, "spring": 0}
 	for z in CELLS:
 		for x in CELLS:
 			var i := (window.y + z) * n + window.x + x
 			var r: String = rock_names[rocks[i]]
+			if springs.size() > i and springs[i] == 1: water_here["spring"] += 1
 			here[r] = here.get(r, 0.0) + 1.0 / (CELLS * CELLS)
 			var w: int = frame[i * 4 + 1]
 			if w >= 128: water_here["open"] += 1
@@ -466,7 +471,7 @@ func _stand_cover(n: int, kind: String) -> PackedFloat32Array:
 
 ## The window with the most fall along the brook: it must hold some open water but not be all
 ## water, so the corner shows a brook crossing ledges rather than a pond.
-func _choose_window(n: int, h: PackedFloat32Array, f: PackedByteArray, trees: PackedFloat32Array) -> Vector2i:
+func _choose_window(n: int, h: PackedFloat32Array, f: PackedByteArray, trees: PackedFloat32Array, springs := PackedByteArray()) -> Vector2i:
 	var best := Vector2i(n / 2 - CELLS / 2, n / 2 - CELLS / 2)
 	var best_score := -1e9
 	# If no window holds a stream (a dry land), fall back to the one with the most fall.
@@ -489,8 +494,11 @@ func _choose_window(n: int, h: PackedFloat32Array, f: PackedByteArray, trees: Pa
 					canopy += trees[i]
 			# The brook should run through the middle, not along an edge.
 			var mid := 0
+			var wells := 0
 			for z in range(z0 + 3, z0 + CELLS - 3):
 				for x in range(x0 + 3, x0 + CELLS - 3):
+					if springs.size() > z * n + x and springs[z * n + x] == 1:
+						wells += 1
 					var wm: int = f[(z * n + x) * 4 + 1]
 					if wm >= 128 or (wm >= 16 and wm < 48):
 						mid += 1
@@ -501,6 +509,8 @@ func _choose_window(n: int, h: PackedFloat32Array, f: PackedByteArray, trees: Pa
 				continue
 			# Most fall, but open ground with a few trees reads better than closed wood.
 			var score := hi - lo - 10.0 * canopy / (CELLS * CELLS)
+			# Where the land has springs, show one: they are rare.
+			score += 20.0 * mini(wells, 1)
 			if score > best_score:
 				best_score = score
 				best = Vector2i(x0, z0)
@@ -1329,6 +1339,116 @@ func _build_boulders(root: Node3D, n: int, outcrop: PackedByteArray) -> void:
 	stats["boulders"] = spots.size() + stones
 
 
+## Springs, where the sim has them: groundwater that ran into rock it cannot pass (or a fault)
+## comes up here. A small clear pool on the flattest spot of the cell, sand boiling at its eye,
+## mossy stones round the rim, and a trickle running downhill until it meets the brook.
+func _build_springs(root: Node3D, n: int, springs: PackedByteArray) -> void:
+	var found := 0
+	for zc in CELLS:
+		for xc in CELLS:
+			if springs.size() <= (window.y + zc) * n + window.x + xc or springs[(window.y + zc) * n + window.x + xc] == 0:
+				continue
+			# The flattest dry fine column in the cell's middle.
+			var best := Vector2i(-1, -1)
+			var best_v := 1e9
+			for z in range(zc * SUB + 3, zc * SUB + SUB - 3):
+				for x in range(xc * SUB + 3, xc * SUB + SUB - 3):
+					if x < 2 or z < 2 or x > F - 3 or z > F - 3 or wet[z * F + x] == 1:
+						continue
+					var lo := 1e9
+					var hi := -1e9
+					for dz in range(-2, 3):
+						for dx in range(-2, 3):
+							var h := H[(z + dz) * F + x + dx]
+							lo = minf(lo, h)
+							hi = maxf(hi, h)
+					if hi - lo < best_v:
+						best_v = hi - lo
+						best = Vector2i(x, z)
+			if best.x < 0:
+				continue
+			var top := -1e9
+			for dz in range(-2, 3):
+				for dx in range(-2, 3):
+					top = maxf(top, H[(best.y + dz) * F + best.x + dx])
+			var p := _pos(best.x, best.y)
+			p.y = top + 0.02
+			var r := 4.6 * C
+			for dz in range(-6, 7):
+				for dx in range(-6, 7):
+					if Vector2(dx, dz).length() <= 5.4:
+						spring_cols[(best.y + dz) * F + best.x + dx] = true
+			var pool := MeshInstance3D.new()
+			var pm := PlaneMesh.new()
+			pm.size = Vector2(2 * r, 2 * r)
+			pool.mesh = pm
+			var mat := _mat("res://corner/spring.gdshader")
+			mat.set_shader_parameter("mode", 0)
+			pool.material_override = mat
+			pool.position = p
+			# PlaneMesh UV runs 0..1; the shader wants -1..1.
+			root.add_child(pool)
+			# Stones round the rim.
+			for k in 9:
+				var ang := TAU * k / 9.0 + rng.randf() * 0.4
+				var sp := p + Vector3(cos(ang), 0, sin(ang)) * (r + 0.08)
+				sp.y = _height_at(sp) - 0.04
+				_place_voxels(root, _boulder(rng.randf_range(1.6, 2.6), _img_at(rock_img, sp) * Color(0.55, 0.66, 0.45)), sp, rng.randf() * TAU)
+			_trickle(root, best, p.y)
+			found += 1
+	stats["springs"] = found
+
+
+## The run-off from a spring: down the steepest fine column, step by step, until the brook.
+func _trickle(root: Node3D, from: Vector2i, y0: float) -> void:
+	var pts: Array[Vector3] = []
+	var at := from
+	var y := y0
+	for step in 40:
+		var p := _pos(at.x, at.y)
+		p.y = maxf(_height_at(p), y - 0.6) + 0.03
+		y = p.y
+		pts.append(p)
+		spring_cols[at.y * F + at.x] = true
+		if wet[at.y * F + at.x] == 1 and step > 0:
+			break
+		var nxt := at
+		var lo := H[at.y * F + at.x] + 0.001
+		for d in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1), Vector2i(1, 1), Vector2i(-1, -1), Vector2i(1, -1), Vector2i(-1, 1)]:
+			var q: Vector2i = at + d
+			if q.x < 0 or q.y < 0 or q.x >= F or q.y >= F:
+				continue
+			if H[q.y * F + q.x] < lo:
+				lo = H[q.y * F + q.x]
+				nxt = q
+		if nxt == at:
+			break
+		at = nxt
+	if pts.size() < 2:
+		return
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var w := 0.16
+	var along := 0.0
+	for k in pts.size() - 1:
+		var a := pts[k]
+		var b := pts[k + 1]
+		var dir := (b - a)
+		var side := Vector3(-dir.z, 0, dir.x).normalized() * w
+		var l2 := along + dir.length()
+		var quad := [[a - side, Vector2(-1, along)], [a + side, Vector2(1, along)], [b + side, Vector2(1, l2)], [b - side, Vector2(-1, l2)]]
+		for idx in [0, 1, 2, 0, 2, 3]:
+			st.set_uv(quad[idx][1])
+			st.add_vertex(quad[idx][0])
+		along = l2
+	var run := MeshInstance3D.new()
+	run.mesh = st.commit()
+	var mat := _mat("res://corner/spring.gdshader")
+	mat.set_shader_parameter("mode", 1)
+	run.material_override = mat
+	root.add_child(run)
+
+
 # ---------------------------------------------------------------------------------------------
 # Scatter: grass tufts, flowers, pebbles
 
@@ -1375,6 +1495,8 @@ func _build_scatter(root: Node3D, grass: PackedFloat32Array, rock := PackedFloat
 			var i := z * F + x
 			var p := _pos(x, z)
 			var h := H[i]
+			if spring_cols.has(i):
+				continue
 			# Reeds: tall stems with a plume, where the sim grows them, standing in water too.
 			var rd := _img_at(reed_img, p).r if reed_img != null else 0.0
 			# In clumps with gaps, as reeds spread by runners from a few roots.
@@ -1958,7 +2080,7 @@ func _build_specimen() -> void:
 	var bs := zero.duplicate()
 	var ms := zero.duplicate()
 	var c := (m - 1) * 0.5
-	flat_plinth = kind == "plant" or (kind == "weather" and key != "flood") or (kind == "water" and (key == "pond" or key == "marsh" or key == "ice"))
+	flat_plinth = kind == "plant" or (kind == "weather" and key != "flood") or (kind == "water" and (key == "pond" or key == "marsh" or key == "ice" or key == "spring"))
 	if kind == "rock":
 		var cols: Dictionary = view.get_rock_colours()
 		if not cols.has(key):
@@ -2075,6 +2197,16 @@ func _build_specimen() -> void:
 				ws[z * m + x] = bed
 				cs[z * m + x] = 0.9
 				gs[z * m + x] = 0.8
+	elif kind == "water" and key == "spring":
+		# A gentle grassy slope with one spring cell in the middle; the sim makes the ground
+		# round a spring marsh, so it is damp there.
+		for z in m:
+			for x in m:
+				var i := z * m + x
+				hs[i] = float(m - 1 - z) / (m - 1) * 0.6
+				cs[i] = 0.5
+				gs[i] = 0.8
+				ms[i] = clampf(1.6 - Vector2(x - c, z - c).length() * 0.6, 0.0, 1.0)
 	elif kind == "water" and key == "marsh":
 		# Waterlogged ground at the sim's marsh: half cover, green.
 		for z in m:
@@ -2110,6 +2242,12 @@ func _build_specimen() -> void:
 		var none := PackedByteArray()
 		none.resize(CELLS * CELLS)
 		_build_boulders(root, CELLS, none)
+	elif key == "spring":
+		var wells := PackedByteArray()
+		wells.resize(CELLS * CELLS)
+		wells[(CELLS / 2) * CELLS + CELLS / 2 - 1] = 1
+		_build_springs(root, CELLS, wells)
+		_build_scatter(root, cs)
 	elif key == "grass" or key == "marsh" or key == "reed" or key == "fire_started" or key == "lightning_strike" or key == "flood" or key == "landslide" or key == "drought_began" or key == "quake":
 		_build_scatter(root, cs)
 	if key == "fire_started":
@@ -2138,6 +2276,9 @@ func _build_specimen() -> void:
 	yaw_deg = 45.0
 	zoom_i = 2 if mound_m > 5.0 else 3
 	focus = Vector3(0, LEDGE if (kind == "rock" or key == "snow") else 1.5, 0)
+	if key == "spring":
+		zoom_i = 5
+		focus = Vector3(-2.0, 0.8, 3.0)
 	if key == "lightning_strike":
 		zoom_i = 1
 		focus = Vector3(0, 9.0, 0)

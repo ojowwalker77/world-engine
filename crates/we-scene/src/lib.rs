@@ -86,6 +86,8 @@ pub struct Scene {
     /// Bare bedrock at the surface (no soil, not river sediment, not under water): ledges and
     /// outcrops.
     pub outcrop: Vec<bool>,
+    /// Where groundwater comes up: it ran into rock that will not pass it, or a fault.
+    pub spring: Vec<bool>,
     /// Ground that stays green through the dry months (marsh, shallow water table, stream banks).
     pub wet: Vec<bool>,
     /// Water class per cell per month, before floods.
@@ -197,6 +199,7 @@ impl Scene {
             latitude: land.config.latitude,
             daylight: land.climate.daylight,
             outcrop,
+            spring: (0..cells).map(|i| w.is(i, kind::SPRING)).collect(),
             height: land.elevation.iter().map(|&e| e as f32 / 100.0).collect(),
             top,
             side,
