@@ -37,7 +37,7 @@ pub fn rock_colour(r: Rock) -> [u8; 3] {
     match r {
         Rock::Granite => [176, 152, 148],
         Rock::Sandstone => [200, 158, 116],
-        Rock::Shale => [138, 130, 140],
+        Rock::Shale => [150, 146, 150],
         Rock::Limestone => [222, 212, 186],
         Rock::Basalt => [84, 78, 82],
         Rock::Alluvium => [164, 138, 108],
@@ -73,6 +73,9 @@ pub struct Scene {
     pub side: Vec<[u8; 3]>,
     /// How much could grow, 0..=255.
     pub cover: Vec<u8>,
+    /// Bare bedrock at the surface (no soil, not river sediment, not under water): ledges and
+    /// outcrops.
+    pub outcrop: Vec<bool>,
     /// Ground that stays green through the dry months (marsh, shallow water table, stream banks).
     pub wet: Vec<bool>,
     /// Water class per cell per month, before floods.
@@ -168,9 +171,18 @@ impl Scene {
             })
             .collect();
 
+        let outcrop = (0..cells)
+            .map(|i| {
+                s.depth[i] < 5
+                    && land.rock[i] != Rock::Alluvium
+                    && !w.is(i, kind::STREAM | kind::POND | kind::MARSH | kind::SALT)
+            })
+            .collect();
+
         Self {
             size: n,
             cell_m: land.config.cell_m,
+            outcrop,
             height: land.elevation.iter().map(|&e| e as f32 / 100.0).collect(),
             top,
             side,

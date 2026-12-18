@@ -13,10 +13,13 @@ extends Control
 const LOW_RES_HEIGHT := 360
 ## Height drawn per metre of ground, relative to a cell's width. Above 1 exaggerates relief.
 const EXAGGERATION := 1.6
-## Heights snap to steps of this many world units, for a terraced, blocky look.
-const STEP := 0.25
+## Neighbouring cells further apart than this (world units) part with a rock wall between
+## them; closer ones share a smooth slope.
+const CLIFF := 0.7
 ## Depth of the ground layer on the side of a drop, world units; rock shows below it.
-const SOIL_DEPTH := 0.5
+const SOIL_DEPTH := 0.3
+## How far bare rock stands above the ground around it, world units.
+const OUTCROP := 0.35
 ## Pixels per world unit at each zoom stop.
 const ZOOMS := [2.0, 3.0, 4.0, 6.0, 8.0, 12.0]
 const SPEEDS := [1.0, 5.0, 20.0, 60.0]
@@ -202,10 +205,42 @@ func _build_terrain() -> void:
 	for h in heights:
 		lo = minf(lo, h)
 	ground_h.resize(n * n)
+	# Bare bedrock stands a little proud
+	# of the ground around it, as outcrops and ledges do.
+	var bare: PackedByteArray = view.get_outcrops()
 	for i in n * n:
-		var u := (heights[i] - lo) / cell_m * EXAGGERATION
-		ground_h[i] = snappedf(u, STEP) + 1.0
+		ground_h[i] = (heights[i] - lo) / cell_m * EXAGGERATION + 1.0
+		if bare[i] == 1:
+			ground_h[i] += OUTCROP + 0.15 * float((i * 7919) % 3)
 	var base := -2.0
+
+	# Each cell's four corner heights (NW, NE, SE, SW): the mean of the cells sharing the corner,
+	# leaving out any that sit more than CLIFF above or below this one. Gentle ground comes out
+	# as one smooth sheet; where cells differ by more, the corners part and a rock wall fills the
+	# gap.
+	var cor := PackedFloat32Array()
+	cor.resize(n * n * 4)
+	var offs := [Vector2i(0, 0), Vector2i(1, 0), Vector2i(1, 1), Vector2i(0, 1)]
+	for y in n:
+		for x in n:
+			var i := y * n + x
+			var h := ground_h[i]
+			for k in 4:
+				var cx: int = x + offs[k].x
+				var cy: int = y + offs[k].y
+				var sum := 0.0
+				var cnt := 0
+				for dy in [-1, 0]:
+					for dx in [-1, 0]:
+						var jx: int = cx + dx
+						var jy: int = cy + dy
+						if jx < 0 or jy < 0 or jx >= n or jy >= n:
+							continue
+						var hj := ground_h[jy * n + jx]
+						if absf(hj - h) <= CLIFF:
+							sum += hj
+							cnt += 1
+				cor[i * 4 + k] = sum / cnt if cnt > 0 else h
 
 	var verts := PackedVector3Array()
 	var normals := PackedVector3Array()
@@ -215,70 +250,79 @@ func _build_terrain() -> void:
 	var idx := PackedInt32Array()
 	var half := n * 0.5
 	var dirs := [Vector2i(0, -1), Vector2i(1, 0), Vector2i(0, 1), Vector2i(-1, 0)]
+	# For edge k, my two corners (in wall order) and the neighbour's matching corners.
+	var edge_mine := [[1, 0], [2, 1], [3, 2], [0, 3]]
+	var edge_theirs := [[2, 3], [3, 0], [0, 1], [1, 2]]
+	var wall_nrm := [Vector3.FORWARD, Vector3.RIGHT, Vector3.BACK, Vector3.LEFT]
 	for y in n:
 		for x in n:
 			var i := y * n + x
-			var h := ground_h[i]
 			var x0 := x - half
 			var z0 := y - half
 			var uv := Vector2((x + 0.5) / n, (y + 0.5) / n)
 			var tc := Color8(top[i * 3], top[i * 3 + 1], top[i * 3 + 2])
 			var sc := Color8(side[i * 3], side[i * 3 + 1], side[i * 3 + 2])
+			var p := [
+				Vector3(x0, cor[i * 4], z0),
+				Vector3(x0 + 1, cor[i * 4 + 1], z0),
+				Vector3(x0 + 1, cor[i * 4 + 2], z0 + 1),
+				Vector3(x0, cor[i * 4 + 3], z0 + 1),
+			]
 			var mask := 0
-			var drops: Array[float] = []
+			var walls := []
 			for k in 4:
 				var nx: int = x + dirs[k].x
 				var ny: int = y + dirs[k].y
-				var nh := base
+				var m: Array = edge_mine[k]
+				var a: Vector3 = p[m[0]]
+				var b: Vector3 = p[m[1]]
+				var ta := base
+				var tb := base
 				if nx >= 0 and ny >= 0 and nx < n and ny < n:
-					nh = ground_h[ny * n + nx]
-				drops.append(nh)
-				if nh < h - 0.01:
-					mask |= 1 << k
+					var j := ny * n + nx
+					var t: Array = edge_theirs[k]
+					ta = cor[j * 4 + t[0]]
+					tb = cor[j * 4 + t[1]]
+				if a.y > ta + 0.001 or b.y > tb + 0.001:
+					walls.append([a, b, minf(ta, a.y), minf(tb, b.y), wall_nrm[k]])
+					if a.y - ta > 0.3 or b.y - tb > 0.3:
+						mask |= 1 << k
+			if bare[i] == 1:
+				mask |= 16
 			tc.a = mask / 32.0
+			# One normal per cell from its corners: soft slopes get soft light bands.
+			var ddx: float = ((p[1].y + p[2].y) - (p[0].y + p[3].y)) * 0.5
+			var ddz: float = ((p[2].y + p[3].y) - (p[0].y + p[1].y)) * 0.5
+			var nrm := Vector3(-ddx, 1.0, -ddz).normalized()
 			var v := verts.size()
-			verts.append_array([Vector3(x0, h, z0), Vector3(x0 + 1, h, z0), Vector3(x0 + 1, h, z0 + 1), Vector3(x0, h, z0 + 1)])
+			verts.append_array(p)
 			for j in 4:
-				normals.append(Vector3.UP)
+				normals.append(nrm)
 				colors.append(tc)
 				uvs.append(uv)
 			uv2s.append_array([Vector2(0, 0), Vector2(1, 0), Vector2(1, 1), Vector2(0, 1)])
 			idx.append_array([v, v + 1, v + 2, v, v + 2, v + 3])
 			sc.a = 1.0
 			var soil_col := tc
-			soil_col.a = 0.75
-			for k in 4:
-				var nh: float = drops[k]
-				if nh >= h - 0.01:
-					continue
-				var a: Vector3
-				var b: Vector3
-				var nrm: Vector3
-				match k:
-					0:
-						a = Vector3(x0 + 1, 0, z0); b = Vector3(x0, 0, z0); nrm = Vector3.FORWARD
-					1:
-						a = Vector3(x0 + 1, 0, z0 + 1); b = Vector3(x0 + 1, 0, z0); nrm = Vector3.RIGHT
-					2:
-						a = Vector3(x0, 0, z0 + 1); b = Vector3(x0 + 1, 0, z0 + 1); nrm = Vector3.BACK
-					_:
-						a = Vector3(x0, 0, z0); b = Vector3(x0, 0, z0 + 1); nrm = Vector3.LEFT
-				# The top of each drop is soil and roots, the same ground as on top; rock
-				# shows only below that, so gentle slopes read as ground and cliffs as rock.
-				var soil_bottom := maxf(h - SOIL_DEPTH, nh)
-				var bands := [[h, soil_bottom, soil_col], [soil_bottom, nh, sc]]
-				for band in bands:
-					var y0: float = band[0]
-					var y1: float = band[1]
-					if y0 - y1 < 0.001:
+			soil_col.a = 0.985
+			for w in walls:
+				var a: Vector3 = w[0]
+				var b: Vector3 = w[1]
+				var ba: float = w[2]
+				var bb: float = w[3]
+				# A skin of soil at the top of the wall, rock below it.
+				var ma := maxf(a.y - SOIL_DEPTH, ba)
+				var mb := maxf(b.y - SOIL_DEPTH, bb)
+				for band in [[a.y, b.y, ma, mb, soil_col], [ma, mb, ba, bb, sc]]:
+					if band[0] - band[2] < 0.001 and band[1] - band[3] < 0.001:
 						continue
 					v = verts.size()
-					verts.append_array([Vector3(a.x, y0, a.z), Vector3(b.x, y0, b.z), Vector3(b.x, y1, b.z), Vector3(a.x, y1, a.z)])
+					verts.append_array([Vector3(a.x, band[0], a.z), Vector3(b.x, band[1], b.z), Vector3(b.x, band[3], b.z), Vector3(a.x, band[2], a.z)])
 					for j in 4:
-						normals.append(nrm)
-						colors.append(band[2])
+						normals.append(w[4])
+						colors.append(band[4])
 						uvs.append(uv)
-					uv2s.append_array([Vector2(0, y0), Vector2(1, y0), Vector2(1, y1), Vector2(0, y1)])
+					uv2s.append_array([Vector2(0, band[0]), Vector2(1, band[1]), Vector2(1, band[3]), Vector2(0, band[2])])
 					idx.append_array([v, v + 1, v + 2, v, v + 2, v + 3])
 
 	var arrays := []

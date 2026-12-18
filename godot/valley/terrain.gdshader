@@ -15,7 +15,7 @@ uniform vec3 deep_water : source_color = vec3(0.15, 0.36, 0.58);
 uniform vec3 flood_water : source_color = vec3(0.50, 0.47, 0.36);
 uniform vec3 ash : source_color = vec3(0.17, 0.14, 0.12);
 // Light bands: lit, half, shade.
-uniform vec3 bands = vec3(1.0, 0.72, 0.46);
+uniform vec3 bands = vec3(1.0, 0.8, 0.62);
 
 varying flat int v_mask;
 varying flat float v_side;
@@ -28,7 +28,7 @@ float hash(vec2 p) {
 void vertex() {
 	// Vertex colours arrive as sRGB; light in linear.
 	COLOR.rgb = pow(COLOR.rgb, vec3(2.2));
-	v_side = COLOR.a > 0.99 ? 1.0 : (COLOR.a > 0.7 ? 0.5 : 0.0);
+	v_side = COLOR.a > 0.995 ? 1.0 : (COLOR.a > 0.975 ? 0.5 : 0.0);
 	v_mask = int(round(COLOR.a * 32.0));
 	v_local = UV2;
 }
@@ -45,8 +45,10 @@ void fragment() {
 
 	if (v_side > 0.75) {
 		// Rock face: bedding lines every couple of steps.
-		float band = mod(floor(v_local.y * 3.0), 2.0);
-		col *= 0.9 + 0.08 * band;
+		float band = mod(floor(v_local.y * 4.0), 2.0);
+		col *= 0.92 + 0.1 * band;
+		float chip = hash(cell + floor(v_local * vec2(3.0, 6.0)));
+		col *= chip > 0.85 ? 0.85 : 1.0;
 		if (burn > 0 && burn < 255) {
 			col = mix(col, ash, 0.25 * (1.0 - float(burn) / 240.0));
 		}
@@ -54,10 +56,17 @@ void fragment() {
 		// A little speckle so flat ground is not one flat colour.
 		vec2 px = floor(v_local * 2.0);
 		float n = hash(cell * 2.0 + px);
+		bool rock = (v_mask & 16) != 0;
 		vec3 veg = mix(dry_grass, lush_grass, green);
 		veg *= 0.95 + 0.08 * n;
 		col = mix(col * (0.97 + 0.06 * n), veg, clamp(cover * 1.8, 0.0, 0.95));
 
+		if (rock) {
+			// Weathered stone: pale tops, dark cracks.
+			col = COLOR.rgb * (1.08 + 0.1 * n);
+			float crack = hash(cell * 3.0 + floor(v_local * 3.0));
+			col *= crack > 0.82 ? 0.72 : 1.0;
+		}
 		if (water >= 128) {
 			float depth = float(water - 128) / 127.0;
 			col = mix(shallow_water, deep_water, clamp(depth * 1.6, 0.0, 1.0));
