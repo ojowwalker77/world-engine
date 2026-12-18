@@ -11,10 +11,14 @@ extends Control
 ##
 ## Keys: Q/E turn, mouse wheel or +/- zoom, drag or WASD to pan, G toggle the grade and blur,
 ## F toggle the frame-rate readout, [ and ] step a day (with shift, a month), N jump to the next
-## weather event, H show the land inputs to grow a new land from.
+## weather event, H show the land inputs to grow a new land from. On a touch screen (touch.gd):
+## drag, pinch to zoom, twist to turn, buttons for the days; quakes, strikes and floods are felt
+## as vibration.
 ##
 ## Command line (after `--`): `--seed N`, `--day N`, `--capture DIR` saves stills and quits,
-## `--bench SECONDS` pans the camera for that long with vsync off and prints frame times.
+## `--bench SECONDS` pans the camera for that long with vsync off and prints frame times,
+## `--touch` adds the phone's touch controls on a computer (try them with a touch screen, or
+## in a test that sends touches).
 
 var CELLS := 12            ## corner side, in sim cells (4 m); a specimen uses a smaller block
 const SUB := 16            ## fine columns per sim cell: 0.25 m columns
@@ -133,6 +137,10 @@ var ruler := false                 ## --ruler: stand a 1.7 m figure and a banded
 var measured := {}                 ## kind -> [[where, height m, width m], ..] of what was drawn
 var ruler_at := {}                 ## kind -> where its ruler stands
 var rng := RandomNumberGenerator.new()
+var touch: Node                    ## touch controls (touch.gd), only where there is a touch screen
+var force_touch := false           ## --touch: add the touch controls on a computer too, to try them
+var strike_was := 0.0              ## where the live strike's flicker cycle stood last frame
+var quake_buzz_t := 0.0            ## seconds until the next shake is felt in the hand
 
 
 func _ready() -> void:
@@ -169,6 +177,7 @@ func _ready() -> void:
 			"--flood": flood_cm = int(args[i + 1])
 			"--mag": quake_mag = int(args[i + 1])
 			"--ruler": ruler = true
+			"--touch": force_touch = true
 	if not ClassDB.class_exists("ValleyView"):
 		var l := Label.new()
 		l.text = "The world-engine library is not built yet.\n\nFrom the repo root run:\n  ./scripts/valley.sh\n\nthen open this project again."
@@ -198,6 +207,10 @@ func _ready() -> void:
 	get_viewport().size_changed.connect(_fit)
 	if capture_dir == "" and bench_s <= 0.0:
 		_build_controls()
+		if DisplayServer.is_touchscreen_available() or force_touch:
+			touch = load("res://corner/touch.gd").new()
+			touch.set("corner", self)
+			add_child(touch)
 
 
 func _process(delta: float) -> void:
@@ -338,6 +351,9 @@ func _afternoon(date: Dictionary) -> void:
 
 
 func _unhandled_input(e: InputEvent) -> void:
+	# Mouse events made up from touches: touch.gd reads the touches themselves.
+	if touch != null and e is InputEventMouse and e.device == InputEvent.DEVICE_ID_EMULATION:
+		return
 	if e is InputEventMouseButton:
 		var mb := e as InputEventMouseButton
 		if mb.pressed and mb.button_index == MOUSE_BUTTON_WHEEL_UP:
@@ -2152,6 +2168,11 @@ func _physics_process(delta: float) -> void:
 		0.3 * sin(shake_t * TAU * 4.1),
 		0.7 * cos(shake_t * TAU * 1.9) + 0.4 * sin(shake_t * TAU * 3.1)) * a
 	var pos := quake_home + off
+	# The hand feels the ground's shaking in short pulses as strong as it is.
+	quake_buzz_t -= delta
+	if env > 0.05 and quake_buzz_t <= 0.0:
+		_buzz(110, strength * env)
+		quake_buzz_t = 0.1
 	var vel := (pos - quake_prev) / delta
 	var acc := (vel - quake_vel) / delta
 	quake_prev = pos
@@ -2660,7 +2681,10 @@ func _update_hud() -> void:
 		lines.append("Water cells here: " + ", ".join(here))
 	var lv: Vector2 = leaves.get("oak", Vector2(1, 0))
 	lines.append("Oak leaves %d%%%s" % [int(lv.x * 100.0), ", turning" if lv.y > 0.5 else ""])
-	lines.append("[ ]  day    shift+[ ]  month    N  next weather event    H  settings and land")
+	if touch != null:
+		lines.append("drag to move, pinch to zoom, twist to turn, three-finger tap for frame rate")
+	else:
+		lines.append("[ ]  day    shift+[ ]  month    N  next weather event    H  settings and land")
 	hud.text = "\n".join(lines)
 
 
@@ -2931,6 +2955,18 @@ func _start_events() -> void:
 	events_on = true
 	event_t = 0.0
 	shake_t = 0.0
+	strike_was = STRIKE_EVERY
+	quake_buzz_t = 0.0
+	if live_flood != null:
+		# Water rising over the ground: a long low rumble while it comes up.
+		_buzz(int(FLOOD_RISE_S * 1000.0), 0.2)
+
+
+## Feel it in the hand: vibrate a phone or tablet for this long, this hard (0..1). Nothing
+## happens on a computer.
+func _buzz(ms: int, strength: float) -> void:
+	if OS.has_feature("mobile"):
+		Input.vibrate_handheld(ms, clampf(strength, 0.05, 1.0))
 
 
 ## Each frame of a live event. A strike flickers (a leader, a dark gap, the main stroke) and
@@ -2940,6 +2976,12 @@ func _play_live_events(delta: float) -> void:
 	event_t += delta
 	if live_bolt != null:
 		var t := fmod(event_t, STRIKE_EVERY)
+		# A sharp crack with the leader, a heavier one with the main stroke.
+		if t < strike_was:
+			_buzz(40, 0.7)
+		if t >= 0.14 and strike_was < 0.14:
+			_buzz(220, 1.0)
+		strike_was = t
 		var on := t < 0.07 or (t > 0.14 and t < 0.42)
 		live_bolt.visible = on
 		live_flash.light_energy = (6.0 if t < 0.07 else 9.0 * (1.0 - smoothstep(0.14, 0.42, t)) + 1.0) if on else 0.0

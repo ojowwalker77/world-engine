@@ -46,3 +46,50 @@ jobs:
         with:
           name: land-maps-${{ matrix.os }}
           path: maps/
+
+  ios:
+    # The corner as an iPhone app: the bridge built for iOS, the Godot project exported as an
+    # Xcode project, and that project compiled without signing to prove it links. The zipped
+    # Xcode project is kept as an artifact; signing and installing happen in Xcode on a Mac.
+    name: ios (Xcode project)
+    runs-on: macos-15
+    env:
+      GODOT_VERSION: "4.8"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ios
+      - name: Godot and its iOS export template (cached)
+        id: godot-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/godot
+          key: godot-${{ env.GODOT_VERSION }}-ios
+      - name: Download Godot
+        if: steps.godot-cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ~/godot && cd ~/godot
+          base=https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable
+          curl -fsSL -o editor.zip "$base/Godot_v${GODOT_VERSION}-stable_macos.universal.zip"
+          unzip -q editor.zip && rm editor.zip
+          curl -fsSL -o templates.tpz "$base/Godot_v${GODOT_VERSION}-stable_export_templates.tpz"
+          unzip -q -j templates.tpz templates/ios.zip templates/version.txt -d templates
+          rm templates.tpz
+      - name: Install the export template
+        run: |
+          dir="$HOME/Library/Application Support/Godot/export_templates/$(cat ~/godot/templates/version.txt)"
+          mkdir -p "$dir"
+          cp ~/godot/templates/* "$dir/"
+      - name: Build the Xcode project and compile it
+        run: GODOT="$HOME/godot/Godot.app/Contents/MacOS/Godot" ./scripts/ios.sh --build
+      - name: Zip the Xcode project
+        run: cd build && zip -qry world-engine-ios.zip ios -x 'ios/libgodot_camera.visionos*'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: world-engine-ios-xcode
+          path: build/world-engine-ios.zip
+          retention-days: 14
