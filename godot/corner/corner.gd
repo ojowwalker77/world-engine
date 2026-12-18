@@ -854,6 +854,8 @@ func _build_ground(root: Node3D) -> void:
 	gm.set_shader_parameter("origin", Vector2(-L * 0.5 - 4.0, -L * 0.5 - 4.0))
 	gm.set_shader_parameter("span", 4.0 * (CELLS + 2))
 	gm.set_shader_parameter("snow_tex", ImageTexture.create_from_image(snow_img))
+	var dry_now: bool = specimen == "weather:drought_began" or (specimen == "" and bool(view.get_day(day).get("drought", false)))
+	gm.set_shader_parameter("drought", 1.0 if dry_now else 0.0)
 	if specimen != "" and not moss:
 		gm.set_shader_parameter("moss_on", 0.0)
 	mi.material_override = gm
@@ -1713,6 +1715,15 @@ func _build_specimen() -> void:
 				hs[z * m + x] = clampf(1.0 - Vector2(x - c, z - c).length() / (m * 0.5), 0.0, 1.0) * mound_m
 				cs[z * m + x] = 0.8
 				gs[z * m + x] = 0.75
+	elif kind == "weather" and key == "drought_began":
+		# A drought: the stream bed dry, the grass the sim's driest gold and thinned.
+		for z in m:
+			for x in m:
+				var i := z * m + x
+				hs[i] = float(m - 1 - z) / (m - 1) * mound_m
+				bs[i] = clampf(1.0 - absf(x - c) / 1.2, 0.0, 1.0)
+				cs[i] = 0.35 * (1.0 - bs[i])
+				gs[i] = 0.0
 	elif kind == "weather" and key == "landslide":
 		# A steep grassy slope. The sim moves a slid cell's whole soil to its lowest neighbour:
 		# the upper cell is left bare, the soil heaps at the foot.
@@ -1772,7 +1783,7 @@ func _build_specimen() -> void:
 		var none := PackedByteArray()
 		none.resize(CELLS * CELLS)
 		_build_boulders(root, CELLS, none)
-	elif key == "grass" or key == "marsh" or key == "fire_started" or key == "lightning_strike" or key == "flood" or key == "landslide":
+	elif key == "grass" or key == "marsh" or key == "fire_started" or key == "lightning_strike" or key == "flood" or key == "landslide" or key == "drought_began":
 		_build_scatter(root)
 	if key == "fire_started":
 		_build_fire(root)

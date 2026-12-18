@@ -115,6 +115,7 @@ vec3 stone_face(vec3 rockc, out float gap) {
 uniform vec3 char_black : source_color = vec3(0.13, 0.11, 0.10);
 uniform vec3 ash_grey : source_color = vec3(0.55, 0.53, 0.50);
 uniform vec3 ember : source_color = vec3(1.0, 0.42, 0.08);
+uniform float drought = 0.0;
 uniform vec3 salt_white : source_color = vec3(0.97, 0.96, 0.92);
 uniform vec3 salt_dust : source_color = vec3(0.72, 0.68, 0.62);
 vec3 salt_crust() {
@@ -160,6 +161,13 @@ void fragment() {
 		float n = hash(t);
 		vec3 ground = texture(soil_tex, (wp.xz - origin) / span).rgb;
 		col = mix(ground, vec3(0.82, 0.78, 0.70), 0.45) * (0.78 + 0.4 * n);
+		// In a drought the last pools dry to mud that shrinks into plates with dark cracks.
+		if (drought > 0.5) {
+			vec3 plate = salt_crust();
+			float lum = dot(plate, vec3(0.333));
+			// The crust's bright rims are the cracks here: dark gaps between pale plates.
+			col = mix(vec3(0.62, 0.50, 0.37) * (0.9 + 0.15 * n), vec3(0.24, 0.17, 0.11), step(0.97, lum));
+		}
 	} else if (kind < 0.9) {
 		// Stone ledge face. UV.x is the height of the top it hangs from, UV.y its foot.
 		float gap;
