@@ -9,9 +9,9 @@
 //! writes pictures of it. Plants grow on it, first for `--plants YEARS` (default 60) on the
 //! average year from bare ground, then day by day under the weather (`--plants 0`: start bare).
 //!
-//! `--sound DIR` lives one more year after the run and writes footsteps on the grounds this
-//! world has (bare rock, loose dry soil, mud, grass, snow, stream) as WAV files, plus
-//! `grounds.json` saying which cell and day each came from.
+//! `--sound DIR` lives one more year after the run and writes `footsteps.json`: how footstep
+//! recordings would mix on the grounds this world has (bare rock, loose dry soil, mud, grass,
+//! snow, stream), with the cell and day each came from.
 //!
 //! Prints the final tick, the world hash and one hash per plugin. Two runs with the same seed
 //! (or a run and the replay of its log) must print the same hashes on every machine.

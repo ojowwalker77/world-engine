@@ -12,7 +12,7 @@ crates/
   we-world/     shared world plugins: `land` (rock, relief, streams, climate), `weather`, `life` (plants), and `drift`, placeholder walkers
   we-headless/  zero-player runner: no game, no graphics; replay tests live here
   we-scene/     what a view draws: per-cell heights and colours, a day-by-day history to scrub
-  we-sound/     what the world sounds like: footsteps worked out from the ground under them
+  we-sound/     which recordings play and how, mixed from the ground under them (rules in data/sounds.json)
   we-view/      Godot bridge (gdext): `ValleyView` and `WorldView` nodes, sim on its own thread
 godot/        Godot project: the land in 3D (valley/), the bridge in addons/world_engine/ (library in bin/)
 ```
@@ -142,7 +142,7 @@ are a table of traits (`TRAITS`), one row each. `--map DIR` also writes `plants.
 cargo test                                   # core, world and replay tests (skips the Godot bridge)
 cargo run --release -p we-headless -- --seed 42 --ticks 10000 --record run.welog
 cargo run --release -p we-headless -- --replay run.welog   # prints the same hash
-cargo run --release -p we-headless -- --seed 1 --ticks 24 --sound sounds  # footsteps as WAV
+cargo run --release -p we-headless -- --seed 1 --ticks 24 --sound sounds  # how footsteps mix here
 cargo run --release -p we-headless -- --seed 3 --ticks 0 --map maps   # pictures
 cargo build -p we-view                       # the Godot extension (slow first build)
 ```

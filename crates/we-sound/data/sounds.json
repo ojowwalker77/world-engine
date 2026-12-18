@@ -1,0 +1,109 @@
+{
+  "about": "How recordings are mixed from the world. Each sound has layers; each layer plays recordings whose file names start with the layer key (hard-1.wav, hard-2.wav ...). Every number below turns a sim value into a layer's volume or pitch: a curve is [input, value] points with straight lines between them, flat past the ends. Volumes multiply, so any curve at 0 silences the layer.",
+  "air": {
+    "means": "The air between the sound and the ear. Volume falls 6 dB each time the distance doubles; far sounds lose their highs; zooming out raises the quietest sound still worth hearing.",
+    "falloff_db_per_doubling": 6,
+    "cutoff_hz": { "input": "distance_m", "points": [[1, 18000], [30, 9000], [150, 3500], [600, 1200]] },
+    "floor_db": { "input": "zoom", "points": [[0, 5], [0.5, 25], [1, 45]] }
+  },
+  "inputs": [
+    { "key": "hard", "from": "ground", "min": 0, "max": 1, "means": "How stiff the ground is: bare rock and frozen soil high, humus low." },
+    { "key": "loose", "from": "ground", "min": 0, "max": 1, "means": "Loose grains lying on top: dry sand, grit weathered off rock." },
+    { "key": "grain_mm", "from": "ground", "min": 0.05, "max": 8, "means": "Typical grain size: fine sand under 0.5 mm, grit and gravel above 2 mm." },
+    { "key": "mud", "from": "ground", "min": 0, "max": 1, "means": "Sticky wet clay or peat." },
+    { "key": "snow", "from": "ground", "min": 0, "max": 1, "means": "How much snow covers the ground." },
+    { "key": "cold", "from": "ground", "min": 0, "max": 1, "means": "How far below -5 °C the snow is: cold snow squeaks." },
+    { "key": "water", "from": "ground", "min": 0, "max": 1, "means": "Water over the ground, as a share of a deep ford (30 cm)." },
+    { "key": "stems", "from": "ground", "min": 0, "max": 1, "means": "Grass and reed that brush the legs." },
+    { "key": "kg", "from": "walker", "min": 5, "max": 600, "means": "How heavy the walker is." },
+    { "key": "impact", "from": "walker", "min": 0.3, "max": 3, "means": "How hard each foot comes down: a walk is about 0.6, a gallop about 2." },
+    { "key": "distance_m", "from": "ear", "min": 1, "max": 600, "means": "Metres from the sound to the ear." },
+    { "key": "zoom", "from": "ear", "min": 0, "max": 1, "means": "Camera zoom: 0 close to the ground, 1 the whole map." }
+  ],
+  "sounds": [
+    {
+      "key": "footstep",
+      "means": "A foot or hoof landing. Layers blend by the ground under it; weight lowers the pitch; impact makes it louder.",
+      "loud_db": 55,
+      "loud": [
+        { "input": "kg", "points": [[5, 0.3], [70, 1], [500, 2.5]] },
+        { "input": "impact", "points": [[0.3, 0.5], [1, 1], [3, 1.8]] }
+      ],
+      "pitch": [
+        { "input": "kg", "points": [[5, 1.35], [70, 1], [500, 0.75]] }
+      ],
+      "layers": [
+        {
+          "key": "hard",
+          "means": "Knock on firm ground or rock.",
+          "volume": [
+            { "input": "hard", "points": [[0, 0], [1, 1]] },
+            { "input": "snow", "points": [[0, 1], [1, 0.15]] },
+            { "input": "water", "points": [[0, 1], [0.5, 0.3], [1, 0.1]] }
+          ]
+        },
+        {
+          "key": "grit",
+          "means": "Crunch of coarse grains and gravel.",
+          "volume": [
+            { "input": "loose", "points": [[0, 0], [1, 1]] },
+            { "input": "grain_mm", "points": [[0.3, 0], [2, 1]] },
+            { "input": "snow", "points": [[0, 1], [1, 0.1]] }
+          ]
+        },
+        {
+          "key": "sand",
+          "means": "Soft hiss of fine sand.",
+          "volume": [
+            { "input": "loose", "points": [[0, 0], [1, 1]] },
+            { "input": "grain_mm", "points": [[0.3, 1], [2, 0]] },
+            { "input": "snow", "points": [[0, 1], [1, 0.1]] }
+          ]
+        },
+        {
+          "key": "mud",
+          "means": "Squelch and suck of mud.",
+          "volume": [
+            { "input": "mud", "points": [[0.1, 0], [1, 1]] }
+          ]
+        },
+        {
+          "key": "snow",
+          "means": "Crunch of snow.",
+          "volume": [
+            { "input": "snow", "points": [[0, 0], [1, 1]] }
+          ],
+          "pitch": [
+            { "input": "cold", "points": [[0, 0.95], [1, 1.1]] }
+          ]
+        },
+        {
+          "key": "squeak",
+          "means": "Squeak of very cold snow.",
+          "volume": [
+            { "input": "snow", "points": [[0, 0], [1, 1]] },
+            { "input": "cold", "points": [[0, 0], [1, 1]] }
+          ]
+        },
+        {
+          "key": "splash",
+          "means": "Foot going into water.",
+          "volume": [
+            { "input": "water", "points": [[0, 0], [0.1, 0.5], [1, 1]] }
+          ],
+          "pitch": [
+            { "input": "water", "points": [[0, 1.1], [1, 0.85]] }
+          ]
+        },
+        {
+          "key": "brush",
+          "means": "Stems brushing the legs.",
+          "volume": [
+            { "input": "stems", "points": [[0.1, 0], [1, 0.8]] },
+            { "input": "snow", "points": [[0, 1], [1, 0.2]] }
+          ]
+        }
+      ]
+    }
+  ]
+}
