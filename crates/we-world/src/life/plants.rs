@@ -471,7 +471,7 @@ impl Plants {
 
 /// What the land offers each cell, worked out once.
 #[derive(Resource, Clone, Debug)]
-struct Site {
+pub(crate) struct Site {
     /// Each cell's rain against the map's mean.
     rain_share: Vec<f64>,
     /// Potential evaporation in a year, tenths of mm.
@@ -1139,7 +1139,7 @@ impl Plugin for PlantsPlugin {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn live(
+pub(crate) fn live(
     tick: Res<Tick>,
     calendar: Res<Calendar>,
     land: Res<Land>,

@@ -10,6 +10,7 @@ use we_core::prelude::*;
 use we_scene::{Day, History, Scene};
 use we_world::land::climate::MONTH_NAMES;
 use we_world::land::{Land, LandConfig, LandPlugin, PLAY_CELLS};
+use we_world::life::herds::{ALL_SPECIES, Doing, HerdBias, HerdEvent, Herds, HerdsPlugin};
 use we_world::life::plants::{Kind, Plants, PlantsPlugin};
 use we_world::weather::{
     Calendar, DAYS_PER_YEAR, Weather, WeatherBias, WeatherEvent, WeatherPlugin,
@@ -36,7 +37,7 @@ struct ValleyThread {
 }
 
 impl ValleyThread {
-    fn start(seed: u64, land: LandConfig, bias: WeatherBias) -> Self {
+    fn start(seed: u64, land: LandConfig, bias: WeatherBias, herd_bias: HerdBias) -> Self {
         let (tx, rx) = mpsc::channel();
         let shared = Arc::new(Mutex::new(Shared {
             scene: None,
@@ -48,7 +49,7 @@ impl ValleyThread {
         let out = shared.clone();
         let handle = std::thread::Builder::new()
             .name("we-valley".into())
-            .spawn(move || run(seed, land, bias, rx, out))
+            .spawn(move || run(seed, land, bias, herd_bias, rx, out))
             .expect("could not start sim thread");
         Self {
             tx,
@@ -71,6 +72,7 @@ fn run(
     seed: u64,
     land: LandConfig,
     bias: WeatherBias,
+    herd_bias: HerdBias,
     rx: Receiver<Control>,
     out: Arc<Mutex<Shared>>,
 ) {
@@ -78,8 +80,10 @@ fn run(
         .add_plugin(LandPlugin { config: land })
         .add_plugin(WeatherPlugin::default())
         .add_plugin(PlantsPlugin::default())
+        .add_plugin(HerdsPlugin)
         .build();
     *sim.world_mut().resource_mut::<WeatherBias>() = bias;
+    *sim.world_mut().resource_mut::<HerdBias>() = herd_bias;
     let per_day = sim.world().resource::<Calendar>().ticks_per_day.max(1) as u64;
     let scene = Arc::new(Scene::new(sim.world().resource::<Land>()));
     let summary = summarise(sim.world().resource::<Land>());
@@ -102,6 +106,7 @@ fn run(
         sim.world().resource::<Weather>(),
         sim.world().get_resource::<Plants>(),
     );
+    hist.record_herds(sim.world().resource::<Herds>());
     if let Ok(mut s) = out.lock() {
         s.scene = Some(scene);
         s.summary = summary;
@@ -112,16 +117,19 @@ fn run(
     while let Ok(msg) = rx.recv() {
         match msg {
             Control::Days(n) => {
-                let from = hist.len();
+                // The last day copied out gets its herds' whole day now: copy it again.
+                let from = hist.len().saturating_sub(1);
                 for _ in 0..n {
                     sim.run(per_day);
                     hist.record(
                         sim.world().resource::<Weather>(),
                         sim.world().get_resource::<Plants>(),
                     );
+                    hist.record_herds(sim.world().resource::<Herds>());
                 }
                 let hash = sim.state_hash();
                 if let Ok(mut s) = out.lock() {
+                    s.history.days.truncate(from);
                     s.history.days.extend_from_slice(&hist.days[from..]);
                     s.hash = hash;
                 }
@@ -174,6 +182,37 @@ fn summarise(land: &Land) -> Vec<(String, f64)> {
         out.push((format!("rock_{}", r.key()), share));
     }
     out
+}
+
+fn herd_text(e: &HerdEvent, size: u32) -> String {
+    let at = |c: u32| format!("({}, {})", c % size, c / size);
+    match *e {
+        HerdEvent::Arrived {
+            species,
+            count,
+            cell,
+        } => format!(
+            "{count} {} walked in at {}",
+            plural(species.name()),
+            at(cell)
+        ),
+        HerdEvent::Left {
+            species,
+            count,
+            cell,
+        } => format!(
+            "{count} {} walked off at {}",
+            plural(species.name()),
+            at(cell)
+        ),
+    }
+}
+
+fn plural(name: &str) -> String {
+    match name {
+        "gazelle" => "gazelles".into(),
+        other => other.into(),
+    }
 }
 
 fn event_text(e: &WeatherEvent, size: u32) -> String {
@@ -233,6 +272,9 @@ pub struct ValleyView {
     ash_push: i64,
     #[export]
     quake_push: i64,
+    /// What a game pushes on how often herds come, permille.
+    #[export]
+    herd_push: i64,
     thread: Option<ValleyThread>,
     /// Days asked for but not yet recorded.
     asked: u32,
@@ -254,6 +296,7 @@ impl INode for ValleyView {
             upstream_ha: -1,
             erodibility_pct: -1,
             ash_push: 0,
+            herd_push: 0,
             quake_push: 0,
             thread: None,
             asked: 0,
@@ -313,7 +356,10 @@ impl ValleyView {
             quake: self.quake_push.clamp(0, i32::MAX as i64) as i32,
             ..Default::default()
         };
-        self.thread = Some(ValleyThread::start(self.seed as u64, land, bias));
+        let herd_bias = HerdBias {
+            arrivals: self.herd_push.clamp(0, i32::MAX as i64) as i32,
+        };
+        self.thread = Some(ValleyThread::start(self.seed as u64, land, bias, herd_bias));
     }
 
     #[func]
@@ -606,7 +652,10 @@ impl ValleyView {
                     .iter()
                     .enumerate()
                     .skip(start)
-                    .find(|(_, d)| d.events.iter().any(|e| e.key() == key))
+                    .find(|(_, d)| {
+                        d.events.iter().any(|e| e.key() == key)
+                            || d.herd_events.iter().any(|e| e.key() == key)
+                    })
                     .map(|(i, _)| i as i64)
             })
             .unwrap_or(-1)
@@ -725,6 +774,13 @@ impl ValleyView {
             }
             out.set("lightning", &lightning.to_variant());
             out.set("quake", quake);
+            for e in &d.herd_events {
+                texts.push(&herd_text(e, size));
+            }
+            out.set(
+                "herds",
+                d.herds.iter().filter(|h| h.hour == 0).count() as i64,
+            );
             out.set("events", &texts.to_variant());
         });
         out
@@ -805,6 +861,94 @@ impl ValleyView {
             PackedFloat32Array::from(out.as_slice())
         })
         .unwrap_or_default()
+    }
+
+    /// The herd animals on the land at an hour of a recorded day: 8 floats each, x, ground
+    /// height and z in cells (as `get_stands`), heading (radians, 0 facing +z), species index
+    /// (in `herd_species()` order), what the herd is doing (0 resting, 1 feeding, 2 walking,
+    /// 3 drinking), a 0..1 number of its own, and its herd's id. Each herd is one spot in the
+    /// sim; the view spreads its animals around it, the same way every time. Needs
+    /// `set_ground` first.
+    #[func]
+    fn get_herds(&self, day: i64, hour: i64) -> PackedFloat32Array {
+        let ground = &self.ground;
+        let hour = hour.clamp(0, 23) as u8;
+        self.with_day(day, |s, d| {
+            let n = s.size;
+            let mut out = Vec::new();
+            // Every herd on the land has a spot each hour; one with none at this hour has not
+            // come yet or has gone.
+            for now in d.herds.iter().filter(|h| h.hour == hour) {
+                let id = now.id;
+                let before = d.herds.iter().find(|h| h.id == id && h.hour + 1 == hour);
+                let (cx, cz) = (
+                    (now.cell as usize % n) as f32,
+                    (now.cell as usize / n) as f32,
+                );
+                let heading = before.filter(|b| b.cell != now.cell).map(|b| {
+                    let (bx, bz) = ((b.cell as usize % n) as f32, (b.cell as usize / n) as f32);
+                    (cx - bx).atan2(cz - bz)
+                });
+                let t = now.species.traits();
+                let doing = match now.doing {
+                    Doing::Resting => 0.0,
+                    Doing::Feeding => 1.0,
+                    Doing::Drinking => 3.0,
+                    _ => 2.0,
+                };
+                // Spread: a few metres between animals, closer when walking in file.
+                let r = (now.count as f32 * t.kg as f32 / 100.0).sqrt().max(1.0)
+                    * if doing == 2.0 { 0.6 } else { 1.0 };
+                let species = ALL_SPECIES
+                    .iter()
+                    .position(|&x| x == now.species)
+                    .unwrap_or(0) as f32;
+                for a in 0..now.count as u32 {
+                    let mut z = (id.wrapping_mul(0x9E37_79B9) ^ a.wrapping_mul(0x85eb_ca6b))
+                        .wrapping_add(hour as u32 * 0x27d4_eb2f)
+                        ^ 0x5bd1_e995;
+                    let mut next = || {
+                        z ^= z >> 15;
+                        z = z.wrapping_mul(0x2c1b_3c6d);
+                        z ^= z >> 12;
+                        (z & 0xffff) as f32 / 65535.0
+                    };
+                    let (ra, rb, turn, own) = (next(), next(), next(), next());
+                    let ang = ra * std::f32::consts::TAU;
+                    let dist = r * rb.sqrt();
+                    let (x, zc) = (cx + 0.5 + dist * ang.cos(), cz + 0.5 + dist * ang.sin());
+                    let (ix, iz) = (x.clamp(0.0, n as f32 - 1.0), zc.clamp(0.0, n as f32 - 1.0));
+                    let i = iz as usize * n + ix as usize;
+                    let Some(&h) = ground.get(i) else { continue };
+                    let face = match heading {
+                        Some(hd) if doing == 2.0 => hd + (turn - 0.5) * 0.4,
+                        Some(hd) => hd + (turn - 0.5) * 2.0,
+                        None => turn * std::f32::consts::TAU,
+                    };
+                    out.extend_from_slice(&[
+                        x - n as f32 * 0.5,
+                        h,
+                        zc - n as f32 * 0.5,
+                        face,
+                        species,
+                        doing,
+                        own,
+                        id as f32,
+                    ]);
+                }
+            }
+            PackedFloat32Array::from(out.as_slice())
+        })
+        .unwrap_or_default()
+    }
+
+    /// Names of the herd species, in the order `get_herds` numbers them.
+    #[func]
+    fn herd_species(&self) -> PackedStringArray {
+        ALL_SPECIES
+            .iter()
+            .map(|s| GString::from(s.name()))
+            .collect()
     }
 
     /// World hash as hex, for checking two runs match.
