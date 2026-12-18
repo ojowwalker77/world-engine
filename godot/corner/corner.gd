@@ -55,6 +55,11 @@ const Framing := preload("res://shared/framing.gd")
 const SCARP_PITCH_DEG := 22.0  ## lower, so a scarp's wall faces the camera
 const FAR_CHUNK := 32      ## the land around the corner is drawn in square pieces this many sim cells across, so off-screen pieces are skipped
 const FAR_VOX := [3, 5, 8] ## trees away from the corner are built from voxels this many times larger: close in, at 4 px/m, and wider
+const FAR_BLUR := 2.2      ## tilt-shift blur at the widest zoom, low-res pixels: enough to read as a miniature, little enough to keep the land legible
+const FAR_BAND := 0.27     ## half the height of the sharp band at the widest zoom, share of the screen
+const FINE_PPU := 6.0      ## below this many pixels per metre the corner's blades, flowers and pebbles are hidden: under a pixel or two, they only add static
+const FAR_HOLLOW_M := 1.2 ## ground this far below the mean of the ground around it is drawn fully as a hollow, from far off
+const FAR_SHADE_H := 6.0  ## how tall the trees around the corner stand when they shade the ground, metres
 const FAR_SHAPES := 3      ## shapes per kind of tree or bush away from the corner
 const FAR_PLANT_CHUNK := 64  ## trees away from the corner are instanced in square pieces this many sim cells across
 const RECENTRE_S := 0.35   ## after panning off the corner stops for this long, the corner is built again where the view is
@@ -159,6 +164,10 @@ var corner_root: Node3D            ## everything the corner built for the shown 
 var ground_lo := 0.0               ## the sim height the corner's ground is drawn up from (its lowest cell), metres
 var map_n := 0                     ## sim cells per side of the whole land
 var far_tris := 0
+var corner_ground_mat: ShaderMaterial ## the corner's own ground, which takes the far look too when zoomed out
+var far_ground: Array = []          ## the pieces of ground around the corner: they stop casting shadows when zoomed out, where a 4 m facet's shadow would show as a sawtooth
+var fine_bits: Array = []           ## the corner's grass blades, flowers and pebbles: hidden once each is under a pixel or two
+var far_mat: ShaderMaterial         ## the ground around the corner, whose tree shadows follow the sun
 var land_relief := 0.0             ## the whole land's highest ground over its lowest, metres
 var map_h := PackedFloat32Array()  ## the whole land's heights, metres, for the corner's cut edges
 var far_lods: Array = []           ## [multimesh instance, its mesh at each grain in FAR_VOX] for the trees around the corner
@@ -462,11 +471,11 @@ func _place_camera() -> void:
 	var pitch := deg_to_rad(_pitch())
 	if framed and not scarp:
 		focus = Framing.clamp_focus(focus - frame_c, frame_half, h_lo, h_hi, Vector2(LOW_RES), ppu, yaw_deg, _pitch(), EDGE_M) + frame_c
-		# Tilt-shift: the wider the view, the narrower the sharp band, so the far view reads
-		# as a miniature.
+		# Tilt-shift: wider views blur their edges less and keep a wider sharp band, so the
+		# whole land stays legible while still reading as a miniature.
 		var t := inverse_lerp(float(stops[0]), float(stops[-1]), ppu) if stops.size() > 1 else 1.0
-		post.set_shader_parameter("blur_px", lerpf(3.4, EDGE_BLUR, t) if tilt_on else 0.0)
-		post.set_shader_parameter("focus_band", lerpf(0.15, 0.2, t))
+		post.set_shader_parameter("blur_px", lerpf(FAR_BLUR, EDGE_BLUR, t) if tilt_on else 0.0)
+		post.set_shader_parameter("focus_band", lerpf(FAR_BAND, 0.2, t))
 	var back := Vector3(sin(yaw) * cos(pitch), sin(pitch), cos(yaw) * cos(pitch))
 	var basis := Basis.looking_at(-back, Vector3.UP)
 	# Snap the focus to whole low-res pixels across the screen, so edges never crawl when panning.
@@ -476,6 +485,12 @@ func _place_camera() -> void:
 	# Trees around the corner: coarser voxels once a voxel would be under a pixel anyway, and
 	# their shadows only close in, where a tree's shadow is more than a pixel or two.
 	var wide := ppu < 8.0
+	for g in far_ground:
+		if is_instance_valid(g):
+			g.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF if wide else GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+	for bits in fine_bits:
+		if is_instance_valid(bits):
+			bits.visible = ppu >= FINE_PPU
 	var grain := 0 if not wide else (1 if ppu >= 4.0 else 2)
 	for lod in far_lods:
 		var mmi: MultiMeshInstance3D = lod[0]
@@ -530,7 +545,24 @@ func _relight() -> void:
 		"moon_elevation": snappedf(light.moon_elevation, 0.1), "moon_lit": snappedf(light.moon_lit, 0.01),
 		"cloud": snappedf(light.cloud, 0.01), "storm": light.storm, "haze": snappedf(haze_now, 0.001), "ash": snappedf(ash_sky, 0.01)}
 	print("corner: light ", stats["light"])
+	_far_shadow()
 	_update_hud()
+
+
+## Where the trees around the corner cast their shade on the ground: away from the sun, as far as
+## a tree's height reaches at this sun's elevation (long at dusk, short at noon).
+func _far_shadow() -> void:
+	if far_mat == null or light.is_empty():
+		return
+	var dir: Vector3 = light.key_dir
+	var reach := FAR_SHADE_H / maxf(dir.y, 0.25)
+	var flat := Vector2(dir.x, dir.z)
+	if flat.length() > 0.001:
+		flat = flat.normalized()
+	for mat in [far_mat, corner_ground_mat]:
+		if mat != null:
+			mat.set_shader_parameter("shadow_off", flat * reach)
+			mat.set_shader_parameter("shadow_on", clampf(light.key_energy, 0.0, 1.0) * float(light.get("shadow_opacity", 1.0)))
 
 
 func _step_hour(d: float) -> void:
@@ -1328,6 +1360,7 @@ func _build_far(root: Node3D, n: int, heights: PackedFloat32Array, frame: Packed
 	var far := Node3D.new()
 	far.name = "far"
 	far_lods = []
+	far_ground = []
 	root.add_child(far)
 	far_tris = 0
 	# Corner-local position of the map's north-west corner.
@@ -1361,6 +1394,60 @@ func _build_far(root: Node3D, n: int, heights: PackedFloat32Array, frame: Packed
 	gm.set_shader_parameter("origin", Vector2(ox, oz))
 	gm.set_shader_parameter("span", n * 4.0)
 	gm.set_shader_parameter("drought", 1.0 if bool(view.get_day(day).get("drought", false)) else 0.0)
+	# From farther off the ground is drawn from smooth whole-map fields instead of 4 m cells:
+	# cover and greenness, the dry stream beds and wet ground, the canopy, and the height, which
+	# gives the light and the hollows their shape (see `far_top` in ground.gdshader).
+	var field := Image.create(n, n, false, Image.FORMAT_RGBA8)
+	var shape := Image.create(n, n, false, Image.FORMAT_RGB8)
+	var canopy := Image.create(n, n, false, Image.FORMAT_R8)
+	var tree_cover := PackedFloat32Array()
+	tree_cover.resize(n * n)
+	for kind in STAND_KINDS:
+		var f: PackedFloat32Array = stands[kind]
+		var wgt := 1.0 if TREE_KINDS.has(kind) else 0.45
+		for i in n * n:
+			tree_cover[i] += f[i] * wgt
+	for i in n * n:
+		var w: int = frame[i * 4 + 1]
+		field.set_pixel(i % n, i / n, Color(frame[i * 4] / 255.0, frame[i * 4 + 3] / 255.0,
+			1.0 if w == 16 else 0.0, 1.0 if (w == 48 or w >= 128) else 0.0))
+		# Slope from the cells either side; hollow from the mean of the ground two cells around.
+		var x := i % n
+		var z := i / n
+		# (Sobel: the rows either side count too, so the light's steps run in smooth curves
+		# rather than in diamonds along the cells.)
+		var gx := 0.0
+		var gz := 0.0
+		for o in [-1, 0, 1]:
+			var wo := 2.0 if o == 0 else 1.0
+			var zr := clampi(z + o, 0, n - 1)
+			var xr := clampi(x + o, 0, n - 1)
+			gx += wo * (heights[zr * n + mini(x + 1, n - 1)] - heights[zr * n + maxi(x - 1, 0)])
+			gz += wo * (heights[mini(z + 1, n - 1) * n + xr] - heights[maxi(z - 1, 0) * n + xr])
+		gx /= 32.0
+		gz /= 32.0
+		var around := 0.0
+		for d in [Vector2i(2, 0), Vector2i(-2, 0), Vector2i(0, 2), Vector2i(0, -2), Vector2i(2, 2), Vector2i(-2, -2), Vector2i(2, -2), Vector2i(-2, 2)]:
+			around += heights[clampi(z + d.y, 0, n - 1) * n + clampi(x + d.x, 0, n - 1)]
+		var hollow: float = around / 8.0 - heights[i]
+		shape.set_pixel(x, z, Color(clampf(gx / 4.0 + 0.5, 0.0, 1.0), clampf(gz / 4.0 + 0.5, 0.0, 1.0), clampf(hollow / FAR_HOLLOW_M * 0.5 + 0.5, 0.0, 1.0)))
+		canopy.set_pixel(i % n, i / n, Color(clampf(tree_cover[i], 0.0, 1.0), 0, 0))
+	gm.set_shader_parameter("far_field_tex", ImageTexture.create_from_image(field))
+	gm.set_shader_parameter("far_shape_tex", ImageTexture.create_from_image(shape))
+	gm.set_shader_parameter("canopy_tex", ImageTexture.create_from_image(canopy))
+	gm.set_shader_parameter("far_mesh", 1.0)
+	var mats := [gm]
+	if corner_ground_mat != null:
+		mats.append(corner_ground_mat)
+	for mat in mats:
+		mat.set_shader_parameter("far_field_tex", gm.get_shader_parameter("far_field_tex"))
+		mat.set_shader_parameter("far_shape_tex", gm.get_shader_parameter("far_shape_tex"))
+		mat.set_shader_parameter("canopy_tex", gm.get_shader_parameter("canopy_tex"))
+		mat.set_shader_parameter("far_origin", Vector2(ox, oz))
+		mat.set_shader_parameter("far_span", n * 4.0)
+		mat.set_shader_parameter("far_on", 1.0)
+	far_mat = gm
+	_far_shadow()
 	var wm := _mat("res://corner/water.gdshader")
 	# Each cell's ground, as drawn, from where the corner's ground starts.
 	var top := PackedFloat32Array()
@@ -1439,6 +1526,7 @@ func _build_far(root: Node3D, n: int, heights: PackedFloat32Array, frame: Packed
 				mi.mesh = q.mesh()
 				mi.material_override = gm
 				far.add_child(mi)
+				far_ground.append(mi)
 				far_tris += q.idx.size() / 3
 			if not wq.v.is_empty():
 				var wi := MeshInstance3D.new()
@@ -1517,11 +1605,20 @@ func _build_far_plants(far: Node3D, n: int, corner_h: PackedFloat32Array, frame:
 ## A voxel shape at a coarser grain: each block of k x k x k voxels becomes one voxel, coloured by
 ## the first voxel found in it (leaves and bark keep their places, only blockier).
 func _coarse(vox: Dictionary, k: int) -> Dictionary:
-	var out := {}
+	# Each block takes the mean colour of the voxels in it, so a crown far off is one leafy
+	# mass shaded by the light, not a speckle of its lightest and darkest leaves.
+	var sums := {}
 	for key in vox:
 		var c := Vector3i(floori(key.x / float(k)), floori(key.y / float(k)), floori(key.z / float(k)))
-		if not out.has(c):
-			out[c] = vox[key]
+		var col: Color = vox[key]
+		if sums.has(c):
+			sums[c] = sums[c] + Vector4(col.r, col.g, col.b, 1.0)
+		else:
+			sums[c] = Vector4(col.r, col.g, col.b, 1.0)
+	var out := {}
+	for c in sums:
+		var v: Vector4 = sums[c]
+		out[c] = Color(v.x / v.w, v.y / v.w, v.z / v.w)
 	return out
 
 
@@ -1735,6 +1832,7 @@ func _build_ground(root: Node3D) -> void:
 	if specimen != "" and not moss:
 		gm.set_shader_parameter("moss_on", 0.0)
 	mi.material_override = gm
+	corner_ground_mat = gm
 	root.add_child(mi)
 	_multimesh(root, _pebble_mesh(), stone_xf, stone_c, true, "res://corner/voxel.gdshader")
 	stats["ledge_stones"] = stone_xf.size()
@@ -2568,9 +2666,11 @@ func _build_scatter(root: Node3D, grass: PackedFloat32Array, rock := PackedFloat
 				flower_xf.append(Transform3D(Basis.from_scale(Vector3(s, s, s)), p + Vector3(rng.randf_range(-0.1, 0.1), h + fy, rng.randf_range(-0.1, 0.1))))
 				flower_s.append(Color(fy, fy, 0.8, 1.0))
 				flower_c.append(petals[kind] * (0.9 + 0.2 * rng.randf()))
-	_multimesh(root, box, tuft_xf, tuft_c, false, "res://corner/tuft.gdshader", tuft_s)
-	_multimesh(root, box, flower_xf, flower_c, false, "res://corner/tuft.gdshader", flower_s)
-	_multimesh(root, _pebble_mesh(), pebble_xf, pebble_c, true, "res://corner/voxel.gdshader")
+	fine_bits = [
+		_multimesh(root, box, tuft_xf, tuft_c, false, "res://corner/tuft.gdshader", tuft_s),
+		_multimesh(root, box, flower_xf, flower_c, false, "res://corner/tuft.gdshader", flower_s),
+		_multimesh(root, _pebble_mesh(), pebble_xf, pebble_c, true, "res://corner/voxel.gdshader"),
+	]
 	_multimesh(root, box, reed_xf, reed_c, true, "res://corner/voxel.gdshader", reed_s)
 	_multimesh(root, box, plume_xf, plume_c, true, "res://corner/voxel.gdshader", plume_s)
 	stats["reeds"] = reed_xf.size()
