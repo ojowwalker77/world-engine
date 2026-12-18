@@ -54,6 +54,7 @@ var emerged := {}
 var soil_img: Image
 var snow_img: Image  ## snow lying per sim cell, R = mm of water / 255
 var snow_mm := 40.0  ## a snow specimen's depth, mm of water
+var flood_cm := 150  ## a flood specimen's rise over the stream, cm (the sim's flood_cm)
 var burn_code := 255  ## a fire specimen's cell, in the sim's code: 255 burning, else days since it burned
 
 var F := CELLS * SUB
@@ -106,6 +107,7 @@ func _ready() -> void:
 			"--moss": moss = true
 			"--snow": snow_mm = float(args[i + 1])
 			"--burn": burn_code = int(args[i + 1])
+			"--flood": flood_cm = int(args[i + 1])
 	if not ClassDB.class_exists("ValleyView"):
 		var l := Label.new()
 		l.text = "The world-engine library is not built yet.\n\nFrom the repo root run:\n  ./scripts/valley.sh\n\nthen open this project again."
@@ -1474,6 +1476,67 @@ func _build_fire(root: Node3D) -> void:
 	stats["flame_voxels"] = flames.size()
 
 
+## Flood water: a muddy sheet at the stream's level plus the day's rise (drawn with the
+## corner's own height exaggeration), over everything lower; higher ground stands out of it.
+func _build_flood(root: Node3D) -> void:
+	var bed := 1e9
+	for i in F * F:
+		if wet[i] == 1:
+			bed = minf(bed, H[i])
+	var top := -1e9
+	for i in F * F:
+		top = maxf(top, H[i])
+	# Past the top of the banks it runs out over the land: it cannot stand higher than them here.
+	var level := minf(bed + WATER_DEPTH + flood_cm / 100.0 * EXAG, top - 0.25)
+	var q := Quads.new()
+	var hc := C * 0.5
+	var under := 0
+	for z in F:
+		for x in F:
+			var i := z * F + x
+			if H[i] >= level:
+				continue
+			under += 1
+			var p := _pos(x, z)
+			var d := clampf((level - H[i]) / 1.5, 0.0, 1.0)
+			q.add(Vector3(p.x - hc, level, p.z - hc), Vector3(p.x + hc, level, p.z - hc), Vector3(p.x + hc, level, p.z + hc), Vector3(p.x - hc, level, p.z + hc),
+				Vector3.UP, Color(d, 0.0, 0, 1))
+			# Where the water reaches the plinth's edge, a face down to the ground, so it reads as a body.
+			var lo := H[i]
+			if x == F - 1:
+				q.add(Vector3(p.x + hc, level, p.z + hc), Vector3(p.x + hc, level, p.z - hc), Vector3(p.x + hc, lo, p.z - hc), Vector3(p.x + hc, lo, p.z + hc), Vector3.RIGHT, Color(1, 0, 0, 1))
+			if z == F - 1:
+				q.add(Vector3(p.x - hc, level, p.z + hc), Vector3(p.x + hc, level, p.z + hc), Vector3(p.x + hc, lo, p.z + hc), Vector3(p.x - hc, lo, p.z + hc), Vector3.BACK, Color(1, 0, 0, 1))
+			if x == 0:
+				q.add(Vector3(p.x - hc, level, p.z - hc), Vector3(p.x - hc, level, p.z + hc), Vector3(p.x - hc, lo, p.z + hc), Vector3(p.x - hc, lo, p.z - hc), Vector3.LEFT, Color(1, 0, 0, 1))
+			if z == 0:
+				q.add(Vector3(p.x + hc, level, p.z - hc), Vector3(p.x - hc, level, p.z - hc), Vector3(p.x - hc, lo, p.z - hc), Vector3(p.x + hc, lo, p.z - hc), Vector3.FORWARD, Color(1, 0, 0, 1))
+	var mi := MeshInstance3D.new()
+	mi.mesh = q.mesh()
+	var mat := _mat("res://corner/water.gdshader")
+	# Flood water carries the soil it tore up: brown, not the brook's clear teal.
+	mat.set_shader_parameter("shallow", Color(0.62, 0.48, 0.30))
+	mat.set_shader_parameter("deep", Color(0.40, 0.29, 0.17))
+	mat.set_shader_parameter("foam", Color(0.80, 0.72, 0.58))
+	mi.material_override = mat
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	root.add_child(mi)
+	# Drift caught on the water: twigs and torn grass.
+	var drift := {}
+	for _k in 60:
+		var p := Vector3(rng.randf_range(-L * 0.5, L * 0.5), 0, rng.randf_range(-L * 0.5, L * 0.5))
+		if _height_at(p) >= level - 0.05:
+			continue
+		var a := Vector3i(roundi(p.x / VOX), roundi((level + 0.02) / VOX), roundi(p.z / VOX))
+		var along := Vector3i(1, 0, 0) if rng.randf() < 0.5 else Vector3i(0, 0, 1)
+		for j in rng.randi_range(2, 6):
+			var col := Color(0.42, 0.30, 0.20) if rng.randf() < 0.6 else Color(0.62, 0.58, 0.30)
+			drift[a + along * j] = col * (0.9 + 0.2 * rng.randf())
+	_place_voxels(root, drift, Vector3.ZERO, 0.0)
+	stats["flood_level_m"] = snappedf(level - bed, 0.01)
+	stats["flooded_columns"] = under
+
+
 ## A lightning strike on the highest spot of the cell: a jagged bolt with side forks from the
 ## cloud base, a white flash, and the storm's dim light.
 func _build_strike(root: Node3D) -> void:
@@ -1553,7 +1616,7 @@ func _build_specimen() -> void:
 	var bs := zero.duplicate()
 	var ms := zero.duplicate()
 	var c := (m - 1) * 0.5
-	flat_plinth = kind == "plant" or kind == "weather" or (kind == "water" and (key == "pond" or key == "marsh"))
+	flat_plinth = kind == "plant" or (kind == "weather" and key != "flood") or (kind == "water" and (key == "pond" or key == "marsh"))
 	if kind == "rock":
 		var cols: Dictionary = view.get_rock_colours()
 		if not cols.has(key):
@@ -1615,6 +1678,17 @@ func _build_specimen() -> void:
 				hs[z * m + x] = clampf(1.0 - Vector2(x - c, z - c).length() / (m * 0.5), 0.0, 1.0) * mound_m
 				cs[z * m + x] = 0.8
 				gs[z * m + x] = 0.75
+	elif kind == "weather" and key == "flood":
+		# A stream between banks that rise to both sides. The sim floods every cell standing less
+		# than the day's rise above its stream; here the rise is drawn as a level over the bed.
+		for z in m:
+			for x in m:
+				hs[z * m + x] = minf(absf(x - c) / (m * 0.5), 1.0) * mound_m
+				var bed := clampf(1.0 - absf(x - c) / 1.2, 0.0, 1.0)
+				bs[z * m + x] = bed
+				ws[z * m + x] = bed
+				cs[z * m + x] = 0.9
+				gs[z * m + x] = 0.8
 	elif kind == "water" and key == "marsh":
 		# Waterlogged ground at the sim's marsh: half cover, green.
 		for z in m:
@@ -1642,13 +1716,15 @@ func _build_specimen() -> void:
 		var none := PackedByteArray()
 		none.resize(CELLS * CELLS)
 		_build_boulders(root, CELLS, none)
-	elif key == "grass" or key == "marsh" or key == "fire_started" or key == "lightning_strike":
+	elif key == "grass" or key == "marsh" or key == "fire_started" or key == "lightning_strike" or key == "flood":
 		_build_scatter(root)
 	if key == "fire_started":
 		_build_fire(root)
 	elif key == "lightning_strike":
 		_build_strike(root)
-	if kind == "water":
+	elif key == "flood":
+		_build_flood(root)
+	if kind == "water" or key == "flood":
 		_build_water(root)
 	elif kind == "plant":
 		var scales: Array = plants[key]
@@ -1659,7 +1735,7 @@ func _build_specimen() -> void:
 				"willow": vox = _tree(scales[k], WILLOW_LEAVES)
 				_: vox = _bush(scales[k])
 			_place_voxels(root, vox, Vector3((k - 1) * 5.0, 0.0, (k - 1) * -1.0), rng.randf() * TAU)
-	emerged = {"specimen": specimen, "burn": burn_code if key == "fire_started" else 0, "seed": seed, "mound_m": mound_m, "moss": moss, "snow_mm": snow_mm if key == "snow" else 0.0, "drawn": stats.duplicate()}
+	emerged = {"specimen": specimen, "flood_cm": flood_cm if key == "flood" else 0, "burn": burn_code if key == "fire_started" else 0, "seed": seed, "mound_m": mound_m, "moss": moss, "snow_mm": snow_mm if key == "snow" else 0.0, "drawn": stats.duplicate()}
 	print("specimen: ", JSON.stringify(emerged))
 	yaw_deg = 45.0
 	zoom_i = 2 if mound_m > 5.0 else 3
