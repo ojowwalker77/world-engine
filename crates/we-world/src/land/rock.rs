@@ -94,6 +94,46 @@ impl Rock {
         self.permeability() >= 0.3
     }
 
+    /// How long groundwater stored in it takes to drain out, days: the recession constant of
+    /// the flow it feeds once rain stops (a linear store loses 1/k of itself a day). Typical
+    /// master recession constants: tight crystalline rock and clay empty in weeks, fractured
+    /// lava and sandstone in two or three months, chalky limestone over half a year.
+    pub fn recession_days(self) -> f64 {
+        match self {
+            Rock::Granite => 20.0,
+            Rock::Sandstone => 80.0,
+            Rock::Shale => 15.0,
+            Rock::Limestone => 150.0,
+            Rock::Basalt => 45.0,
+            Rock::Alluvium => 35.0,
+            Rock::Evaporite => 20.0,
+            Rock::Tuff => 40.0,
+        }
+    }
+
+    /// Salts dissolved in water that drained off or through it, mg per litre (typical river
+    /// waters by rock, after Meybeck 1987: crystalline rock gives the purest water, limestone
+    /// and shale several times more, salt beds the most).
+    pub fn solutes_mg_l(self) -> f64 {
+        match self {
+            Rock::Granite => 35.0,
+            Rock::Sandstone => 60.0,
+            Rock::Shale => 150.0,
+            Rock::Limestone => 300.0,
+            Rock::Basalt => 110.0,
+            Rock::Alluvium => 120.0,
+            Rock::Evaporite => 2_000.0,
+            Rock::Tuff => 180.0,
+        }
+    }
+
+    /// Weathering it gives water more bicarbonate than calcium (silicate rock, above all
+    /// volcanic glass and lava). A closed lake fed by such water turns to soda as it dries
+    /// (the Hardie-Eugster path), the way the rift's alkaline lakes did.
+    pub fn gives_soda(self) -> bool {
+        matches!(self, Rock::Granite | Rock::Basalt | Rock::Tuff)
+    }
+
     /// How fast it weathers into soil, relative.
     pub fn weathering(self) -> f64 {
         match self {

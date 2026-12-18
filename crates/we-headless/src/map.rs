@@ -194,6 +194,44 @@ pub fn water(l: &Land) -> Vec<u8> {
     })
 }
 
+/// Water in one month: standing and running water blue (deeper darker), turning jade where it
+/// is salty soda water and red past 80 g/L; stream beds with no water this month sand; the
+/// floor a pond left bare this month mud; salt crust white; everything else the relief.
+pub fn water_month(l: &Land, m: usize) -> Vec<u8> {
+    let w = &l.water;
+    let n = l.size();
+    let mut img = Vec::with_capacity(n * n * 3);
+    for y in 0..n {
+        for x in 0..n {
+            let i = l.index(x, y);
+            let lvl = w.level[i][m] as f64;
+            let salt = w.salt_g_l(i, m);
+            let c = if l.is_sea(i) {
+                SEA
+            } else if lvl > 0.0 {
+                let d = (lvl / 150.0).min(1.0);
+                let fresh = [90.0 - 50.0 * d, 160.0 - 70.0 * d, 220.0 - 40.0 * d];
+                let jade = [110.0 - 50.0 * d, 170.0 - 60.0 * d, 120.0 - 40.0 * d];
+                let red = [210.0 - 40.0 * d, 110.0 - 50.0 * d, 100.0 - 40.0 * d];
+                let t = ((salt - 3.0) / 37.0).clamp(0.0, 1.0);
+                let r = ((salt - 80.0) / 170.0).clamp(0.0, 1.0);
+                [0, 1, 2].map(|k| (fresh[k] * (1.0 - t) + jade[k] * t) * (1.0 - r) + red[k] * r)
+            } else if w.is(i, kind::SALT) {
+                [245.0, 242.0, 232.0]
+            } else if w.is(i, kind::POND) {
+                [150.0, 132.0, 110.0]
+            } else if w.is(i, kind::STREAM) {
+                [228.0, 206.0, 150.0]
+            } else {
+                let s = shade(l, x, y);
+                [178.0 * s, 168.0 * s, 140.0 * s]
+            };
+            img.extend(c.map(|v| v.round().clamp(0.0, 255.0) as u8));
+        }
+    }
+    png(n, n, &img)
+}
+
 /// Soil fertility: bare rock grey, poor sand to rich dark loam, peat brown, salt white; things
 /// worth digging up as dots (flint black, clay orange, copper green, obsidian purple, tin blue).
 pub fn soil(l: &Land) -> Vec<u8> {

@@ -1,12 +1,13 @@
 //! Zero-player run: world-engine alone, headless, no game loaded.
 //!
 //!   we-headless [--seed N] [--ticks N] [--drifters N] [--land N] [--valley | --rift | --rift-floor] [--map DIR]
-//!               [--plants YEARS] [--latitude DEG] [--record FILE] [--replay FILE] [--sound DIR]
+//!               [--plants YEARS] [--latitude DEG] [--upstream HA] [--record FILE] [--replay FILE] [--sound DIR]
 //!
 //! `--land N` makes an N x N cell land (0 for none): a patch about 500 m across (4 m cells), or
 //! with `--valley` a valley 2.5 km across (20 m cells), or with `--rift` a region with sea,
 //! upland, fault and rift, with day-by-day weather on it (24 ticks a day). `--map DIR`
-//! writes pictures of it. Plants grow on it, first for `--plants YEARS` (default 60) on the
+//! writes pictures of it, with the water month by month (`water-01-jan.png` ...). `--upstream HA`
+//! sets the land upstream of the map that drains into it. Plants grow on it, first for `--plants YEARS` (default 60) on the
 //! average year from bare ground, then day by day under the weather (`--plants 0`: start bare).
 //!
 //! `--sound DIR` lives one more year after the run and writes `footsteps.json`: how footstep
@@ -38,6 +39,7 @@ struct Args {
     valley: bool,
     plants: u32,
     latitude: Option<i32>,
+    upstream: Option<u32>,
     map: Option<String>,
     record: Option<String>,
     replay: Option<String>,
@@ -55,6 +57,7 @@ fn parse() -> Result<Args, String> {
         valley: false,
         plants: PlantsConfig::default().spin_up_years,
         latitude: None,
+        upstream: None,
         map: None,
         record: None,
         replay: None,
@@ -75,13 +78,16 @@ fn parse() -> Result<Args, String> {
             "--latitude" => {
                 a.latitude = Some(val()?.parse().map_err(|e| format!("--latitude: {e}"))?)
             }
+            "--upstream" => {
+                a.upstream = Some(val()?.parse().map_err(|e| format!("--upstream: {e}"))?)
+            }
             "--map" => a.map = Some(val()?),
             "--record" => a.record = Some(val()?),
             "--replay" => a.replay = Some(val()?),
             "--sound" => a.sound = Some(val()?),
             "-h" | "--help" => {
                 return Err("usage: we-headless [--seed N] [--ticks N] [--drifters N] \
-                            [--land N] [--valley] [--rift] [--rift-floor] [--plants YEARS] [--latitude DEG] [--map DIR] [--record FILE] [--replay FILE] [--sound DIR]"
+                            [--land N] [--valley] [--rift] [--rift-floor] [--plants YEARS] [--latitude DEG] [--upstream HA] [--map DIR] [--record FILE] [--replay FILE] [--sound DIR]"
                     .into());
             }
             other => return Err(format!("unknown argument {other}")),
@@ -107,6 +113,9 @@ fn build(seed: u64, a: &Args) -> Sim<NoGame> {
         };
         if let Some(lat) = a.latitude {
             config.latitude = lat;
+        }
+        if let Some(ha) = a.upstream {
+            config.upstream_ha = ha;
         }
         b = b
             .add_plugin(LandPlugin { config })
@@ -180,6 +189,25 @@ fn main() -> ExitCode {
             ("soil.png", map::soil(land)),
         ];
         let mut all = all.to_vec();
+        const MONTHS: [&str; 12] = [
+            "01-jan", "02-feb", "03-mar", "04-apr", "05-may", "06-jun", "07-jul", "08-aug",
+            "09-sep", "10-oct", "11-nov", "12-dec",
+        ];
+        let monthly: Vec<(String, Vec<u8>)> = (0..12)
+            .map(|m| {
+                (
+                    format!("water-{}.png", MONTHS[m]),
+                    map::water_month(land, m),
+                )
+            })
+            .collect();
+        if let Some(e) = monthly
+            .into_iter()
+            .find_map(|(name, png)| write(&name, png).err())
+        {
+            eprintln!("{dir}: {e}");
+            return ExitCode::FAILURE;
+        }
         if let Some(p) = sim.world().get_resource::<Plants>() {
             let burn = sim.world().get_resource::<Weather>().map(|w| &w.burn[..]);
             all.push(("plants.png", map::plants(land, p, burn)));

@@ -88,5 +88,7 @@ fn golden_look() {
 
 // Moved when the land's water got a level per month, springs were drawn, and snow, ice and
 // meltwater came (merged with floods per cell), and when fire began to spread by the wind on
-// its own cell (the lee and crests change where it runs).
-const GOLDEN_LOOK: &str = "457d8c09d44cee97";
+// its own cell (the lee and crests change where it runs), and when ponds took their depth
+// month by month (a shrinking pond's bare floor is a dry bed) and a trickle that does not cover
+// its bed is drawn as a dry bed.
+const GOLDEN_LOOK: &str = "bf619327b3340850";

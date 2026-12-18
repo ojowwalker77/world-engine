@@ -98,6 +98,10 @@ pub struct Scene {
     pub water: Vec<[u8; 12]>,
     /// How high water stands over each cell's ground per month, cm (the land's water level).
     pub level: Vec<[u16; 12]>,
+    /// Salt in that water per month, tenths of a g/L (the land's salinity).
+    pub salinity: Vec<[u16; 12]>,
+    /// The salt is soda (alkaline), not common salt.
+    pub soda: Vec<bool>,
     /// Brook current by month, 0 for standing water or a dry bed, 255 at peak flow.
     pub current: Vec<[u8; 12]>,
     /// How green the valley's cover is in each month, 0..=255, lagging the rain and warmth.
@@ -137,14 +141,19 @@ impl Scene {
         let water: Vec<[u8; 12]> = (0..cells)
             .map(|i| {
                 std::array::from_fn(|m| {
-                    if w.is(i, kind::POND) {
-                        let d = (w.depth[i] as u32 / 4).min(127) as u8;
+                    if w.is(i, kind::POND) && w.level[i][m] > 0 {
+                        // Standing water as deep as it is this month: ponds shrink in the dry.
+                        let d = (w.level[i][m] as u32 / 4).min(127) as u8;
                         water_class::OPEN + d
                     } else if w.is(i, kind::SALT) {
                         water_class::SALT
+                    } else if w.is(i, kind::POND) {
+                        // A pond's floor left bare as it shrank.
+                        water_class::DRY_BED
                     } else if w.is(i, kind::STREAM) {
                         let f = w.flow[i][m];
-                        if f == 0 {
+                        if w.level[i][m] == 0 {
+                            // No flow, or a trickle that sinks into its sand before it covers it.
                             water_class::DRY_BED
                         } else {
                             // Square root so small streams still show.
@@ -192,6 +201,8 @@ impl Scene {
             spring: (0..cells).map(|i| w.is(i, kind::SPRING)).collect(),
             wind: WindShape::new(land),
             level: w.level.clone(),
+            salinity: w.salinity.clone(),
+            soda: (0..cells).map(|i| w.is(i, kind::SODA)).collect(),
             height: land.elevation.iter().map(|&e| e as f32 / 100.0).collect(),
             top,
             side,
