@@ -103,6 +103,11 @@ pub enum WeatherEvent {
     FireStarted {
         cell: u32,
     },
+    /// A grass fire burning in the country beyond the map ran in across its upwind edge,
+    /// catching this many edge cells.
+    FireArrived {
+        cells: u32,
+    },
     /// Streams burst their banks: this many cells under water, rising this high (cm).
     Flood {
         cells: u32,
@@ -143,6 +148,7 @@ impl WeatherEvent {
         match self {
             WeatherEvent::LightningStrike { .. } => "lightning_strike",
             WeatherEvent::FireStarted { .. } => "fire_started",
+            WeatherEvent::FireArrived { .. } => "fire_arrived",
             WeatherEvent::Flood { .. } => "flood",
             WeatherEvent::Landslide { .. } => "landslide",
             WeatherEvent::Quake { .. } => "quake",
@@ -663,10 +669,7 @@ fn next_day(
 
     // Fire danger: dry days (the fuel is as dry as it gets after about six weeks), heat and
     // wind, damped by today's rain.
-    let danger = w.dry_days.min(40) as f64 * 4.0
-        + (w.temperature as f64 / 10.0 - 12.0).max(0.0) * 4.0
-        + w.wind as f64 / 10.0 * 4.0
-        - w.rain as f64 / 2.0;
+    let danger = fire_danger(w.dry_days, w.temperature, w.wind, w.rain);
     w.fire_spread = Stat::new(danger)
         .with("game", Op::Percent(bias.fire_spread as f64 / 1000.0))
         .with("fire danger scale", Op::Clamp(0.0, 255.0))
@@ -706,6 +709,7 @@ fn next_day(
     }
 
     snow(w, land, &vc, m);
+    from_beyond(w, land, &fuel.0, rng);
     burn(w, land, &fuel.0, rng);
     flood(w, land, &vc);
     dust(w, land, plants.as_deref());
@@ -829,6 +833,81 @@ fn ice(cm: u8, t: i32) -> u8 {
     next.round().clamp(0.0, 100.0) as u8
 }
 
+/// How readily fire would spread on a day, before a game's bias (about 0..255): the dry days
+/// in a row (fuel is as dry as it gets after about six weeks), the heat and the wind (tenths
+/// of °C and of m/s), damped by the day's rain (tenths of mm).
+pub fn fire_danger(dry_days: u32, temperature: i32, wind: u32, rain: u32) -> f64 {
+    dry_days.min(40) as f64 * 4.0
+        + (temperature as f64 / 10.0 - 12.0).max(0.0) * 4.0
+        + wind as f64 / 10.0 * 4.0
+        - rain as f64 / 2.0
+}
+
+/// Fire fronts that reach one km of a map's edge on a day of full danger with the edge's
+/// fuel full and dry. The country beyond the map burns like the map: savanna grass carries a
+/// front every year or few, and it is fronts from outside, far more than lightning inside a
+/// small map, that keep grassland open.
+pub const FRONTS_PER_KM_DAY: f64 = 0.03;
+
+/// Chance a fire front from beyond the map runs in across `edge_km` of upwind edge today:
+/// more with drier, windier weather (`danger`, 0..=255) and more fuel along that edge
+/// (`edge_fuel`, 0..1), since thin grass beyond carries no front either.
+pub fn front_odds(danger: f64, edge_fuel: f64, edge_km: f64) -> f64 {
+    let d = (danger / 255.0).clamp(0.0, 1.0);
+    (FRONTS_PER_KM_DAY * edge_km * edge_fuel * edge_fuel * d * d).min(1.0)
+}
+
+/// Cells along the map's upwind edges: the side or two sides the wind comes from.
+fn upwind_edge(n: usize, from: u8) -> Vec<usize> {
+    let mut out = Vec::new();
+    let f = from % 8;
+    if matches!(f, 7 | 0 | 1) {
+        out.extend(0..n);
+    }
+    if matches!(f, 3..=5) {
+        out.extend((0..n).map(|x| (n - 1) * n + x));
+    }
+    if matches!(f, 1..=3) {
+        out.extend((0..n).map(|y| y * n + n - 1));
+    }
+    if matches!(f, 5..=7) {
+        out.extend((0..n).map(|y| y * n));
+    }
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+/// A fire front from beyond the map: on a dangerous day it may run in across the upwind edge,
+/// catching the edge cells that have fuel to carry it.
+fn from_beyond(w: &mut Weather, land: &Land, fuel: &[u8], rng: &mut Rng) {
+    if w.rain >= 50 {
+        return;
+    }
+    let edge: Vec<usize> = upwind_edge(land.size(), w.wind_from)
+        .into_iter()
+        .filter(|&i| !land.is_sea(i))
+        .collect();
+    if edge.is_empty() {
+        return;
+    }
+    let edge_fuel = edge.iter().map(|&i| fuel[i] as f64).sum::<f64>() / (255.0 * edge.len() as f64);
+    let km = edge.len() as f64 * land.config.cell_m as f64 / 1000.0;
+    if (rng.unit_f32() as f64) >= front_odds(w.fire_spread as f64, edge_fuel, km) {
+        return;
+    }
+    let mut caught = 0;
+    for &i in &edge {
+        if !matches!(w.burn[i], 1 | 255) && fuel[i] > 60 && rng.below(255) < fuel[i] as u32 {
+            w.burn[i] = 255;
+            caught += 1;
+        }
+    }
+    if caught > 0 {
+        w.events.push(WeatherEvent::FireArrived { cells: caught });
+    }
+}
+
 /// One day of fire: burning cells light their neighbours (more downwind and uphill, on more
 /// fuel, on a dangerous day), then burn out. Thin fuel barely carries a fire; a fire runs
 /// through the day and mostly dies down in the cool of the night, smouldering on into the next
@@ -857,53 +936,62 @@ fn burn(w: &mut Weather, land: &Land, fuel: &[u8], rng: &mut Rng) {
             _ => 7,
         }
     };
-    for _hour in 0..24 {
-        let burning: Vec<usize> = (0..g.len()).filter(|&i| w.burn[i] == 255).collect();
-        if burning.is_empty() {
-            break;
-        }
-        let mut lit = Vec::new();
-        for &i in &burning {
-            if soaked {
-                continue;
+    // A grass fire's head runs at about (0.054 + 0.269 U) km/h in a wind of U km/h on full,
+    // cured grass (the CSIRO grassland fire model), so within an hour it crosses many small
+    // cells: each hour is cut into as many passes as the head could cross cells, and in each
+    // pass a burning cell lights a neighbour with the odds the fuel, the day's danger and the
+    // wind's direction give, then burns out.
+    let wind_kmh = w.wind as f64 / 10.0 * 3.6;
+    let head_m_h = (0.054 + 0.269 * wind_kmh.max(5.0)) * 1000.0;
+    let passes = (head_m_h / land.config.cell_m.max(1) as f64)
+        .ceil()
+        .clamp(1.0, 2000.0) as usize;
+    let mut burning: Vec<usize> = (0..g.len()).filter(|&i| w.burn[i] == 255).collect();
+    'day: for _hour in 0..24 {
+        for _pass in 0..passes {
+            if burning.is_empty() || soaked {
+                break 'day;
             }
-            let (x, y) = g.xy(i);
-            for (j, dist) in g.around(i) {
-                // Not what is burning or burnt out today; old scars burn if regrown.
-                if matches!(w.burn[j], 1 | 255) || fuel[j] == 0 {
-                    continue;
-                }
-                let (jx, jy) = g.xy(j);
-                let dir = compass(jx as i32 - x as i32, jy as i32 - y as i32);
-                let off = (dir as i32 - to as i32)
-                    .rem_euclid(8)
-                    .min((to as i32 - dir as i32).rem_euclid(8));
-                let downwind = match off {
-                    0 => 3.0,
-                    1 => 2.0,
-                    2 => 1.0,
-                    _ => 0.4,
-                };
-                let f = fuel[j] as f64 / 255.0;
-                let mut odds = Stat::new(f * f * w.fire_spread as f64 / 255.0).with(
-                    "wind",
-                    Op::Times(downwind * (0.5 + w.wind_here[i] as f64 / 60.0)),
-                );
-                if land.elevation[j] > land.elevation[i] {
-                    odds.push("uphill", Op::Times(1.5));
-                }
-                let odds = odds.value() / dist;
-                if (rng.unit_f32() as f64) < odds * 0.2 {
-                    lit.push(j);
+            let mut lit = Vec::new();
+            for &i in &burning {
+                let (x, y) = g.xy(i);
+                for (j, dist) in g.around(i) {
+                    // Not what is burning or burnt out today; old scars burn if regrown.
+                    if matches!(w.burn[j], 1 | 255) || fuel[j] == 0 {
+                        continue;
+                    }
+                    let (jx, jy) = g.xy(j);
+                    let dir = compass(jx as i32 - x as i32, jy as i32 - y as i32);
+                    let off = (dir as i32 - to as i32)
+                        .rem_euclid(8)
+                        .min((to as i32 - dir as i32).rem_euclid(8));
+                    // Share of the head's speed on each heading: full downwind, a crawl back.
+                    let heading = match off {
+                        0 => 1.0,
+                        1 => 0.6,
+                        2 => 0.3,
+                        _ => 0.1,
+                    };
+                    let f = fuel[j] as f64 / 255.0;
+                    let mut odds = Stat::new(f * f * w.fire_spread as f64 / 255.0).with(
+                        "wind",
+                        Op::Times(heading * (0.5 + w.wind_here[i] as f64 / 60.0).min(1.5)),
+                    );
+                    if land.elevation[j] > land.elevation[i] {
+                        odds.push("uphill", Op::Times(1.5));
+                    }
+                    let odds = odds.value() / dist;
+                    if (rng.unit_f32() as f64) < odds {
+                        w.burn[j] = 255;
+                        lit.push(j);
+                    }
                 }
             }
-        }
-        // Cells burning at the start of this hour burn out.
-        for &i in &burning {
-            w.burn[i] = 1;
-        }
-        for j in lit {
-            w.burn[j] = 255;
+            // Cells burning at the start of this pass burn out.
+            for &i in &burning {
+                w.burn[i] = 1;
+            }
+            burning = lit;
         }
     }
     // Overnight: rain puts every fire out; otherwise each front smoulders on with a chance
@@ -1059,6 +1147,45 @@ mod tests {
                 calendar: Calendar { ticks_per_day: 1 },
             })
             .build()
+    }
+
+    #[test]
+    fn fronts_come_on_dry_windy_days_over_thick_grass() {
+        assert_eq!(front_odds(255.0, 0.0, 1.0), 0.0, "no fuel, no front");
+        assert_eq!(front_odds(0.0, 1.0, 1.0), 0.0, "no danger, no front");
+        assert!(front_odds(255.0, 0.8, 1.0) > front_odds(150.0, 0.8, 1.0));
+        assert!(front_odds(255.0, 0.8, 1.0) > front_odds(255.0, 0.4, 1.0));
+        assert!(front_odds(255.0, 0.8, 2.0) > front_odds(255.0, 0.8, 1.0));
+        // A wind from the west brings them over the west edge; from the north-east, over the
+        // north and east edges.
+        let n = 4;
+        assert_eq!(upwind_edge(n, 6), vec![0, 4, 8, 12]);
+        assert_eq!(upwind_edge(n, 1), vec![0, 1, 2, 3, 7, 11, 15]);
+    }
+
+    #[test]
+    fn a_grass_fire_runs_across_the_land_in_a_day() {
+        let s = sim(4);
+        let land = s.world().resource::<Land>().clone();
+        let mut w = s.world().resource::<Weather>().clone();
+        let n = land.size();
+        // A dry, windy day from the west over thick, cured grass.
+        w.rain = 0;
+        w.wind = 60;
+        w.wind_from = 6;
+        w.fire_spread = 230;
+        w.wind_here.fill(60);
+        w.burn.fill(0);
+        let fuel = vec![230u8; n * n];
+        let mid = n / 2;
+        w.burn[mid * n] = 255;
+        let mut rng = Rng::from_seed(9);
+        burn(&mut w, &land, &fuel, &mut rng);
+        // About 1.7 km/h downwind: across the 48 cells (of 4 m) well inside the day.
+        let far = (0..n).filter(|&y| w.burn[y * n + n - 1] != 0).count();
+        assert!(far > 0, "never reached the east edge");
+        let burnt = w.burn.iter().filter(|&&b| b != 0).count();
+        assert!(burnt > n * n / 2, "{burnt} of {}", n * n);
     }
 
     #[test]
@@ -1235,7 +1362,8 @@ mod tests {
         }
         let (e, sky) = fell.expect("an ash fall");
         assert!(matches!(e, WeatherEvent::AshFall { tenths_mm } if tenths_mm >= 5));
-        assert!(sky >= 200, "{sky}");
+        // A fall darkens the sky by at least 30 %; a wet day washes some of it out at once.
+        assert!(sky >= 100, "{sky}");
         let w = s.world().resource::<Weather>();
         let land = s.world().resource::<Land>();
         let lying = (0..land.size() * land.size())

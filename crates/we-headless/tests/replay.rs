@@ -228,4 +228,6 @@ fn golden_world_hash() {
 // hashed and the growth step draws for them, though in this temperate land none grows).
 // Then plants began to grow in fixed bands of cells, each band rolling its own dice, so a bigger
 // map grows on every core (the same on any machine and any number of cores).
-const GOLDEN: &str = "001008ad7a6194f7";
+// Then grass fires began to run at a grass fire's speed, fronts to come in across the upwind
+// edge from beyond the map, and the plants' spin-up to burn with the same fronts.
+const GOLDEN: &str = "034a57aeb9d16948";
