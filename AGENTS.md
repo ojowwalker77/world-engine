@@ -37,21 +37,22 @@ Capture the same views before and after a change, so the two can be compared sid
 ## Proposing a look in Studio
 
 The director judges every look change by eye in Director Studio (`../director-studio`, its
-`CLAUDE.md` has the details). A look change counts only once the director approves it.
+`CLAUDE.md` has the details). The review comes after the merge: never wait for it.
 
 1. Work on a branch (`codex/<topic>` for Codex, `claude/<topic>` for Claude), push it and open a
-   draft PR.
+   draft PR. **Merge it as soon as CI is green**, without waiting for Studio.
 2. Send the shots:
    `node ../director-studio/bin/studio.js propose <model> before.png after.png --slot look --change <PR link> --note "<what changed, in plain words>" --by codex`
    (use `--by claude` for Claude). Model ids look like `rock:granite`, `plant:oak`; list them
    with `node ../director-studio/bin/studio.js list`. Use `--slot shader` or `--slot camera` when
    that fits better.
 3. Check `node ../director-studio/bin/studio.js status <proposal> --json`:
-   - `changes`: read the note, update the branch, send a new round with
-     `studio.js revise <proposal> new.png --note "<what you changed>"`.
-   - `approved`: merge the PR once CI is green, then `studio.js done <request> --how "<PR link>"`.
-   - `rejected`: close the PR without merging.
-4. **Never merge a look change before it is approved.**
+   - `changes`: read the note, make the tweaks in a new PR (merge it once green), and send a new
+     round with `studio.js revise <proposal> new.png --note "<what you changed>"`.
+   - `approved`: `studio.js done <request> --how "<PR link>"`.
+   - `rejected`: undo the change in a new PR (merge it once green).
+4. **Never hold a PR for Studio.** The director decided (2026-12-18): merge whenever tests pass,
+   review the look afterwards, ask for changes in a new PR.
 
 ## Writing
 
