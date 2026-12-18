@@ -1,0 +1,16 @@
+[package]
+name = "we-headless"
+description = "Zero-player runner: the world with no game loaded and no graphics."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+we-core.workspace = true
+we-world.workspace = true
+
+[dev-dependencies]
+serde.workspace = true
+bevy_ecs.workspace = true

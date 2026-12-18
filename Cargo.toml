@@ -1,0 +1,31 @@
+[workspace]
+resolver = "3"
+members = ["crates/we-core", "crates/we-world", "crates/we-headless", "crates/we-view"]
+# `cargo test` / `cargo build` at the root skip the Godot bridge, which is slow to compile.
+# Build it with `cargo build -p we-view`.
+default-members = ["crates/we-core", "crates/we-world", "crates/we-headless"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.94"
+license = "UNLICENSED"
+publish = false
+
+[workspace.dependencies]
+we-core = { path = "crates/we-core" }
+we-world = { path = "crates/we-world" }
+bevy_ecs = { version = "0.20", default-features = false, features = ["std", "multi_threaded"] }
+serde = { version = "1", features = ["derive"] }
+postcard = { version = "1", default-features = false, features = ["use-std"] }
+godot = { version = "0.5.6", features = ["api-4-6"] }
+
+[profile.dev]
+# Keep the sim usable in debug builds on an 8 GB M2: optimise deps, keep our crates quick to rebuild.
+opt-level = 1
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.release]
+lto = "thin"
+codegen-units = 16

@@ -1,0 +1,13 @@
+[package]
+name = "we-core"
+description = "World-engine core: time, ids, seeded randomness, commands, log and replay. Knows nothing about people or games."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+bevy_ecs.workspace = true
+serde.workspace = true
+postcard.workspace = true

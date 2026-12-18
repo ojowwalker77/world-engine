@@ -1,0 +1,17 @@
+[package]
+name = "we-view"
+description = "Godot bridge (GDExtension). Runs the sim on its own thread and hands Godot snapshots."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+we-core.workspace = true
+bevy_ecs.workspace = true
+we-world.workspace = true
+godot.workspace = true
