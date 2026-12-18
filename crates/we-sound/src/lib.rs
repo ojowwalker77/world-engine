@@ -5,14 +5,19 @@
 //! - [`ground`]: what a foot meets on a cell, read from the land, the weather and the plants.
 //! - [`walker`]: what is stepping: weight, how hard its feet are, how its gait falls.
 //! - [`step`]: footfalls built from those two, then the air between source and ear.
+//! - [`stream`], [`rain`], [`thunder`]: water running, rain landing, lightning heard far off.
 //! - [`wav`]: plain 16-bit WAV files, for listening outside the game.
 //!
 //! Sound only reads the world. It never writes back, so it cannot change a run or its replay.
 //! Every render takes a seed, so the same seed gives the same samples.
 
+pub mod dsp;
 pub mod ground;
+pub mod rain;
 pub mod rules;
 pub mod step;
+pub mod stream;
+pub mod thunder;
 pub mod walker;
 pub mod wav;
 

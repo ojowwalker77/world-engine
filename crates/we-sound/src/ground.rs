@@ -8,6 +8,36 @@ use we_world::land::water::kind;
 use we_world::life::plants::{self, Layer, Plants};
 use we_world::weather::Weather;
 
+/// What every cell is measured against: the valley's mean temperature each month, tenths of
+/// °C. The weather keeps one temperature for the whole valley; a cell is that much warmer or
+/// colder than it as its own climate is against the valley's (high ground is colder).
+#[derive(Clone, Debug)]
+pub struct Valley {
+    mean_temp: [f64; 12],
+}
+
+impl Valley {
+    pub fn of(land: &Land) -> Self {
+        let cells: Vec<usize> = (0..land.rock.len()).filter(|&i| !land.is_sea(i)).collect();
+        let k = cells.len().max(1) as f64;
+        Valley {
+            mean_temp: std::array::from_fn(|m| {
+                cells
+                    .iter()
+                    .map(|&i| land.climate.month_temp(i, m) as f64)
+                    .sum::<f64>()
+                    / k
+            }),
+        }
+    }
+
+    /// Air temperature at cell `i` today, °C.
+    pub fn temp_c(&self, land: &Land, w: &Weather, i: usize) -> f64 {
+        let m = w.month as usize % 12;
+        (w.temperature as f64 + land.climate.month_temp(i, m) as f64 - self.mean_temp[m]) / 10.0
+    }
+}
+
 /// A cell as the sim describes it, at one moment.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Ground {
@@ -29,11 +59,19 @@ pub struct Ground {
     pub water_cm: f64,
     /// Ground-layer plant cover (grass, reed), 0..1.
     pub stems: f64,
+    /// Tree cover overhead (oak, willow), 0..1.
+    pub canopy: f64,
 }
 
 impl Ground {
     /// Reads cell `i`. Weather and plants are optional so a bare land can still be heard.
-    pub fn at(land: &Land, weather: Option<&Weather>, plants: Option<&Plants>, i: usize) -> Self {
+    pub fn at(
+        land: &Land,
+        valley: &Valley,
+        weather: Option<&Weather>,
+        plants: Option<&Plants>,
+        i: usize,
+    ) -> Self {
         let soil = &land.soil;
         let water = &land.water;
         let month = weather.map_or(6, |w| w.month as usize % 12);
@@ -58,10 +96,13 @@ impl Ground {
             humus: soil.humus[i] as f64 / 10.0,
             wet: table.max(marsh).max(roots),
             snow_mm: weather.map_or(0.0, |w| w.snow[i] as f64),
-            temp_c: weather.map_or(15.0, |w| w.temperature as f64 / 10.0),
+            temp_c: weather.map_or(15.0, |w| valley.temp_c(land, w, i)),
             water_cm: (water.depth[i] as f64).max(stream_cm),
             stems: plants.map_or(0.0, |p| {
                 p.layer(Layer::Ground, i) as f64 / plants::FULL as f64
+            }),
+            canopy: plants.map_or(0.0, |p| {
+                p.layer(Layer::Canopy, i) as f64 / plants::FULL as f64
             }),
         }
     }

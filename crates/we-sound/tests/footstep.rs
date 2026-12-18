@@ -15,6 +15,7 @@ fn base() -> Ground {
         temp_c: 15.0,
         water_cm: 0.0,
         stems: 0.0,
+        canopy: 0.0,
     }
 }
 
