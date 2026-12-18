@@ -74,7 +74,7 @@ jobs:
         run: |
           mkdir -p ~/godot && cd ~/godot
           base=https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable
-          curl -fsSL -o editor.zip "$base/Godot_v${GODOT_VERSION}-stable_macos.universal.zip"
+          curl -fsSL -o editor.zip "$base/Godot_v${GODOT_VERSION}-stable_macos.arm64.zip"
           unzip -q editor.zip && rm editor.zip
           curl -fsSL -o templates.tpz "$base/Godot_v${GODOT_VERSION}-stable_export_templates.tpz"
           unzip -q -j templates.tpz templates/ios.zip templates/version.txt -d templates
