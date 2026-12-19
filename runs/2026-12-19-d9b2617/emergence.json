@@ -1,0 +1,123 @@
+[
+  {
+    "fired": false,
+    "group": "now",
+    "key": "fire_mosaic",
+    "measured": "5% burned in the last 3 years, 73% earlier, 22% never; 707 separate scars",
+    "name": "Fire leaves a patchwork",
+    "source": "Parr & Andersen 2006 (Conserv Biol 20:1610); Laris 2002 (Hum Ecol 30:155)",
+    "status": "not_yet",
+    "test": "three fire ages (burned in the last 3 years, burned earlier, never burned) each on 5% of the land or more, from 5 or more separate scars",
+    "written_by": null
+  },
+  {
+    "fired": false,
+    "group": "now",
+    "key": "wet_years_fuel_fire",
+    "measured": "r = 0.06 over 19 pairs of years, 47.7 ha burned in all",
+    "name": "Wet years feed next year's fires",
+    "source": "van Wilgen et al. 2004 (Conserv Biol 18:1533); Archibald et al. 2009 (Glob Change Biol 15:613)",
+    "status": "not_yet",
+    "test": "correlation of a year's rain with the next year's burned area of 0.4 or more, over 8 or more years",
+    "written_by": null
+  },
+  {
+    "fired": false,
+    "group": "now",
+    "key": "grazers_firebreaks",
+    "measured": "hardest-grazed quarter burns 5.3% of years, lightest 4.7%",
+    "name": "Grazers make firebreaks",
+    "source": "Archibald et al. 2005 (Ecol Appl 15:96); Waldram et al. 2008 (Ecosystems 11:101)",
+    "status": "not_yet",
+    "test": "the hardest-grazed quarter of rain-fed grassland burns at most 0.7 times as often as the lightest-grazed quarter",
+    "written_by": null
+  },
+  {
+    "fired": false,
+    "group": "now",
+    "key": "grazing_lawns",
+    "measured": "0.96 times as tall, 1.06 times the protein, 12% the same ground as the year before",
+    "name": "Grazing lawns",
+    "source": "McNaughton 1984 (Am Nat 124:863); Hempson et al. 2015 (Science 350:1056)",
+    "status": "not_yet",
+    "test": "the hardest-grazed tenth of grassland (second half of the run) is 0.8 times as tall as the rest or less, 1.1 times as rich in protein or more, and 30% of it is the same ground as the year before",
+    "written_by": null
+  },
+  {
+    "fired": false,
+    "group": "now",
+    "key": "shrub_encroachment",
+    "measured": "woody cover -18.9 points on the hardest-grazed quarter, -18.1 on the lightest",
+    "name": "Bushes thicken under heavy grazing",
+    "source": "Roques, O'Connor & Watkinson 2001 (J Appl Ecol 38:268); van Auken 2009 (J Environ Manage 90:2931)",
+    "status": "not_yet",
+    "test": "woody cover on the hardest-grazed quarter of rain-fed ground gains 3 points or more over the lightest-grazed quarter during the run",
+    "written_by": null
+  },
+  {
+    "fired": true,
+    "group": "now",
+    "key": "fire_free_recruitment",
+    "measured": "599 cells gained trees; 33% of them never burned, against 22% of the land",
+    "name": "Trees come up in fire-free gaps",
+    "source": "Higgins, Bond & Trollope 2000 (J Ecol 88:213)",
+    "status": "written_in",
+    "test": "ground that gained a tenth of tree cover is 1.2 times as likely as the land as a whole to have never burned",
+    "written_by": "fire burns back any tree younger than its kind's fire_escape_years (plants.rs, Traits::fire_escape_years), so trees gaining where fire stays away follows from that one rule"
+  },
+  {
+    "fired": true,
+    "group": "now",
+    "key": "mound_islands",
+    "measured": "28.60 g N/m² on mounds, 1.10 around",
+    "name": "Termite mounds are fertile islands",
+    "source": "Pringle et al. 2010 (PLoS Biol 8:e1000377); Sileshi et al. 2010 (Agric Ecosyst Environ 135:16)",
+    "status": "written_in",
+    "test": "1.3 times the given-back nitrogen on mounds as around them",
+    "written_by": "termites carry what they forage home to the mound's soil (fields.rs, termites_month)"
+  },
+  {
+    "fired": null,
+    "group": "brains",
+    "key": "herds_form",
+    "measured": "every animal comes onto the land in a group and moves with it",
+    "name": "Herds form",
+    "source": "Hamilton 1971 (J Theor Biol 31:295); Fryxell et al. 2007 (Nature 449:1041)",
+    "status": "written_in",
+    "test": "none yet: needs animals that move on their own",
+    "written_by": "the stand-in group rule: animals arrive and move as groups (animals/mod.rs, Group); no animal chooses to join"
+  },
+  {
+    "fired": true,
+    "group": "brains",
+    "key": "water_danger",
+    "measured": "99 kills (73 at the water); 6.5 times the rate per hectare at the water",
+    "name": "Waterholes are dangerous",
+    "source": "Hopcraft, Sinclair & Packer 2005 (J Anim Ecol 74:559); Valeix et al. 2009 (Ecology 90:23)",
+    "status": "waits_for_brains",
+    "test": "kills by land hunters per hectare within 40 m of water twice those elsewhere, from 5 kills or more",
+    "written_by": null
+  },
+  {
+    "fired": false,
+    "group": "brains",
+    "key": "piosphere",
+    "measured": "grass 0.033 kg/m² near water, 0.026 far; grazing 7.1 times as hard near",
+    "name": "Bare rings around water",
+    "source": "Lange 1969 (J Range Manage 22:396); Andrew 1988 (Trends Ecol Evol 3:336)",
+    "status": "waits_for_brains",
+    "test": "in dry months, grass within 40 m of water is 0.8 times that beyond 120 m or less, and grazing 1.5 times as hard",
+    "written_by": null
+  },
+  {
+    "fired": false,
+    "group": "brains",
+    "key": "grazers_on_mounds",
+    "measured": "0.92 times the grazing on mounds as around",
+    "name": "Grazers gather on mounds",
+    "source": "Mobæk et al. 2005 (J Zool 267:97); Davies et al. 2016 (Ecography 39:1)",
+    "status": "waits_for_brains",
+    "test": "grazing per m² on mounds 1.3 times that around them",
+    "written_by": null
+  }
+]

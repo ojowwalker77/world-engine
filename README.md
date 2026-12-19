@@ -4,6 +4,23 @@ Every balance report CI makes on main (`we-headless --report --check`), newest f
 Each run's numbers are one line of `runs.jsonl`; the report itself is kept under `runs/`
 whenever its numbers differ from the last one kept. Written by `scripts/sim_history.py`.
 
+## 2026-12-19 06:15 · d9b2617 · Succulents draw a fifth of the water, and the candelabra keeps to its own climate (#86)
+
+Seed 3, rift floor, 20 years (0.2 years a second). Checks: 10 ok, 1 known failures. Warnings: 1.
+
+Changed since the run before:
+
+- checks: fire 4.86 → 8.06, termite mounds 15.6 → 14.5, woody cover 60.8 → 44.9
+- plants: acacia 29 → 32.6, fever_tree 8.7 → 7.4, red_oat_grass 1.6 → 3.1, guinea_grass 4.8 → 5.8, croton 3.1 → 4.2, toothbrush_bush 25.7 → 24.4, raisin_bush 4 → 5.7, aloe 0.3 → 0.2, sansevieria 0.4 → 0.3, commiphora 0.6 → 9.1, candelabra 18.6 → 0, doum_palm 2 → 1.8, sycamore_fig 2 → 0.7, desert_date 9.1 → 9.8
+- animals: impala 1.11 → 0.82
+
+Numbers:
+
+- checks: rain 114, drought 13.2, lightning 4.73, fire 8.06, termite mounds 14.5, woody cover 44.9, grass 0.388, plant-eaters 80.2, animal budget 0, food budget 0, life settles 1 (known)
+- plants, % of the land in the last year: grass 0.0, reed 11.0, shrub 0.0, oak 0.0, willow 0.0, acacia 32.6, fever_tree 7.4, red_oat_grass 3.1, star_grass 0.2, guinea_grass 5.8, wire_grass 23.5, salt_grass 5.0, sedge 5.0, papyrus 0.4, sodom_apple 0.0, leleshwa 0.0, croton 4.2, toothbrush_bush 24.4, raisin_bush 5.7, aloe 0.2, sansevieria 0.3, whistling_thorn 0.2, commiphora 9.1, candelabra 0.0, doum_palm 1.8, sycamore_fig 0.7, desert_date 9.8
+- animals on the land, mean: zebra 0.44, wildebeest 0.83, buffalo 0.28, gazelle 0.67, impala 0.82, giraffe 0.05, warthog 0.23, elephant 0.04, hippo 0.01, lion 0.04, leopard 0.03, cheetah 0.01, wild dog 0.01, hyena 0.11, jackal 0.13, baboon 0.5, vulture 0.0, flamingo 0.0, crocodile 0.04
+- report: [runs/2026-12-19-d9b2617](runs/2026-12-19-d9b2617/report.md), [CI run](https://github.com/ojowwalker77/world-engine/actions/runs/50453291519)
+
 ## 2026-12-19 05:42 · 8899864 · Wet and dry years, and grass that grows its leaf from the season's water (#83)
 
 Seed 3, rift floor, 20 years (0.3 years a second). Checks: 10 ok, 1 known failures. Warnings: 1.
