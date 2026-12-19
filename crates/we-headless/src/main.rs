@@ -23,6 +23,11 @@
 //! `--years N`, measures what the sim made and ranks the seeds (`--jobs N` at a time, default 2);
 //! see `seeds.rs`.
 //!
+//! `--dice N` rolls other dice on the same land: the land stays as `--seed` made it, the
+//! weather, plants and animals take another course. `--spread DIR --runs N` lives the land N
+//! times with dice 0 to N-1 for `--years` and measures how different the worlds turn out
+//! (`--jobs N` at a time); see `spread.rs`.
+//!
 //! Prints the final tick, the world hash and one hash per plugin. Two runs with the same seed
 //! (or a run and the replay of its log) must print the same hashes on every machine.
 
@@ -32,18 +37,23 @@ use std::time::Instant;
 use we_core::prelude::*;
 use we_world::drift::Drift;
 use we_world::land::{Land, LandConfig, LandPlugin};
-use we_world::life::animals::{self, Animals, AnimalsPlugin};
+use we_world::life::animals::{self, AnimalBias, Animals, AnimalsPlugin};
 use we_world::life::plants::{self, Plants, PlantsConfig, PlantsPlugin};
-use we_world::weather::{Weather, WeatherPlugin};
+use we_world::weather::{Weather, WeatherBias, WeatherPlugin};
 
+mod emergence;
 mod health;
 mod map;
 mod report;
 mod seeds;
 mod sound;
+mod spread;
 
 struct Args {
     seed: u64,
+    dice: u64,
+    spread: Option<String>,
+    runs: u64,
     ticks: u64,
     drifters: u32,
     land: u32,
@@ -59,6 +69,7 @@ struct Args {
     sound: Option<String>,
     report: Option<String>,
     years: u32,
+    cut: Vec<String>,
     check: bool,
     seeds: Option<(u64, u64)>,
     survey: Option<String>,
@@ -68,6 +79,9 @@ struct Args {
 fn parse() -> Result<Args, String> {
     let mut a = Args {
         seed: 1,
+        dice: 0,
+        spread: None,
+        runs: 10,
         ticks: 1_000,
         drifters: 64,
         land: 128,
@@ -83,6 +97,7 @@ fn parse() -> Result<Args, String> {
         sound: None,
         report: None,
         years: 30,
+        cut: Vec::new(),
         check: false,
         seeds: None,
         survey: None,
@@ -93,6 +108,9 @@ fn parse() -> Result<Args, String> {
         let mut val = || it.next().ok_or(format!("{flag} needs a value"));
         match flag.as_str() {
             "--seed" => a.seed = val()?.parse().map_err(|e| format!("--seed: {e}"))?,
+            "--dice" => a.dice = val()?.parse().map_err(|e| format!("--dice: {e}"))?,
+            "--spread" => a.spread = Some(val()?),
+            "--runs" => a.runs = val()?.parse().map_err(|e| format!("--runs: {e}"))?,
             "--ticks" => a.ticks = val()?.parse().map_err(|e| format!("--ticks: {e}"))?,
             "--drifters" => a.drifters = val()?.parse().map_err(|e| format!("--drifters: {e}"))?,
             "--land" => a.land = val()?.parse().map_err(|e| format!("--land: {e}"))?,
@@ -112,6 +130,10 @@ fn parse() -> Result<Args, String> {
             "--sound" => a.sound = Some(val()?),
             "--report" => a.report = Some(val()?),
             "--check" => a.check = true,
+            "--bodies" => {
+                print!("{}", we_world::life::animals::body::table());
+                std::process::exit(0);
+            }
             "--seeds" => {
                 let v = val()?;
                 let (lo, hi) = v.split_once("..").ok_or("--seeds: write it A..B")?;
@@ -120,20 +142,80 @@ fn parse() -> Result<Args, String> {
             }
             "--survey" => a.survey = Some(val()?),
             "--jobs" => a.jobs = val()?.parse().map_err(|e| format!("--jobs: {e}"))?,
+            "--cut" => {
+                let c = val()?;
+                if !CUTS.contains(&c.as_str()) {
+                    return Err(format!("--cut: one of {}", CUTS.join(", ")));
+                }
+                a.cut.push(c)
+            }
             "--years" => a.years = val()?.parse().map_err(|e| format!("--years: {e}"))?,
             "-h" | "--help" => {
                 return Err("usage: we-headless [--seed N] [--ticks N] [--drifters N] \
-                            [--land N] [--valley] [--rift] [--rift-floor] [--plants YEARS] [--latitude DEG] [--upstream HA] [--map DIR] [--record FILE] [--replay FILE] [--sound DIR] [--report DIR [--years N] [--check]] [--seeds A..B --survey DIR [--jobs N]]"
+                            [--land N] [--valley] [--rift] [--rift-floor] [--plants YEARS] [--latitude DEG] [--upstream HA] [--map DIR] [--record FILE] [--replay FILE] [--sound DIR] [--report DIR [--years N] [--check] [--cut animals|fire|nutrients|deadwood|seeds]..] [--seeds A..B --survey DIR [--jobs N]] [--dice N] [--spread DIR [--runs N] [--years N] [--jobs N]] [--bodies]"
                     .into());
             }
             other => return Err(format!("unknown argument {other}")),
         }
     }
+    if a.check && !a.cut.is_empty() {
+        return Err("--check judges the whole world; leave out --cut".into());
+    }
     Ok(a)
 }
 
+/// Links that `--cut` can take out of the world, to see what the world does without them: run
+/// the same seed with and without, and the difference is what that link does.
+const CUTS: [&str; 5] = ["animals", "fire", "nutrients", "deadwood", "seeds"];
+
+/// Take the `cuts` out of `sim` from its first day on (the plants' spin-up keeps them).
+/// - animals: no group comes in over the edge, so nothing grazes, browses or hunts.
+/// - fire: fire never spreads, and no front comes in from beyond the map.
+/// - nutrients: dung, carcasses and ash give nothing back to the soil.
+/// - deadwood: dead trees and bushes vanish instead of lying to rot, burn and feed termites.
+/// - seeds: the seed animals swallow with fruit never comes out alive.
+fn cut(sim: &mut Sim<NoGame>, cuts: &[String]) {
+    let w = sim.world_mut();
+    for c in cuts {
+        match c.as_str() {
+            "animals" => {
+                if let Some(mut b) = w.get_resource_mut::<AnimalBias>() {
+                    b.arrivals = -1000;
+                }
+            }
+            "fire" => {
+                if let Some(mut b) = w.get_resource_mut::<WeatherBias>() {
+                    b.fire_spread = -1000;
+                }
+            }
+            "nutrients" => {
+                if let Some(mut p) = w.get_resource_mut::<Plants>() {
+                    p.returns = 0.0;
+                }
+            }
+            "seeds" => {
+                if let Some(mut p) = w.get_resource_mut::<Plants>() {
+                    p.seed_lives = 0.0;
+                    p.dropped.iter_mut().flatten().for_each(|v| *v = 0.0);
+                }
+            }
+            "deadwood" => {
+                if let Some(mut p) = w.get_resource_mut::<Plants>() {
+                    p.wood_falls = 0.0;
+                    p.wood.iter_mut().for_each(|w| *w = 0.0);
+                }
+            }
+            _ => unreachable!("checked in parse"),
+        }
+    }
+}
+
 fn build(seed: u64, a: &Args) -> Sim<NoGame> {
-    let mut b = SimBuilder::new(seed);
+    build_rolled(seed, a.dice, a)
+}
+
+fn build_rolled(seed: u64, dice: u64, a: &Args) -> Sim<NoGame> {
+    let mut b = SimBuilder::new(seed).dice(dice);
     if a.land > 0 {
         let mut config = if a.rift {
             LandConfig {
@@ -167,11 +249,14 @@ fn build(seed: u64, a: &Args) -> Sim<NoGame> {
             })
             .add_plugin(AnimalsPlugin);
     }
-    b.add_plugin(Drift {
-        initial: a.drifters,
-        ..Default::default()
-    })
-    .build()
+    let mut sim = b
+        .add_plugin(Drift {
+            initial: a.drifters,
+            ..Default::default()
+        })
+        .build();
+    cut(&mut sim, &a.cut);
+    sim
 }
 
 fn main() -> ExitCode {
@@ -186,6 +271,9 @@ fn main() -> ExitCode {
     if let Some(dir) = &args.survey {
         return survey(dir, &args);
     }
+    if let Some(dir) = &args.spread {
+        return spread(dir, &args);
+    }
 
     let started = Instant::now();
     let mut sim = if let Some(path) = &args.replay {
@@ -196,7 +284,7 @@ fn main() -> ExitCode {
                 return ExitCode::FAILURE;
             }
         };
-        let mut sim = build(log.header.seed, &args);
+        let mut sim = build_rolled(log.header.seed, log.header.dice, &args);
         if let Err(e) = sim.replay(&log) {
             eprintln!("replay failed: {e}");
             return ExitCode::FAILURE;
@@ -209,7 +297,8 @@ fn main() -> ExitCode {
         }
         let mut sim = build(args.seed, &args);
         let name = land_name(&args);
-        let (r, start, end) = report::run(&mut sim, args.years, name);
+        let (mut r, start, end) = report::run(&mut sim, args.years, name);
+        r.cut = args.cut.clone();
         if let Err(e) = report::write(dir, &r, &start, &end) {
             eprintln!("{dir}: {e}");
             return ExitCode::FAILURE;
@@ -332,6 +421,9 @@ fn main() -> ExitCode {
 
     let ticks = sim.tick().0;
     println!("seed      {}", sim.seed());
+    if sim.dice() != 0 {
+        println!("dice      {}", sim.dice());
+    }
     println!("tick      {ticks}");
     println!("hash      {:016x}", sim.state_hash());
     if let Some(w) = sim.world().get_resource::<Weather>() {
@@ -468,5 +560,45 @@ fn survey(dir: &str, args: &Args) -> ExitCode {
     for (k, r) in ranked.iter().take(5).enumerate() {
         println!("  {}. seed {:<6} total {:.0}", k + 1, r.seed.seed, r.total);
     }
+    ExitCode::SUCCESS
+}
+
+/// `--spread DIR --runs N`: the same land lived N times with other dice. See `spread.rs`.
+fn spread(dir: &str, args: &Args) -> ExitCode {
+    if args.land == 0 || args.runs == 0 {
+        eprintln!("--spread needs a land (--land N) and --runs of 1 or more");
+        return ExitCode::from(2);
+    }
+    let started = Instant::now();
+    let name = land_name(args);
+    let make = |dice| build_rolled(args.seed, dice, args);
+    let (runs, first) = spread::run_all(args.runs, args.years, name, &make, args.jobs);
+    let s = spread::summarize(runs, &first);
+    if let Err(e) = spread::write(dir, &s) {
+        eprintln!("{dir}: {e}");
+        return ExitCode::FAILURE;
+    }
+    println!(
+        "spread    {dir}/spread.md ({} runs x {} years, {:.0}s): {}",
+        s.runs.len(),
+        args.years,
+        started.elapsed().as_secs_f64(),
+        s.verdict.name()
+    );
+    for m in &s.measures {
+        println!(
+            "  {:<14} yearly CV {:>5.1}%  memory {:>5.2}  {}: {}",
+            m.key,
+            m.yearly_cv,
+            m.memory,
+            m.verdict.name(),
+            m.why
+        );
+    }
+    println!(
+        "  map            {:.1}% of the land has the same leading plant ({})",
+        s.map_agreement,
+        s.map_verdict.name()
+    );
     ExitCode::SUCCESS
 }

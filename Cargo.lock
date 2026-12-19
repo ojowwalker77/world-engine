@@ -1214,6 +1214,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "we-train"
+version = "0.1.0"
+dependencies = [
+ "rayon",
+ "we-core",
+ "we-world",
+]
+
+[[package]]
 name = "we-view"
 version = "0.1.0"
 dependencies = [

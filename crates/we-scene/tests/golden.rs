@@ -74,9 +74,12 @@ fn hash(scene: &Scene, h: &History) -> String {
 
 #[test]
 fn golden_look() {
-    // Seed 6: its two years hold a flood, lightning, a fire and dust (seed 5 lost its fire when
-    // fires began to run at their real speed).
-    let (scene, h) = run(6, 720);
+    // Seed 1: its two years hold a flood, lightning, a fire and dust (seed 5 lost its fire when
+    // fires began to run at their real speed, seed 6 its lightning when strikes began to follow
+    // the land's area: this 190 m patch gets one about every other year; seed 14 its lightning
+    // when fires got dice of their own, which reshuffled the sky's; seed 27 its lightning when
+    // half years began to run wet or dry).
+    let (scene, h) = run(1, 720);
     // The run has to hold the weather whose looks this guards.
     let has = |f: &dyn Fn(&WeatherEvent) -> bool| h.days.iter().any(|d| d.events.iter().any(f));
     assert!(
@@ -116,4 +119,17 @@ fn golden_look() {
 // trees), the ground layer and its greenness count every ground kind, each cell stands its
 // commonest bush and its commonest tree, and the plants' new fits and shading moved growth; a kind that
 // is not on a cell and cannot take there skips its dice.
-const GOLDEN_LOOK: &str = "60786f668ee7214a";
+// Then lightning began to strike in proportion to the land's area, and the run moved to seed 14
+// to keep a strike in it.
+// Then the plants' spin-up began to take the weather's own rain spells and fires, plants to
+// grow only as fast as the water they get, a sward to hold back bush and tree seedlings, and
+// aloes to grow at a succulent's slow pace.
+// Then dung, carcasses and the ash of fires began to give nutrients back to the soil, and
+// grass on rich ground to carry more leaf.
+// Then dead trees and bushes began to lie as dead wood that rots, feeds termites and fires,
+// and gives its nutrients back to the soil.
+// Then fires got dice of their own, apart from the sky's (and the guard moved to seed 27).
+// Then whole half years began to run wet or dry, and the grass to carry a season's leaf grown
+// with its water (so its fuel and food swing with the rain); the guard moved to seed 1.
+// Then the grass leaf began to grow from the water each cell's soil takes in.
+const GOLDEN_LOOK: &str = "030be21e7b014321";

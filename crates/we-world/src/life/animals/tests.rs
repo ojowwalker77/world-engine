@@ -122,7 +122,7 @@ fn grazing_crops_the_grass_under_each_animal() {
         &h,
         &mut p,
         &mut Fields::new(h.n * h.n),
-        &z,
+        &mut z,
         1.0,
         &mut touched,
     );
@@ -156,7 +156,7 @@ fn elephants_break_grown_trees_gazelles_only_reach_saplings() {
         p.cover[Kind::Shrub as usize][i] = 0;
         p.dry[i] = 255;
         let t = s.traits();
-        let an = Animal {
+        let mut an = Animal {
             id: 0,
             species: s,
             sex: Sex::Female,
@@ -165,11 +165,15 @@ fn elephants_break_grown_trees_gazelles_only_reach_saplings() {
             mother: u32::MAX,
             x,
             y,
+            dir: (1.0, 0.0),
+            speed: 0.0,
+            spent_m: 0.0,
             energy: 1.0,
             water: 5.0,
             tired: 0.0,
             carrying: 0,
             last_birth: u32::MAX,
+            gut: [0.0; CARRIED.len()],
         };
         let mut touched = Vec::new();
         for _ in 0..6 {
@@ -177,7 +181,7 @@ fn elephants_break_grown_trees_gazelles_only_reach_saplings() {
                 &h,
                 &mut p,
                 &mut Fields::new(h.n * h.n),
-                &an,
+                &mut an,
                 1.0,
                 &mut touched,
             );
@@ -399,6 +403,51 @@ fn mothers_give_birth_to_young_that_follow_them() {
 }
 
 #[test]
+fn every_animal_walks_on_its_own_legs() {
+    // Hour by hour no animal gets farther than its body could carry it, none stands on ground
+    // its kind cannot stand on, and no group's members sit in one heap.
+    let mut s = rift(3);
+    s.world_mut().resource_mut::<AnimalBias>().arrivals = 200_000;
+    let mut last: std::collections::BTreeMap<u32, (f32, f32)> = Default::default();
+    let mut moves = 0;
+    for _ in 0..24 * 15 {
+        s.run(1);
+        let land = s.world().resource::<Land>();
+        let m = s.world().resource::<Weather>().month as usize % 12;
+        let a = s.world().resource::<Animals>();
+        for an in a.list.iter().filter(|an| !an.species.flies()) {
+            let l = body::Locomotion::sized(an.species, an.mass_share());
+            if let Some(&(x, y)) = last.get(&an.id) {
+                let d = ((an.x - x).powi(2) + (an.y - y).powi(2)).sqrt();
+                assert!(
+                    d <= l.top() * HOUR_S + 1.0,
+                    "{} went {d} m in an hour",
+                    an.species.name()
+                );
+                assert!(an.speed <= l.top() + 1e-3);
+                moves += (d > 0.5) as u32;
+            }
+            let (n, cm) = (land.size(), land.config.cell_m as f32);
+            let c = |v: f32| ((v / cm) as usize).min(n - 1);
+            let i = c(an.y) * n + c(an.x);
+            assert!(
+                walkable(land, an.species, i, m),
+                "{} stands where it cannot: cell {i} month {m} deep {} slope {} was {:?} now {:?} doing {:?} age {}",
+                an.species.name(),
+                land.water.level[i][m],
+                land.slope(i),
+                last.get(&an.id),
+                (an.x, an.y),
+                a.doing_of(an),
+                an.age_days
+            );
+        }
+        last = a.list.iter().map(|an| (an.id, (an.x, an.y))).collect();
+    }
+    assert!(moves > 100, "only {moves} moves");
+}
+
+#[test]
 fn same_seed_same_animals() {
     let run = |seed| {
         let mut s = rift(seed);
@@ -608,13 +657,24 @@ fn flamingos_fly_to_soda_water_and_filter_its_bloom() {
     assert!(before > 0.0, "no bloom");
     let side = s.world().resource::<Land>().size() as f32 * 4.0;
     let gid = put(&mut s, Species::Flamingo, 200, -side / 2.0 + 2.0, 0.0);
-    s.run(24 * 3);
+    let n = s.world().resource::<Land>().size();
+    // Hours the flock stood on the soda water. It flies in, works the bloom cell by cell, and
+    // goes off now and then to drink fresh water, so count the hours, not one moment.
+    let mut on_lake = 0;
+    for _ in 0..72 {
+        s.run(1);
+        let a = s.world().resource::<Animals>();
+        let g = a.group(gid).expect("flamingos gone");
+        if cells.contains(&(((g.y / 4.0) as usize) * n + (g.x / 4.0) as usize)) {
+            on_lake += 1;
+        }
+    }
+    assert!(
+        on_lake >= 36,
+        "flamingos on the soda water only {on_lake} of 72 hours"
+    );
+    assert!(bloom(&s) < before, "the bloom was not filtered");
     let a = s.world().resource::<Animals>();
-    let g = a.group(gid).expect("flamingos gone");
-    let land = s.world().resource::<Land>();
-    let n = land.size();
-    let at = ((g.y / 4.0) as usize) * n + (g.x / 4.0) as usize;
-    assert!(cells.contains(&at), "flamingos not on the soda water");
     let fed: f32 = a
         .list
         .iter()
@@ -643,8 +703,13 @@ fn a_crocodile_keeps_to_deep_water_and_lives_on_its_fish() {
         let a = s.world().resource::<Animals>();
         let g = a.group(gid).expect("crocodile gone");
         let at = ((g.y / 4.0) as usize) * n + (g.x / 4.0) as usize;
+        // In the water, or basking on the bank right by it.
+        let (x, y) = ((at % n) as i32, (at / n) as i32);
+        let by_water = cells
+            .iter()
+            .any(|&i| ((i % n) as i32 - x).abs() <= 1 && ((i / n) as i32 - y).abs() <= 1);
         assert!(
-            cells.contains(&at),
+            by_water,
             "crocodile left the water: {:?} on day {}",
             g.doing,
             s.world().resource::<Weather>().day
@@ -659,7 +724,7 @@ fn a_crocodile_keeps_to_deep_water_and_lives_on_its_fish() {
 #[test]
 fn a_crocodile_strikes_only_at_the_waters_edge() {
     let mut s = rift(3);
-    let cells = lake(&mut s, 4, 150, 10);
+    lake(&mut s, 4, 150, 10);
     put(&mut s, Species::Crocodile, 2, 0.0, 0.0);
     // Impala come to drink at the lake; others graze well back from it.
     put(&mut s, Species::Impala, 20, 20.0, 0.0);
@@ -672,21 +737,137 @@ fn a_crocodile_strikes_only_at_the_waters_edge() {
         for e in &a.yesterday_events {
             if let AnimalEvent::Hunted {
                 hunter: Species::Crocodile,
+                cell,
                 ..
-            } = e
+            } = *e
             {
                 strikes += 1;
+                // Where it struck is at the water's edge: the lake, or the land's own water
+                // the crocodile swam along from it.
+                let (cx, cy) = ((cell as usize % n) as i32, (cell as usize / n) as i32);
+                let land = s.world().resource::<Land>();
+                let near = (-1..=1).any(|dy| {
+                    (-1..=1).any(|dx| {
+                        let (x, y) = (cx + dx, cy + dy);
+                        x >= 0
+                            && y >= 0
+                            && (x as usize) < n
+                            && (y as usize) < n
+                            && land.water.level[y as usize * n + x as usize]
+                                .iter()
+                                .any(|&l| l > 0)
+                    })
+                });
+                assert!(near, "a strike away from the water at {cx},{cy}");
             }
-        }
-        // Whatever they killed lies at the water's edge.
-        for c in &a.carcasses {
-            let (cx, cy) = ((c.x / 4.0) as i32, (c.y / 4.0) as i32);
-            let near = cells.iter().any(|&i| {
-                let (x, y) = ((i % n) as i32, (i / n) as i32);
-                (x - cx).abs() <= 1 && (y - cy).abs() <= 1
-            });
-            assert!(near, "a kill away from the water");
         }
     }
     assert!(strikes > 0, "the crocodiles never struck");
+}
+
+#[test]
+fn termites_carry_what_they_eat_home_and_their_mounds_grow_rich() {
+    let s = rift(3);
+    let land = s.world().resource::<Land>();
+    let (n, cell_m) = (land.size(), land.config.cell_m as f32);
+    let a = s.world().resource::<Animals>();
+    let f = &a.fields;
+    assert!(!f.mounds.is_empty(), "no termite mounds on the rift floor");
+    // Colonies keep each other off: no two mounds closer than 60 m.
+    for (k, m) in f.mounds.iter().enumerate() {
+        for o in &f.mounds[k + 1..] {
+            let (a, b) = (m[0] as usize, o[0] as usize);
+            let dx = (a % n) as f32 - (b % n) as f32;
+            let dy = (a / n) as f32 - (b / n) as f32;
+            let d = (dx * dx + dy * dy).sqrt() * cell_m;
+            assert!(d >= 59.9, "mounds {d:.0} m apart");
+        }
+    }
+    // The world opened settled, so the mounds already hold what their termites brought home.
+    let p = s.world().resource::<Plants>();
+    let (mut on, mut on_n, mut around, mut around_n) = (0.0, 0, 0.0, 0);
+    for i in 0..n * n {
+        if f.home[i] == fields::NO_MOUND {
+            continue;
+        }
+        if f.on_mound(i) {
+            on += p.rich[i] as f64;
+            on_n += 1;
+        } else {
+            around += p.rich[i] as f64;
+            around_n += 1;
+        }
+    }
+    let (on, around) = (on / on_n as f64, around / around_n.max(1) as f64);
+    assert!(
+        on > around * 3.0,
+        "mounds {on:.2} g N per m², around them {around:.2}"
+    );
+}
+
+#[test]
+fn an_elephant_eats_fruit_and_passes_the_seed_somewhere_else() {
+    let s = rift(3);
+    let land = s.world().resource::<Land>().clone();
+    let weather = s.world().resource::<Weather>().clone();
+    let mut p = s.world().resource::<Plants>().clone();
+    let h = Hour {
+        land: &land,
+        weather: &weather,
+        hour: 9,
+        month: 0,
+        day: 0,
+        wet_month: true,
+        n: land.size(),
+        cell_m: land.config.cell_m as f32,
+    };
+    let n = land.size();
+    let (here, there) = ((n / 2) * n + n / 2, (n / 2) * n + n / 2 + 20);
+    let c = plants::carried_slot(Kind::DesertDate).unwrap();
+    p.cover[Kind::DesertDate as usize][here] = FULL / 2;
+    p.age[Kind::DesertDate as usize][here] = 40 * 360;
+    p.fruit[c][here] = 0.2;
+    p.dropped[c][there] = 0.0;
+    let (x, y) = h.centre(here);
+    let t = Species::Elephant.traits();
+    let mut an = Animal {
+        id: 0,
+        species: Species::Elephant,
+        sex: Sex::Female,
+        age_days: (t.grown_years * 400.0) as u32,
+        group: 0,
+        mother: u32::MAX,
+        x,
+        y,
+        dir: (1.0, 0.0),
+        speed: 0.0,
+        energy: 1.0,
+        water: 5.0,
+        tired: 0.0,
+        carrying: 0,
+        last_birth: u32::MAX,
+        gut: [0.0; CARRIED.len()],
+        spent_m: 0.0,
+    };
+    let mut touched = Vec::new();
+    graze(
+        &h,
+        &mut p,
+        &mut Fields::new(n * n),
+        &mut an,
+        1.0,
+        &mut touched,
+    );
+    let ate = an.gut[c];
+    assert!(ate > 0.0, "the elephant ate no fruit");
+    assert!(p.fruit[c][here] < 0.2, "the fruit is still hanging");
+    // A day's walk on, the seed comes out in its dung.
+    for _ in 0..24 {
+        pass_seed(&mut an, &mut p, there);
+    }
+    assert!(
+        p.dropped[c][there] > ate * 0.3,
+        "{} of {ate} passed",
+        p.dropped[c][there]
+    );
 }

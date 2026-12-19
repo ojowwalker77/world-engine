@@ -358,7 +358,8 @@ pub const TRAITS: [Traits; SPECIES] = [
         birth_kg: 30.0,
         shoulder_m: 1.3,
         walk_kmh: 5.0,
-        run_kmh: 64.0,
+        // Top speed: fastest of 7 collared wild zebras, 13.8 m/s (Wilson et al. 2018).
+        run_kmh: 50.0,
         run_s: 120.0,
         defence: 0.2,
         group: (5, 20),
@@ -474,7 +475,8 @@ pub const TRAITS: [Traits; SPECIES] = [
         kg: 50.0,
         birth_kg: 5.0,
         shoulder_m: 0.9,
-        run_kmh: 80.0,
+        // Top speed: fastest of 7 collared wild impala, 17.7 m/s (Wilson et al. 2018).
+        run_kmh: 64.0,
         run_s: 40.0,
         group: (10, 40),
         share: 0.05,
@@ -579,7 +581,8 @@ pub const TRAITS: [Traits; SPECIES] = [
         birth_kg: 110.0,
         shoulder_m: 3.0,
         walk_kmh: 5.0,
-        run_kmh: 40.0,
+        // Top speed: fastest measured, 6.8 m/s (Hutchinson et al. 2003).
+        run_kmh: 25.0,
         run_s: 120.0,
         defence: 0.95,
         group: (4, 20),
@@ -653,7 +656,8 @@ pub const TRAITS: [Traits; SPECIES] = [
         birth_kg: 1.5,
         shoulder_m: 1.1,
         walk_kmh: 4.0,
-        run_kmh: 58.0,
+        // Top speed: fastest of 9 collared wild lions, 20.6 m/s (Wilson et al. 2018).
+        run_kmh: 74.0,
         run_s: 15.0,
         group: (2, 8),
         share: 0.8,
@@ -726,7 +730,8 @@ pub const TRAITS: [Traits; SPECIES] = [
         birth_kg: 0.3,
         shoulder_m: 0.8,
         walk_kmh: 3.0,
-        run_kmh: 104.0,
+        // Top speed: fastest of 5 collared wild cheetahs, 23.8 m/s (Wilson et al. 2018).
+        run_kmh: 86.0,
         run_s: 20.0,
         group: (1, 3),
         share: 0.04,
