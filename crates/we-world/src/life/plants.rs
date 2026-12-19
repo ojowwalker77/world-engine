@@ -49,6 +49,16 @@ const GALE_PATCH: usize = 3;
 const SPIN_UP_GALE_ODDS: u32 = 40;
 /// How hard a spin-up gale blows, m/s.
 const SPIN_UP_GALE_MS: u32 = 22;
+/// In cold country, the canopy closes fully only on soil this deep (cm) ...
+const CLOSED_WOOD_SOIL_CM: f64 = 130.0;
+/// ... and stays an open wood of [`OPEN_WOOD_CAP`] on soil this thin.
+const OPEN_WOOD_SOIL_CM: f64 = 30.0;
+/// The most an open wood's canopy closes on thin, dry ground.
+const OPEN_WOOD_CAP: f64 = 0.25;
+/// A water table within this (cm) keeps the ground moist enough for a closed wood ...
+const CLOSED_WOOD_TABLE_CM: f64 = 150.0;
+/// ... and one deeper than this leaves it dry: half the extra canopy.
+const OPEN_WOOD_TABLE_CM: f64 = 400.0;
 const UNDERSTOREY: f64 = 0.25;
 /// Cured grass that carries a fire as well as any, kg of dry matter per m² (a knee-high sward).
 const FINE_FUEL_KG_M2: f64 = 0.3;
@@ -2023,6 +2033,9 @@ pub(crate) struct Site {
     /// Cold country (a yearly mean under [`COLD_TENTHS_C`]): winter gales throw its trees in
     /// patches, and its gales come in the spin-up too.
     cold: bool,
+    /// How far each cell's canopy can close (0..1). In cold country thin soil over the rock
+    /// and dry ground carry only an open wood; deep, moist soil carries a closed one.
+    canopy_cap: Vec<f32>,
 }
 
 /// Water that gets into the soil out of `arrives`, given how full the root zone is (0..1).
@@ -2118,6 +2131,16 @@ fn site(land: &Land) -> Site {
             t.iter().map(|&v| v as f64).sum::<f64>() / (t.len().max(1) as f64)
                 < COLD_TENTHS_C as f64
         },
+        canopy_cap: (0..n)
+            .map(|i| {
+                if land.climate.temp[i] >= COLD_TENTHS_C {
+                    return 1.0;
+                }
+                let deep = smooth(OPEN_WOOD_SOIL_CM, CLOSED_WOOD_SOIL_CM, s.depth[i] as f64);
+                let moist = smooth(CLOSED_WOOD_TABLE_CM, OPEN_WOOD_TABLE_CM, w.table[i] as f64);
+                (OPEN_WOOD_CAP + (1.0 - OPEN_WOOD_CAP) * deep * (1.0 - 0.5 * moist)) as f32
+            })
+            .collect(),
         reach: std::array::from_fn(|k| {
             let t = &TRAITS[k];
             (0..n)
@@ -2552,7 +2575,7 @@ impl Plants {
                         continue;
                     }
                     let (light, room) = match t.layer {
-                        Layer::Canopy => (1.0, 1.0 - canopy),
+                        Layer::Canopy => (1.0, s.canopy_cap[i] as f64 - canopy),
                         Layer::Shrub => (1.0 - 0.75 * canopy, 1.0 - shrub),
                         Layer::Ground => {
                             ((1.0 - 0.75 * canopy) * (1.0 - 0.6 * shrub), 1.0 - ground)
@@ -2598,7 +2621,13 @@ impl Plants {
                         WATER_FOR_FULL_GROWTH,
                         wetness.max(s.reach[k as usize][i] as f64),
                     );
-                    let grow = t.growth * vigor * paid * c * room.max(0.0);
+                    // A canopy grown past what its ground carries thins back.
+                    let room = if t.layer == Layer::Canopy {
+                        room.max(-0.5)
+                    } else {
+                        room.max(0.0)
+                    };
+                    let grow = t.growth * vigor * paid * c * room;
                     // Dying: old age, plus fast when the place cannot keep it (dry spells only
                     // stall the grasses that cure, which wait as seed and roots for rain).
                     let failing = if t.cures {
