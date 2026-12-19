@@ -1,6 +1,7 @@
 // The corner's ground: grass tops speckled in a few tones, cut-stone ledge faces with moss on
 // their lips, a pebbly brook bed, and soil on the cut sides of the block.
 shader_type spatial;
+uniform bool painted = false;
 render_mode cull_back, specular_disabled;
 #include "res://corner/look.gdshaderinc"
 #include "res://corner/pixel.gdshaderinc"
@@ -245,13 +246,14 @@ vec3 grass_top(vec3 c) {
 	// flicker. From farther off the grass reads by its clumps instead.
 	vec2 t = floor(px_snap(wp.xz, 0.05) / max(0.05, px_m));
 	float n = hash(t);
-	float speck = 0.14 * resolves(0.1);
+	float speck = (painted ? 0.035 : 0.14) * resolves(0.1);
 	float patch = vnoise(wp.xz * 0.45) * 0.65 + vnoise(wp.xz * 1.7) * 0.35;
 	vec3 base = mix(dry_grass, lush_grass, clamp(c.g * 1.1 - 0.05, 0.0, 1.0));
 	base = mix(base, gold, smoothstep(0.55, 0.8, patch) * 0.55);
 	base = mix(base, deep_grass, smoothstep(0.42, 0.2, patch) * 0.5 + c.b * 0.35);
 	// The same clumps the blades standing here are drawn with (corner/tuft.gdshader).
-	vec3 col = base * grass_clump(wp.xz, 0.45);
+	if (painted) base = mix(base, mix(vec3(0.82,0.64,0.28),vec3(0.52,0.63,0.26),c.g),0.52);
+	vec3 col = base * grass_clump(wp.xz, painted ? 1.1 : 0.45);
 	col *= n < 0.33 ? 1.0 - speck : (n < 0.8 ? 1.0 : 1.0 + speck * 0.85);
 	// Bare ground where the grass is thin: the sim's soil, or its rock where soil is thin,
 	// in the grain of its soil kind.
@@ -282,6 +284,35 @@ void fragment() {
 		vec2 t = floor(px_snap(wp.xz, 0.12) / 0.12);
 		float n = hash(t);
 		col = bed * (0.8 + 0.4 * n);
+		if (painted) {
+			// Gravel settles in irregular pockets. The two nearest centres give
+			// each pebble a different outline and a dark seam with its neighbours.
+			vec2 q = px_snap(wp.xz, 0.035) * 3.4;
+			q += 0.62 * vec2(vnoise(q*0.54), vnoise(q*0.47+8.9));
+			float nearest = 9.0;
+			float second = 9.0;
+			float grain = 0.0;
+			vec2 delta = vec2(0.0);
+			for (int j = -1; j <= 1; j++) {
+				for (int i = -1; i <= 1; i++) {
+					vec2 cell = floor(q) + vec2(float(i),float(j));
+					vec2 d = q - cell - (0.08 + 0.84 * hash2(cell));
+					float dist = dot(d,d);
+					if (dist < nearest) {
+						second = nearest;
+						nearest = dist;
+						delta = d;
+						grain = hash(cell + 31.0);
+					} else {
+						second = min(second, dist);
+					}
+				}
+			}
+			float rim = smoothstep(0.018,0.17,second-nearest);
+			vec3 gravel = mix(bed,vec3(0.86,0.76,0.46),grain);
+			float shoulder = 0.86 - 0.38*delta.y - 0.28*nearest;
+			col = mix(bed*0.56,gravel*shoulder,rim*resolves(0.24));
+		}
 	} else if (kind < 0.6) {
 		// A dry stream bed: pale gravel and cobbles of the ground around.
 		vec2 t = floor(px_snap(wp.xz, 0.1) / 0.1);
