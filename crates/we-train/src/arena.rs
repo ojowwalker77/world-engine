@@ -208,10 +208,16 @@ struct Carcass {
 }
 
 /// Whether `hunter` takes `prey` at all (it is in its range of prey weights).
-fn hunts(hunter: Species, prey: &Animal) -> bool {
+pub fn hunts(hunter: Species, prey: &Animal) -> bool {
     let t = hunter.traits();
     let kg = prey.mass();
-    t.meat > 0.0 && kg >= t.prey_kg.0 && kg <= t.prey_kg.1 && prey.species != hunter
+    // As in the world: hunters take plant-eaters in their size range, never other hunters
+    // or birds of the sky.
+    t.meat > 0.0
+        && kg >= t.prey_kg.0
+        && kg <= t.prey_kg.1
+        && !prey.species.is_hunter()
+        && !prey.species.soars()
 }
 
 fn dist(a: &Animal, b: &Animal) -> f32 {
