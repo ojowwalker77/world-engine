@@ -482,10 +482,11 @@ pub fn warnings(r: &Report) -> Vec<Warning> {
         // land; they are held against what mothers of the kind can bear: a litter of the most
         // young every spacing of births for every animal-year on the land (half of them
         // female, so this is twice the most there could be).
-        // Under an animal-year on the land, one litter born on a short visit says nothing.
+        // Under an animal-year on the land, one litter born on a short visit says nothing; and a
+        // mother may come in already carrying, so one litter more is allowed.
         let animal_years = on_land * years as f64;
         if born > 0 && animal_years >= 1.0 {
-            let most = t.litter.1 as f64 / t.interbirth_years * animal_years;
+            let most = t.litter.1 as f64 * (animal_years / t.interbirth_years + 1.0);
             if born as f64 > most {
                 warn(
                     name,
