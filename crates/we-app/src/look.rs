@@ -486,6 +486,7 @@ mod tests {
             seed: 5,
             land: 48,
             days: 120,
+            ..WorldSpec::default()
         })
     }
 
