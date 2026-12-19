@@ -958,6 +958,14 @@ pub fn temp_at(weather: &Weather, hour: u32) -> f32 {
     (weather.temperature + DAY_CURVE[hour as usize % 24]) as f32 / 10.0
 }
 
+/// The ground on cell `i` in month `m` as a body meets it: its height and the water on it.
+pub fn ground_at(land: &Land, m: usize, i: usize) -> body::Ground {
+    body::Ground {
+        height_m: land.height_m(i) as f32,
+        depth_m: land.water.level[i][m] as f32 / 100.0,
+    }
+}
+
 /// How far over its comfort the air pushes a kind, 0..1: nothing at its `heat_c`, all at 5 °C
 /// above it.
 pub fn heat_load(t: &Traits, temp_c: f32) -> f32 {
@@ -1364,13 +1372,7 @@ fn walk(h: &Hour, g: &Group, a: &mut Animal, members: usize) -> Effort {
     let l = Locomotion::sized(a.species, a.mass_share());
     let ok = |x: f32, y: f32| walkable(h.land, a.species, h.cell(x, y), h.month);
     // The ground under its feet: height, and water standing on it.
-    let ground = |x: f32, y: f32| {
-        let i = h.cell(x, y);
-        body::Ground {
-            height_m: h.land.height_m(i) as f32,
-            depth_m: h.land.water.level[i][h.month] as f32 / 100.0,
-        }
-    };
+    let ground = |x: f32, y: f32| ground_at(h.land, h.month, h.cell(x, y));
     let side = h.side_m() - 0.1;
     // Whether the straight way from one point to another stays on ground it can stand on.
     let clear = |from: (f32, f32), to: (f32, f32)| {

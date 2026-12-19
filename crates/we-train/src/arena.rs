@@ -12,8 +12,8 @@ use we_world::life::animals::brain::{
 };
 use we_world::life::animals::senses::{self, Senses};
 use we_world::life::animals::{
-    self as an, Animal, Animals, Doing, Sex, Species, drinkable, feed, heat_load, temp_at, tire,
-    upkeep_days, walkable, water_from, water_loss_days,
+    self as an, Animal, Animals, Doing, Sex, Species, drinkable, feed, ground_at, heat_load,
+    temp_at, tire, upkeep_days, walkable, water_from, water_loss_days,
 };
 use we_world::life::plants::{FULL, Layer, Plants};
 
@@ -230,7 +230,9 @@ pub fn run(world: &Frozen, setup: &Setup, driver: Driver, seed: u64) -> Outcome 
                 Some(o) => {
                     let intent = o.intent(one.body.dir);
                     let before = one.body;
-                    let e = one.body.act(&l, &intent, setup.step_s);
+                    let e = one.body.act(&l, &intent, setup.step_s, &|x, y| {
+                        ground_at(land, month, cell(x, y))
+                    });
                     let inside = one.body.x >= 0.0
                         && one.body.y >= 0.0
                         && one.body.x < side
