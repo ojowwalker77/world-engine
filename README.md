@@ -294,7 +294,8 @@ To see what one link does, run the same seed again with it cut and compare the t
 `--cut animals` (no group comes in, so nothing grazes, browses or hunts), `--cut fire` (fire
 never spreads and no front comes in), `--cut nutrients` (dung, carcasses and ash give
 nothing back to the soil) or `--cut deadwood` (dead trees and bushes vanish instead of lying to
-rot, burn and feed termites). The plants' spin-up keeps every link; the cut starts on the first
+rot, burn and feed termites) or `--cut seeds` (the seed animals swallow with fruit never comes
+out alive). The plants' spin-up keeps every link; the cut starts on the first
 day.
 
 ```

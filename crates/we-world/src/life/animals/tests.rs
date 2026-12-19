@@ -122,7 +122,7 @@ fn grazing_crops_the_grass_under_each_animal() {
         &h,
         &mut p,
         &mut Fields::new(h.n * h.n),
-        &z,
+        &mut z,
         1.0,
         &mut touched,
     );
@@ -156,7 +156,7 @@ fn elephants_break_grown_trees_gazelles_only_reach_saplings() {
         p.cover[Kind::Shrub as usize][i] = 0;
         p.dry[i] = 255;
         let t = s.traits();
-        let an = Animal {
+        let mut an = Animal {
             id: 0,
             species: s,
             sex: Sex::Female,
@@ -173,6 +173,7 @@ fn elephants_break_grown_trees_gazelles_only_reach_saplings() {
             tired: 0.0,
             carrying: 0,
             last_birth: u32::MAX,
+            gut: [0.0; CARRIED.len()],
         };
         let mut touched = Vec::new();
         for _ in 0..6 {
@@ -180,7 +181,7 @@ fn elephants_break_grown_trees_gazelles_only_reach_saplings() {
                 &h,
                 &mut p,
                 &mut Fields::new(h.n * h.n),
-                &an,
+                &mut an,
                 1.0,
                 &mut touched,
             );
@@ -790,5 +791,72 @@ fn termites_carry_what_they_eat_home_and_their_mounds_grow_rich() {
     assert!(
         on > around * 3.0,
         "mounds {on:.2} g N per m², around them {around:.2}"
+    );
+}
+
+#[test]
+fn an_elephant_eats_fruit_and_passes_the_seed_somewhere_else() {
+    let s = rift(3);
+    let land = s.world().resource::<Land>().clone();
+    let weather = s.world().resource::<Weather>().clone();
+    let mut p = s.world().resource::<Plants>().clone();
+    let h = Hour {
+        land: &land,
+        weather: &weather,
+        hour: 9,
+        month: 0,
+        day: 0,
+        wet_month: true,
+        n: land.size(),
+        cell_m: land.config.cell_m as f32,
+    };
+    let n = land.size();
+    let (here, there) = ((n / 2) * n + n / 2, (n / 2) * n + n / 2 + 20);
+    let c = plants::carried_slot(Kind::DesertDate).unwrap();
+    p.cover[Kind::DesertDate as usize][here] = FULL / 2;
+    p.age[Kind::DesertDate as usize][here] = 40 * 360;
+    p.fruit[c][here] = 0.2;
+    p.dropped[c][there] = 0.0;
+    let (x, y) = h.centre(here);
+    let t = Species::Elephant.traits();
+    let mut an = Animal {
+        id: 0,
+        species: Species::Elephant,
+        sex: Sex::Female,
+        age_days: (t.grown_years * 400.0) as u32,
+        group: 0,
+        mother: u32::MAX,
+        x,
+        y,
+        dir: (1.0, 0.0),
+        speed: 0.0,
+        energy: 1.0,
+        water: 5.0,
+        tired: 0.0,
+        carrying: 0,
+        last_birth: u32::MAX,
+        gut: [0.0; CARRIED.len()],
+        spent_m: 0.0,
+    };
+    let mut touched = Vec::new();
+    graze(
+        &h,
+        &mut p,
+        &mut Fields::new(n * n),
+        &mut an,
+        1.0,
+        &mut touched,
+    );
+    let ate = an.gut[c];
+    assert!(ate > 0.0, "the elephant ate no fruit");
+    assert!(p.fruit[c][here] < 0.2, "the fruit is still hanging");
+    // A day's walk on, the seed comes out in its dung.
+    for _ in 0..24 {
+        pass_seed(&mut an, &mut p, there);
+    }
+    assert!(
+        p.dropped[c][there] > ate * 0.3,
+        "{} of {ate} passed",
+        p.dropped[c][there]
     );
 }

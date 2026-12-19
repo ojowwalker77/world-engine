@@ -59,6 +59,32 @@ pub const WOOD_N: f64 = 0.004;
 pub const WOOD_ROTS_PER_YEAR: f64 = 0.042;
 /// Share of the dead wood lying on a cell that a fire burns.
 const FIRE_TAKES_WOOD: f64 = 0.5;
+/// Kinds whose seed comes in fruit that the land's walking animals eat, and the share of the
+/// kind's seed that is set in such fruit: umbrella thorn pods eaten by elephants, giraffe and
+/// antelope; desert dates and doum nuts by elephants and baboons; figs and raisin-bush berries
+/// by baboons. The fruit hangs on the plant until something eats it or it falls. Fruit that
+/// falls is the seed the kind spreads around itself anyway (its seed reach, which also stands
+/// for birds and bats, not followed one by one); fruit an animal eats goes wherever its dung
+/// falls, far past that reach.
+pub const CARRIED: [(Kind, f64); 5] = [
+    (Kind::Acacia, 0.5),
+    (Kind::DesertDate, 0.8),
+    (Kind::DoumPalm, 0.7),
+    (Kind::SycamoreFig, 0.3),
+    (Kind::RaisinBush, 0.4),
+];
+/// Where a kind sits in [`CARRIED`], if animals carry its seed.
+pub fn carried_slot(k: Kind) -> Option<usize> {
+    CARRIED.iter().position(|&(c, _)| c == k)
+}
+
+/// How much readier an animal is to take fruit than leaves: it picks the fruit out.
+const FRUIT_FIRST: f64 = 20.0;
+/// Share of the fruit hanging that falls under its plant in a year if nothing eats it.
+const FRUIT_FALLS_PER_YEAR: f64 = 2.0;
+/// Share of the seed lying in dung that dies or is eaten in a year (rodents, beetles, rot).
+const SEED_LOST_PER_YEAR: f64 = 1.0;
+
 /// Share of a plant's wood that falls as it dies back from its tips.
 const TWIGS: f64 = 0.2;
 /// Dead wood that adds to a fire's fuel as much as it can, kg per m², and how much that is
@@ -1474,6 +1500,15 @@ pub struct Plants {
     /// Share of a dead tree or bush that is left lying (a game may push it; 1 is the world's
     /// own, 0 a world where the dead vanish).
     pub wood_falls: f32,
+    /// Seed of each [`CARRIED`] kind lying in dung, per cell, as a share of a fully seeded cell:
+    /// what animals ate as fruit and passed somewhere else.
+    pub dropped: Vec<Vec<f32>>,
+    /// Fruit of each [`CARRIED`] kind hanging on its plants, per cell, as the share of a fully
+    /// seeded cell its seed would make.
+    pub fruit: Vec<Vec<f32>>,
+    /// Share of the seed animals swallow that comes out alive (a game may push it; 1 is the
+    /// world's own, 0 a world where every seed eaten is lost).
+    pub seed_lives: f32,
 }
 
 impl Plants {
@@ -1534,6 +1569,9 @@ impl Plants {
             h.u32(v.to_bits());
         }
         for v in &self.wood {
+            h.u32(v.to_bits());
+        }
+        for v in self.dropped.iter().chain(&self.fruit).flatten() {
             h.u32(v.to_bits());
         }
         h.u32(self.days);
@@ -1818,6 +1856,9 @@ impl Plants {
             returns: 1.0,
             wood: vec![0.0; n],
             wood_falls: 1.0,
+            dropped: vec![vec![0.0; n]; CARRIED.len()],
+            fruit: vec![vec![0.0; n]; CARRIED.len()],
+            seed_lives: 1.0,
         }
     }
 
@@ -1906,8 +1947,24 @@ impl Plants {
         for r in self.rich.iter_mut() {
             *r *= keep;
         }
-        // Dead wood rots, faster on wet ground; what it held goes to the soil.
+        // Seed in dung is found by rodents and beetles, or rots.
+        let keep = (1.0 - SEED_LOST_PER_YEAR * day.days as f64 / DAYS_PER_YEAR as f64) as f32;
+        for v in self.dropped.iter_mut().flatten() {
+            *v *= keep;
+        }
+        // Fruit sets as the plants bear, and what nothing eats falls (its seed is in the kind's
+        // own spread).
         let year = day.days as f64 / DAYS_PER_YEAR as f64;
+        let falls = (FRUIT_FALLS_PER_YEAR * year) as f32;
+        for (c, &(k, share)) in CARRIED.iter().enumerate() {
+            let set = (share * year / FULL as f64) as f32;
+            for i in 0..self.fruit[c].len() {
+                let f = &mut self.fruit[c][i];
+                *f += self.cover[k as usize][i] as f32 * set;
+                *f -= *f * falls;
+            }
+        }
+        // Dead wood rots, faster on wet ground; what it held goes to the soil.
         for i in 0..self.wood.len() {
             if self.wood[i] > 0.0 {
                 let wet = (0.5 + self.wetness(i)).min(1.5);
@@ -2011,6 +2068,8 @@ impl Plants {
         let leafing = self.leafing;
         let back: Vec<f64> = (0..n).map(|i| self.rich_points(i)).collect();
         let falls = self.wood_falls as f64;
+        let in_dung = std::mem::take(&mut self.dropped);
+        let dropped = &in_dung;
         let base = rng.next_u64();
         let cov = |b: &Band, k: Kind, j: usize| b.cover[k as usize][j] as f64 / full;
         self.bands().into_par_iter().for_each(|mut b| {
@@ -2111,7 +2170,9 @@ impl Plants {
                     let mut dc = (grow - die) * dt;
                     // New plants from seed.
                     let rain = if s.wild[k as usize] { SEED_RAIN } else { 0.0 };
-                    let seeded = (seed[k as usize][i] / full + rain).min(1.0);
+                    // And seed animals carried here in their dung.
+                    let in_dung = carried_slot(k).map_or(0.0, |c| dropped[c][i] as f64);
+                    let seeded = (seed[k as usize][i] / full + rain + in_dung).min(1.0);
                     // Grass roots drink the topsoil first: a seedling bush or tree in a thick sward
                     // goes short of water unless the ground stays wet (Riginos 2009; Walter's
                     // two layers).
@@ -2179,6 +2240,7 @@ impl Plants {
                 b.leaf[j] = (green.min(1.0) * 1000.0) as u16;
             }
         });
+        self.dropped = in_dung;
     }
 
     /// The per-cell fields cut into [`BAND`]-cell bands, to work on side by side.
@@ -2359,8 +2421,18 @@ impl Plants {
     /// proportion to what it offered, and loses the cover it does not keep under the bite
     /// ([`Forage::bite_ok`]). Grazing so falls hardest on the sweet tall grasses and leaves
     /// room to the runner grasses and to what nothing eats.
-    pub fn eat(&mut self, i: usize, mouth: Mouth, reach_m: f64, share: f64) {
+    ///
+    /// Returns the seed of each [`CARRIED`] kind the animal swallowed with the fruit, as a share
+    /// of a fully seeded cell.
+    pub fn eat(
+        &mut self,
+        i: usize,
+        mouth: Mouth,
+        reach_m: f64,
+        share: f64,
+    ) -> [f32; CARRIED.len()] {
         let share = share.clamp(0.0, 1.0);
+        let mut fruit = [0.0f32; CARRIED.len()];
         for k in ALL {
             let (kg, _, _) = self.kind_food(k, i, mouth, reach_m);
             if kg == 0.0 {
@@ -2369,6 +2441,12 @@ impl Plants {
             let t = k.traits();
             // The share of this kind's cover that was within reach and to its taste.
             let open = t.forage.taste * self.within_reach(k, i, reach_m);
+            if let Some(c) = carried_slot(k) {
+                let hanging = &mut self.fruit[c][i];
+                let took = *hanging * ((share * FRUIT_FIRST).min(1.0) * open) as f32;
+                *hanging -= took;
+                fruit[c] += took;
+            }
             let c = &mut self.cover[k as usize][i];
             let broken = (*c as f64 * share * open * (1.0 - t.forage.bite_ok)).round();
             *c -= broken as u16;
@@ -2381,6 +2459,7 @@ impl Plants {
                 self.wood[i] += (broken / FULL as f64 * kg * self.wood_falls as f64) as f32;
             }
         }
+        fruit
     }
 
     /// Height of the ground layer on a cell, metres: the cover-weighted height of its grasses,
