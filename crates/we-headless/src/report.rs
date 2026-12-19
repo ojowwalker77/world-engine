@@ -69,9 +69,18 @@ pub struct Month {
     /// nutrients given back (g N per m²), grass (kg of dry matter per m²) and its protein (%).
     pub mound: MoundSide,
     pub around_mound: MoundSide,
+    /// Ground within 20 m of drinking water against ground over 100 m from any, on the last
+    /// day: ground-layer cover (%) and times each bit of ground was stepped on, over about the
+    /// last year.
+    pub by_water: (f64, f64),
+    pub away_from_water: (f64, f64),
     /// Food standing on the last day, tonnes of dry matter: grass, and leaves within reach.
     pub grass_t: f64,
     pub browse_t: f64,
+    /// Grass standing on rain-fed ground on the last day, kg of dry matter per m², every kind
+    /// weighed whether animals like it or not: what the rain alone grows (field studies of
+    /// grass and rain clip and weigh such ground).
+    pub rainfed_grass_kg_m2: f64,
     /// Animals of each species on the land, mean over the month's days.
     pub animals: Vec<f64>,
     /// Food the animals on the land ate over the month, tonnes.
@@ -156,6 +165,10 @@ pub struct Report {
     pub warnings: Vec<Warning>,
     /// Animals of each species on the land on the last day.
     pub final_animals: Vec<u32>,
+    /// For each plant kind animals carry the seed of: its name, the seed in animals' dung on
+    /// the last day (mean over the land, as a share of a fully seeded cell), and against it the
+    /// seed its own plants spread around them (the same, mean over the land).
+    pub seed_carried: Vec<(&'static str, f64, f64)>,
     /// Links taken out of the world for this run (`--cut`), to compare with a whole run.
     pub cut: Vec<String>,
     /// Things nobody wrote: patterns real savannas show, and whether this run made them.
@@ -265,6 +278,45 @@ pub fn run(sim: &mut Sim<NoGame>, years: u32, land_name: &str) -> (Report, Vec<u
     let start_map = plants_map(sim);
     let regional = sim.world().resource::<Animals>().regional.to_vec();
     let fields = sim.world().resource::<Animals>().fields.clone();
+    // Ground by drinking water and far from it (water in the driest month counts).
+    let (by_water, away_from_water) = {
+        let land = sim.world().resource::<Land>();
+        let n = land.size();
+        let dry_month = (0..12)
+            .min_by_key(|&m| {
+                cells
+                    .iter()
+                    .filter(|&&i| animals::drinkable(land, i, m))
+                    .count()
+            })
+            .unwrap_or(0);
+        let drink: Vec<bool> = (0..n * n)
+            .map(|i| animals::drinkable(land, i, dry_month))
+            .collect();
+        let cell_m = land.config.cell_m as f64;
+        let near = |i: usize, m: f64| {
+            let r = (m / cell_m).ceil() as i64;
+            let (x, y) = ((i % n) as i64, (i / n) as i64);
+            let ys = (y - r).max(0)..=(y + r).min(n as i64 - 1);
+            ys.flat_map(|yy| {
+                let xs = (x - r).max(0)..=(x + r).min(n as i64 - 1);
+                xs.map(move |xx| yy as usize * n + xx as usize)
+            })
+            .any(|j| drink[j])
+        };
+        let land_cells: Vec<usize> = cells.iter().copied().filter(|&i| !drink[i]).collect();
+        let by: Vec<usize> = land_cells
+            .iter()
+            .copied()
+            .filter(|&i| near(i, 20.0))
+            .collect();
+        let away: Vec<usize> = land_cells
+            .iter()
+            .copied()
+            .filter(|&i| !near(i, 100.0))
+            .collect();
+        (by, away)
+    };
     let (on_mound, around_mound): (Vec<usize>, Vec<usize>) = cells
         .iter()
         .copied()
@@ -290,6 +342,7 @@ pub fn run(sim: &mut Sim<NoGame>, years: u32, land_name: &str) -> (Report, Vec<u
         warnings: Vec::new(),
         final_animals: Vec::new(),
         cut: Vec::new(),
+        seed_carried: Vec::new(),
         emergence: Vec::new(),
         moves: Vec::new(),
     };
@@ -388,6 +441,8 @@ pub fn run(sim: &mut Sim<NoGame>, years: u32, land_name: &str) -> (Report, Vec<u
                     * 100.0
             };
             month.woody_pct = woody(&cells);
+            month.rainfed_grass_kg_m2 = rainfed.iter().map(|&i| p.grass_kg_m2(i)).sum::<f64>()
+                / rainfed.len().max(1) as f64;
             month.rainfed_woody_pct = woody(&rainfed);
             month.given_back_g =
                 cells.iter().map(|&i| p.rich[i] as f64).sum::<f64>() / cells.len().max(1) as f64;
@@ -395,6 +450,22 @@ pub fn run(sim: &mut Sim<NoGame>, years: u32, land_name: &str) -> (Report, Vec<u
             month.deadwood_kg_m2 =
                 cells.iter().map(|&i| p.wood[i] as f64).sum::<f64>() / cells.len().max(1) as f64;
             month.deadwood_most_kg_m2 = cells.iter().map(|&i| p.wood[i] as f64).fold(0.0, f64::max);
+            let ground = |cells: &[usize]| {
+                let n = cells.len().max(1) as f64;
+                (
+                    cells
+                        .iter()
+                        .map(|&i| p.layer(Layer::Ground, i) as f64)
+                        .sum::<f64>()
+                        / n
+                        / FULL as f64
+                        * 100.0,
+                    cells.iter().map(|&i| p.trodden[i] as f64).sum::<f64>() / n
+                        * plants::TRODDEN_FADES_PER_YEAR,
+                )
+            };
+            month.by_water = ground(&by_water);
+            month.away_from_water = ground(&away_from_water);
             month.mound = MoundSide::of(p, &on_mound);
             month.around_mound = MoundSide::of(p, &around_mound);
             for &i in &cells {
@@ -420,6 +491,17 @@ pub fn run(sim: &mut Sim<NoGame>, years: u32, land_name: &str) -> (Report, Vec<u
     {
         let h = sim.world().resource::<Animals>();
         report.final_animals = animals::ALL_SPECIES.iter().map(|&s| h.animals(s)).collect();
+        let p = sim.world().resource::<Plants>();
+        let n = cells.len().max(1) as f64;
+        report.seed_carried = plants::CARRIED
+            .iter()
+            .enumerate()
+            .map(|(c, &(k, _))| {
+                let dung = cells.iter().map(|&i| p.dropped[c][i] as f64).sum::<f64>() / n;
+                let own = cells.iter().map(|&i| p.get(k, i) as f64).sum::<f64>() / n / FULL as f64;
+                (k.traits().name, dung, own)
+            })
+            .collect();
     }
     report.warnings = warnings(&report);
     report.moves = moves;
@@ -875,6 +957,31 @@ pub fn markdown(r: &Report) -> String {
             mean(&|m| m.around_mound.woody_pct),
             mean(&|m| m.mound.browse_protein),
             mean(&|m| m.around_mound.browse_protein),
+        );
+    }
+    if !r.seed_carried.is_empty() {
+        let _ = writeln!(
+            s,
+            "\nSeed carried by animals, on the last day: seed in dung against the seed the kind's \
+             own plants spread around them, share of a fully seeded cell, mean over the land (x \
+             1000):"
+        );
+        for (name, dung, own) in &r.seed_carried {
+            let _ = writeln!(s, "- {name}: {:.3} / {:.3}", dung * 1000.0, own * 1000.0);
+        }
+    }
+    if !r.months.is_empty() {
+        let last = &r.months[r.months.len().saturating_sub(12)..];
+        let mean = |f: &dyn Fn(&Month) -> f64| last.iter().map(f).sum::<f64>() / last.len() as f64;
+        let _ = writeln!(
+            s,
+            "\nHooves by water: within 20 m of drinking water against over 100 m from any, over \
+             the last year: ground-layer cover {:.0} / {:.0}%, times each bit of ground was \
+             stepped on in a year {:.1} / {:.1}",
+            mean(&|m| m.by_water.0),
+            mean(&|m| m.away_from_water.0),
+            mean(&|m| m.by_water.1),
+            mean(&|m| m.away_from_water.1),
         );
     }
     let wood = yearly(&r.months, |m| m.deadwood_kg_m2);

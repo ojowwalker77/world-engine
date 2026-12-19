@@ -37,8 +37,11 @@ pub struct Run {
     pub drought_days: Vec<f64>,
     /// Land burned a year, percent.
     pub burned: Vec<f64>,
-    /// Standing grass at its peak in each year, tonnes of dry matter per hectare: the year's
-    /// growth, which is what field studies weigh (peak standing crop).
+    /// Grass standing on rain-fed ground at its peak in each year, tonnes of dry matter per
+    /// hectare, every kind weighed whether animals like it or not: the year's growth (peak
+    /// standing crop), on ground where only the rain waters it, which is what field studies of
+    /// grass and rain clip and weigh. Grass on ground the water
+    /// table or a stream keeps wet grows the same in any year.
     pub grass: Vec<f64>,
     /// Woody cover at the end of each year, percent of the land; and of the rain-fed land.
     pub woody: Vec<f64>,
@@ -135,7 +138,7 @@ pub fn measure(sim: &Sim<NoGame>, r: &Report) -> Run {
         grass: r
             .months
             .chunks(12)
-            .map(|c| c.iter().map(|m| m.grass_t).fold(0.0, f64::max) / r.land_ha.max(1e-9))
+            .map(|c| c.iter().map(|m| m.rainfed_grass_kg_m2).fold(0.0, f64::max) * 10.0)
             .collect(),
         woody: r
             .months
@@ -485,7 +488,7 @@ pub fn summarize(runs: Vec<Run>, first: &Report) -> Summary {
         ),
         spread(
             "grass",
-            "Grass at its yearly peak",
+            "Grass at its yearly peak, rain-fed ground",
             "t/ha",
             &runs,
             |r| &r.grass,

@@ -35,7 +35,7 @@ pub use species::{ALL_SPECIES, Active, Brain, Breeds, Hunt, SPECIES, Species, TR
 use crate::land::Land;
 use crate::land::grid::Grid;
 use crate::land::water::kind as water;
-use crate::life::plants::{self, FULL, Layer, Mouth, Plants};
+use crate::life::plants::{self, CARRIED, FULL, Layer, Mouth, Plants};
 use crate::life::tally::{Tally, What};
 use crate::weather::{Calendar, DAYS_PER_MONTH, Fuel, Weather};
 use body::{Body, Effort, Intent, Locomotion};
@@ -199,6 +199,9 @@ pub struct Animal {
     pub carrying: u16,
     /// Day it last gave birth, if ever (`u32::MAX` never).
     pub last_birth: u32,
+    /// Seed of each [`CARRIED`] plant kind in its gut, from fruit it ate, as a share of a fully
+    /// seeded cell: passed in its dung over the next day or so, wherever it is by then.
+    pub gut: [f32; CARRIED.len()],
 }
 
 impl Animal {
@@ -551,6 +554,9 @@ impl Animals {
             }
             h.write(&a.carrying.to_le_bytes());
             h.u32(a.last_birth);
+            for v in a.gut {
+                h.f32(v);
+            }
         }
         h.u64(self.groups.len() as u64);
         for g in &self.groups {
@@ -875,8 +881,18 @@ fn country_grazes(p: &mut Plants, regional: &[f64; SPECIES], land_ha: f64, month
             continue;
         }
         let share = (want / stand).min(MOST_TAKEN);
+        // The country's animals carry the fruit they eat about the land at large.
+        let mut fruit = [0.0f64; CARRIED.len()];
         for i in 0..cells {
-            p.eat(i, mouth, reach_m, share);
+            for (f, got) in fruit.iter_mut().zip(p.eat(i, mouth, reach_m, share)) {
+                *f += got as f64;
+            }
+        }
+        for (c, f) in fruit.iter().enumerate() {
+            let each = (f / cells as f64) as f32 * p.seed_lives;
+            if each > 0.0 {
+                p.dropped[c].iter_mut().for_each(|v| *v += each);
+            }
         }
     }
 }
@@ -1212,6 +1228,7 @@ fn arrive(a: &mut Animals, h: &Hour, s: Species, x: f32, y: f32, count: u16, rng
             tired: rng.unit_f32() * t.rest_h as f32 * 0.5,
             carrying,
             last_birth,
+            gut: [0.0; CARRIED.len()],
         });
     }
     a.came[s as usize] += count as u32;
@@ -1542,13 +1559,53 @@ fn walk(h: &Hour, g: &Group, a: &mut Animal, members: usize) -> Effort {
     e
 }
 
+/// Seed swallowed with fruit goes into the gut.
+fn swallow(a: &mut Animal, fruit: [f32; CARRIED.len()]) {
+    for (g, f) in a.gut.iter_mut().zip(fruit) {
+        *g += f;
+    }
+}
+
+/// Ground an animal of `kg` presses per metre it walks, m²: four feet a stride. A foot of a
+/// 450 kg cow presses about 0.01 m², scaled by mass to the three-quarter power; a stride is
+/// about 1.2 m for her, scaled by mass to the quarter power (legs grow slower than the body).
+fn hoofprints_m2(kg: f64) -> f64 {
+    let s = kg / 450.0;
+    let foot = 0.01 * s.sqrt() * s.sqrt().sqrt();
+    let stride = 1.2 * s.sqrt().sqrt();
+    4.0 * foot / stride
+}
+
+/// Metres an animal shifts about in an hour even when it does not travel: turning, stepping
+/// between bites.
+const SHUFFLE_M: f64 = 50.0;
+
+/// Hours food takes through an elephant's gut (Campos-Arceiz et al. 2008 measured about 33 in
+/// Asian elephants); smaller animals pass it faster, by mass to the quarter power.
+const ELEPHANT_GUT_H: f64 = 33.0;
+
+/// An hour of the seed in an animal's gut: the share that comes out in its dung where it
+/// stands.
+fn pass_seed(a: &mut Animal, p: &mut Plants, i: usize) {
+    if a.gut.iter().all(|&g| g <= 0.0) {
+        return;
+    }
+    let hours = ELEPHANT_GUT_H * (a.mass() / 3000.0).sqrt().sqrt();
+    let out = (1.0 / hours.max(1.0)) as f32;
+    for (c, g) in a.gut.iter_mut().enumerate() {
+        let d = *g * out;
+        *g -= d;
+        p.dropped[c][i] += d * p.seed_lives;
+    }
+}
+
 /// An animal eats plants for an hour where it stands: grass cropped, leaves stripped and shoots
 /// browsed back, small things found in cover. Returns days of food gained.
 fn graze(
     h: &Hour,
     p: &mut Plants,
     f: &mut Fields,
-    a: &Animal,
+    a: &mut Animal,
     efficiency: f32,
     touched: &mut Vec<usize>,
 ) -> f32 {
@@ -1572,7 +1629,7 @@ fn graze(
 pub fn feed(
     p: &mut Plants,
     f: &mut Fields,
-    a: &Animal,
+    a: &mut Animal,
     i: usize,
     cell_m: f32,
     hours: f32,
@@ -1600,14 +1657,14 @@ pub fn feed(
         if stand > 0.0 && b < 1.0 {
             let take = (want_plant_kg * (1.0 - b)).min(stand * MOST_TAKEN);
             let quality = grass_quality(t, p, i);
-            p.eat(i, Mouth::Graze, 0.0, take / stand);
+            swallow(a, p.eat(i, Mouth::Graze, 0.0, take / stand));
             gained += take * quality;
         }
         // Leaves.
         let leaves = p.food(i, Mouth::Browse, reach(t)).kg_m2 * area;
         if leaves > 0.0 && b > 0.0 {
             let take = (want_plant_kg * b).min(leaves * MOST_TAKEN);
-            p.eat(i, Mouth::Browse, reach(t), take / leaves);
+            swallow(a, p.eat(i, Mouth::Browse, reach(t), take / leaves));
             gained += take * 0.9;
         }
         touched.push(i);
@@ -1869,6 +1926,7 @@ fn daily(a: &mut Animals, h: &Hour, rng: &mut Rng) {
                 tired: 0.0,
                 carrying: 0,
                 last_birth: u32::MAX,
+                gut: [0.0; CARRIED.len()],
             });
         }
         a.born[s as usize] += count as u32;
@@ -2277,6 +2335,7 @@ fn step(a: &mut Animals, h: &Hour, p: &mut Plants, rng: &mut Rng, touched: &mut 
                 continue;
             }
             let an = &mut a.list[k];
+            let from = (an.x, an.y);
             let e = walk(h, &g, an, count);
             if !an.species.flies() {
                 let l = Locomotion::sized(an.species, an.mass_share());
@@ -2303,6 +2362,14 @@ fn step(a: &mut Animals, h: &Hour, p: &mut Plants, rng: &mut Rng, touched: &mut 
                 i,
                 an.daily_kg() * n_eaten * EXCRETED * 1000.0 / 24.0 / cell_m2,
             );
+            // And the seed of the fruit it ate a day or so ago.
+            pass_seed(an, p, i);
+            // Its hooves on the ground, over the way it walked this hour.
+            if !an.species.flies() && !h.land.is_sea(i) {
+                let (dx, dy) = (an.x - from.0, an.y - from.1);
+                let walked = (dx * dx + dy * dy).sqrt() as f64;
+                p.tread(i, walked.max(SHUFFLE_M) * hoofprints_m2(an.mass()), cell_m2);
+            }
             // Hippos in their pool and anything standing in water keep wet.
             if t.pool_cm > 0 && h.land.water.level[i][h.month] >= t.pool_cm {
                 an.water = t.dies_dry_days as f32;

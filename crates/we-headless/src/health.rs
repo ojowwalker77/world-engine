@@ -15,9 +15,9 @@ use crate::report::Report;
 /// CI fails if a listed check starts to pass, so the list never goes stale.
 pub const KNOWN: &[(&str, &str)] = &[(
     "life settles",
-    "the rift's plants wait on animals: sodom apple only takes bare, trampled ground and \
-         sycamore figs need birds, bats and monkeys to carry their seed along the river \
-         (trampling and seed carrying are next)",
+    "sodom apple only takes bare, trampled ground. Wild hooves step on each bit of this land \
+         well under once a year, too little to break the sward; it waits on people and their \
+         herds (cattle tracks, paths, kraals)",
 )];
 
 /// One check.

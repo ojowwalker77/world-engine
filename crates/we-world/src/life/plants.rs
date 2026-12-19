@@ -59,6 +59,44 @@ pub const WOOD_N: f64 = 0.004;
 pub const WOOD_ROTS_PER_YEAR: f64 = 0.042;
 /// Share of the dead wood lying on a cell that a fire burns.
 const FIRE_TAKES_WOOD: f64 = 0.5;
+/// Kinds whose seed comes in fruit that the land's walking animals eat, and the share of the
+/// kind's seed that is set in such fruit: umbrella thorn pods eaten by elephants, giraffe and
+/// antelope; desert dates and doum nuts by elephants and baboons; figs and raisin-bush berries
+/// by baboons. The fruit hangs on the plant until something eats it or it falls. Fruit that
+/// falls is the seed the kind spreads around itself anyway (its seed reach, which also stands
+/// for birds and bats, not followed one by one); fruit an animal eats goes wherever its dung
+/// falls, far past that reach.
+pub const CARRIED: [(Kind, f64); 5] = [
+    (Kind::Acacia, 0.5),
+    (Kind::DesertDate, 0.8),
+    (Kind::DoumPalm, 0.7),
+    (Kind::SycamoreFig, 0.3),
+    (Kind::RaisinBush, 0.4),
+];
+/// Times a year each bit of ground is stepped on at which trampling takes half its most from
+/// the low plants. Trampling trials on grassland (Cole and Bayfield 1993) find tough grasses
+/// stand some hundreds of passes a year before half their cover goes. Where herds crowd to
+/// drink, the ground goes bare: the trampled ring around water that range ecologists call the
+/// piosphere (Lange 1969).
+const TRODDEN_HALF: f64 = 300.0;
+/// Most of the ground layer and young bushes trampling takes in a year, share of their cover.
+const TRAMPLE_MOST: f64 = 3.0;
+/// Share of the steps remembered that is forgotten in a year: the ground keeps the last three
+/// months or so of hooves, and mends.
+pub const TRODDEN_FADES_PER_YEAR: f64 = 4.0;
+
+/// Where a kind sits in [`CARRIED`], if animals carry its seed.
+pub fn carried_slot(k: Kind) -> Option<usize> {
+    CARRIED.iter().position(|&(c, _)| c == k)
+}
+
+/// How much readier an animal is to take fruit than leaves: it picks the fruit out.
+const FRUIT_FIRST: f64 = 20.0;
+/// Share of the fruit hanging that falls under its plant in a year if nothing eats it.
+const FRUIT_FALLS_PER_YEAR: f64 = 2.0;
+/// Share of the seed lying in dung that dies or is eaten in a year (rodents, beetles, rot).
+const SEED_LOST_PER_YEAR: f64 = 1.0;
+
 /// Share of a plant's wood that falls as it dies back from its tips.
 const TWIGS: f64 = 0.2;
 /// Dead wood that adds to a fire's fuel as much as it can, kg per m², and how much that is
@@ -67,6 +105,35 @@ const WOOD_FUEL_KG_M2: f64 = 2.0;
 const WOOD_FUEL: f64 = 0.15;
 /// Water in the root zone (share of what it holds) at which any plant grows at its full pace.
 const WATER_FOR_FULL_GROWTH: f64 = 0.4;
+/// Grass leaf grown in a year of water all through, as a share of the sward's full standing
+/// weight (each ground kind's `kg_m2` over its cover). The sward's tufts and roots live on from
+/// year to year; the leaf on them is grown anew each wet season, in proportion to the water it
+/// gets, so a dry year stands thin (Le Houérou, Bingham and Skerbek 1988: grass made in a year
+/// swings about 1.5 times as much as its rain).
+const LEAF_GROWTH: f64 = 8.0;
+/// Leaf grown from each mm of water the soil takes in on rain-fed ground, as a share of the
+/// sward's full standing weight.
+const LEAF_PER_MM: f64 = 0.0035;
+/// Water taken in each year that never reaches the grass: what the bare top of the soil
+/// gives straight back to the air (rain-use studies find grass growth starting only some way
+/// above nought rain; Le Houérou 1984).
+const LEAF_MM_LOST: f64 = 160.0;
+/// Most leaf a sward carries, as a share of its full weight: a very wet year piles up more than
+/// an ordinary one, up to this.
+const LEAF_MOST: f64 = 2.0;
+/// Share of the standing leaf lost in a year while the grass stands cured: dry leaf breaks,
+/// termites take it, it weathers down (Deshmukh 1985: dead standing grass loses most of its
+/// weight within a dry season).
+const LEAF_LOST_CURED: f64 = 3.0;
+/// How well the warmest- or coolest-fitting ground on a land must suit a kind's warmth for the
+/// kind to count as growing wild there: at its far fading edge it lives, but too slowly to
+/// hold ground against kinds at home.
+const WILD_WARM_FIT: f64 = 0.25;
+/// Water a succulent's (CAM) green leaf draws against an ordinary leaf's: see
+/// [`Kind::draws_water`].
+const SUCCULENT_DRAW: f64 = 0.2;
+/// ... and while green: old leaf dies back even in the rains.
+const LEAF_LOST_GREEN: f64 = 0.3;
 /// Share of bush and tree seedlings a full, dry sward keeps from taking.
 const GRASS_HOLDS_SEEDLINGS: f64 = 0.9;
 /// Plants grow every this many days (the water bucket fills and empties every day).
@@ -81,9 +148,11 @@ const BAND: usize = 4096;
 struct Band<'a> {
     start: usize,
     water_sum: &'a mut [u32],
+    taken_in: &'a mut [u32],
     cover: Vec<&'a mut [u16]>,
     age: Vec<&'a mut [u32]>,
     dry: &'a mut [u8],
+    stand: &'a mut [f32],
     leaf: &'a mut [u16],
     wood: &'a mut [f32],
 }
@@ -177,7 +246,8 @@ pub enum Kind {
     Commiphora,
     /// Candelabra tree (Euphorbia candelabrum): a great succulent of the rift's lava and rocky
     /// slopes, arms raised like a candlestick; its white latex burns the skin, so nothing eats
-    /// it, but fire does, so it keeps to stony ground where grass fires can't reach.
+    /// it, but fire does, so it keeps to stony ground where grass fires can't reach. A plant of
+    /// the rift's middle heights, not its hot floor.
     Candelabra,
     /// Doum palm (Hyphaene compressa): a forked fan palm of hot, dry lowlands (below about
     /// 1,000 m) that needs a high water table, along rivers and lakes; elephants and baboons
@@ -1271,7 +1341,9 @@ pub const TRAITS: [Traits; KINDS] = [
         salt_ok: 0.2,
         hungry: 0.1,
         fire_escape_years: 15.0,
-        warm_c: (14.0, 32.0),
+        // Kenya: 1,100 to 2,200 m (World Agroforestry, Useful Trees of Kenya), so years of 12
+        // to about 25 °C; the hot rift floor below is past its warm end.
+        warm_c: (12.0, 25.0),
         clay_fit: (0.2, 1.0),
         stands_in_cm: 0,
         cures: false,
@@ -1397,6 +1469,19 @@ pub const TRAITS: [Traits; KINDS] = [
 ];
 
 impl Kind {
+    /// How much water a kind's green leaf draws from the root zone against an ordinary leaf.
+    /// Succulents open their pores only at night (CAM) and lose a fraction of the water an
+    /// ordinary leaf does for the same growth: about a fifth to a tenth (Nobel 1991, New
+    /// Phytologist 119: 183-205; Borland et al. 2009, J. Experimental Botany 60: 2879-2896).
+    /// Without this a candelabra wood dries the soil like a broadleaf wood would, starves the
+    /// grass under it and so keeps fire out of its own stand.
+    pub const fn draws_water(self) -> f64 {
+        match self {
+            Kind::Candelabra | Kind::Aloe | Kind::Sansevieria => SUCCULENT_DRAW,
+            _ => 1.0,
+        }
+    }
+
     pub fn traits(self) -> &'static Traits {
         &TRAITS[self as usize]
     }
@@ -1410,7 +1495,7 @@ impl Kind {
                 .climate
                 .temp
                 .iter()
-                .any(|&c| warm_fit(t, c as f64 / 10.0) > 0.0)
+                .any(|&c| warm_fit(t, c as f64 / 10.0) >= WILD_WARM_FIT)
     }
 
     /// Height and crown width of one plant of this kind at an age, metres. It grows fast while
@@ -1447,11 +1532,19 @@ pub struct Plants {
     pub dry: Vec<u8>,
     /// Days lived since the world started.
     pub days: u32,
-    /// Green leaf over each cell, all layers, 0..=1000 (what draws water up), as of the last
+    /// Grass leaf standing on each cell, as a share of its sward's full weight (see
+    /// [`LEAF_GROWTH`]): grown with the season's water, cropped by grazers, burnt by fire,
+    /// weathering away while cured.
+    pub stand: Vec<f32>,
+    /// Green leaf over each cell, all layers, weighted by how much water each kind draws
+    /// ([`Kind::draws_water`]), 0..=1000 (what draws water up), as of the last
     /// growth step.
     leaf: Vec<u16>,
     /// Sum of each cell's water share (permille) since the last growth step.
     water_sum: Vec<u32>,
+    /// Water the soil took in on each cell since the last growth step, tenths of mm: what the
+    /// grass can transpire and grow its leaf from.
+    taken_in: Vec<u32>,
     /// Mean age of each kind's plants on each cell, days, in [`Kind`] order: they age every
     /// day, seedlings come in at nought, and a fire that burns a kind back to its roots starts
     /// the shoots over.
@@ -1474,6 +1567,18 @@ pub struct Plants {
     /// Share of a dead tree or bush that is left lying (a game may push it; 1 is the world's
     /// own, 0 a world where the dead vanish).
     pub wood_falls: f32,
+    /// Seed of each [`CARRIED`] kind lying in dung, per cell, as a share of a fully seeded cell:
+    /// what animals ate as fruit and passed somewhere else.
+    pub dropped: Vec<Vec<f32>>,
+    /// Fruit of each [`CARRIED`] kind hanging on its plants, per cell, as the share of a fully
+    /// seeded cell its seed would make.
+    pub fruit: Vec<Vec<f32>>,
+    /// Share of the seed animals swallow that comes out alive (a game may push it; 1 is the
+    /// world's own, 0 a world where every seed eaten is lost).
+    pub seed_lives: f32,
+    /// Steps on each bit of ground on each cell, over about the last three months (times
+    /// [`TRODDEN_FADES_PER_YEAR`], how many a year).
+    pub trodden: Vec<f32>,
 }
 
 impl Plants {
@@ -1488,6 +1593,17 @@ impl Plants {
             .map(|&k| self.get(k, i) as u32)
             .sum::<u32>()
             .min(FULL as u32) as u16
+    }
+
+    /// Grass and herbs standing on a cell, kg of dry matter per m²: every ground kind's cover
+    /// times its full weight, times the leaf the season has grown ([`Plants::stand`]).
+    pub fn grass_kg_m2(&self, i: usize) -> f64 {
+        Layer::Ground
+            .kinds()
+            .iter()
+            .map(|&k| self.get(k, i) as f64 / FULL as f64 * k.traits().kg_m2)
+            .sum::<f64>()
+            * self.stand[i] as f64
     }
 
     /// Water in the root zone as a share of what it holds, 0..=1.
@@ -1517,7 +1633,13 @@ impl Plants {
         for v in &self.water_sum {
             h.u32(*v);
         }
+        for v in &self.taken_in {
+            h.u32(*v);
+        }
         h.write(&self.dry);
+        for v in &self.stand {
+            h.u32(v.to_bits());
+        }
         for v in &self.leaf {
             h.write(&v.to_le_bytes());
         }
@@ -1534,6 +1656,12 @@ impl Plants {
             h.u32(v.to_bits());
         }
         for v in &self.wood {
+            h.u32(v.to_bits());
+        }
+        for v in self.dropped.iter().chain(&self.fruit).flatten() {
+            h.u32(v.to_bits());
+        }
+        for v in &self.trodden {
             h.u32(v.to_bits());
         }
         h.u32(self.days);
@@ -1560,6 +1688,11 @@ impl Plants {
         *w = (*w as f64 - kg).max(0.0) as f32;
         self.enrich(i, kg * 1000.0 * WOOD_N * back);
         kg
+    }
+
+    /// Hooves pressed `m2` of ground on cell `i`, of `cell_m2`.
+    pub fn tread(&mut self, i: usize, m2: f64, cell_m2: f64) {
+        self.trodden[i] += (m2 / cell_m2) as f32;
     }
 
     /// Lay `cover` (in [`FULL`] units) of a kind's plants on cell `i` down dead, at their
@@ -1809,15 +1942,21 @@ impl Plants {
             holds,
             dry: vec![0; n],
             days: 0,
+            stand: vec![0.5; n],
             leaf: vec![0; n],
             age: std::array::from_fn(|_| vec![0; n]),
             leafing: [255; KINDS],
             turning: [false; KINDS],
             water_sum: vec![0; n],
+            taken_in: vec![0; n],
             rich: vec![0.0; n],
             returns: 1.0,
             wood: vec![0.0; n],
             wood_falls: 1.0,
+            dropped: vec![vec![0.0; n]; CARRIED.len()],
+            fruit: vec![vec![0.0; n]; CARRIED.len()],
+            seed_lives: 1.0,
+            trodden: vec![0.0; n],
         }
     }
 
@@ -1860,54 +1999,84 @@ impl Plants {
         self.water
             .par_chunks_mut(BAND)
             .zip(self.water_sum.par_chunks_mut(BAND))
+            .zip(self.taken_in.par_chunks_mut(BAND))
             .zip(self.holds.par_chunks(BAND))
             .zip(self.leaf.par_chunks(BAND))
             .enumerate()
-            .for_each(|(band, (((water, water_sum), holds_cm), leaf))| {
-                for j in 0..water.len() {
-                    let i = band * BAND + j;
-                    let holds = holds_cm[j] as f64;
-                    if s.soaked[i] {
-                        water[j] = holds_cm[j];
-                        water_sum[j] += 1000 * day.days;
-                        continue;
+            .for_each(
+                |(band, ((((water, water_sum), taken_in), holds_cm), leaf))| {
+                    for j in 0..water.len() {
+                        let i = band * BAND + j;
+                        let holds = holds_cm[j] as f64;
+                        if s.soaked[i] {
+                            water[j] = holds_cm[j];
+                            water_sum[j] += 1000 * day.days;
+                            continue;
+                        }
+                        let arrives = match water_in {
+                            Some(v) => v[i] as f64,
+                            None => day.rain * s.rain_share[i],
+                        };
+                        // The soil decides how much of it gets in; the rest runs off.
+                        let soil = s.drainage[i];
+                        let got = soil_intake(
+                            soil,
+                            s.cracks[i],
+                            water[j] as f64 / holds.max(1.0),
+                            arrives,
+                        )
+                        .min((holds - water[j] as f64).max(0.0));
+                        taken_in[j] += got.round() as u32;
+                        let mut w = water[j] as f64 + got;
+                        let pet = s.pet[i] * pet_day;
+                        // Leaves pull water up; bare ground only loses the top.
+                        let green = leaf[j] as f64 / 1000.0;
+                        let draw = pet * (0.25 + 0.75 * green) * (w / (0.5 * holds)).min(1.0);
+                        w -= draw;
+                        // A shallow water table wicks up.
+                        let table = s.table[i] as f64;
+                        if table < 150.0 {
+                            w += pet * (150.0 - table) / 150.0 * 0.8;
+                        }
+                        // What the soil cannot hold against gravity drains away, fast or slow by kind.
+                        let keep = holds * soil.hold_share;
+                        if w > keep {
+                            w -= (w - keep) * soil.drain;
+                        }
+                        let w = w.clamp(0.0, holds);
+                        water[j] = w as u16;
+                        water_sum[j] += (w * 1000.0 / holds.max(1.0)) as u32 * day.days;
                     }
-                    let arrives = match water_in {
-                        Some(v) => v[i] as f64,
-                        None => day.rain * s.rain_share[i],
-                    };
-                    // The soil decides how much of it gets in; the rest runs off.
-                    let soil = s.drainage[i];
-                    let mut w = water[j] as f64
-                        + soil_intake(soil, s.cracks[i], water[j] as f64 / holds.max(1.0), arrives);
-                    let pet = s.pet[i] * pet_day;
-                    // Leaves pull water up; bare ground only loses the top.
-                    let green = leaf[j] as f64 / 1000.0;
-                    let draw = pet * (0.25 + 0.75 * green) * (w / (0.5 * holds)).min(1.0);
-                    w -= draw;
-                    // A shallow water table wicks up.
-                    let table = s.table[i] as f64;
-                    if table < 150.0 {
-                        w += pet * (150.0 - table) / 150.0 * 0.8;
-                    }
-                    // What the soil cannot hold against gravity drains away, fast or slow by kind.
-                    let keep = holds * soil.hold_share;
-                    if w > keep {
-                        w -= (w - keep) * soil.drain;
-                    }
-                    let w = w.clamp(0.0, holds);
-                    water[j] = w as u16;
-                    water_sum[j] += (w * 1000.0 / holds.max(1.0)) as u32 * day.days;
-                }
-            });
+                },
+            );
 
         // What was given back is taken up by roots or washed out.
         let keep = (1.0 - RICH_LOST_PER_YEAR * day.days as f64 / DAYS_PER_YEAR as f64) as f32;
         for r in self.rich.iter_mut() {
             *r *= keep;
         }
-        // Dead wood rots, faster on wet ground; what it held goes to the soil.
+        // Seed in dung is found by rodents and beetles, or rots.
+        let keep = (1.0 - SEED_LOST_PER_YEAR * day.days as f64 / DAYS_PER_YEAR as f64) as f32;
+        for v in self.dropped.iter_mut().flatten() {
+            *v *= keep;
+        }
+        // Fruit sets as the plants bear, and what nothing eats falls (its seed is in the kind's
+        // own spread).
         let year = day.days as f64 / DAYS_PER_YEAR as f64;
+        let mends = (1.0 - TRODDEN_FADES_PER_YEAR * year) as f32;
+        for v in self.trodden.iter_mut() {
+            *v *= mends;
+        }
+        let falls = (FRUIT_FALLS_PER_YEAR * year) as f32;
+        for (c, &(k, share)) in CARRIED.iter().enumerate() {
+            let set = (share * year / FULL as f64) as f32;
+            for i in 0..self.fruit[c].len() {
+                let f = &mut self.fruit[c][i];
+                *f += self.cover[k as usize][i] as f32 * set;
+                *f -= *f * falls;
+            }
+        }
+        // Dead wood rots, faster on wet ground; what it held goes to the soil.
         for i in 0..self.wood.len() {
             if self.wood[i] > 0.0 {
                 let wet = (0.5 + self.wetness(i)).min(1.5);
@@ -1964,6 +2133,8 @@ impl Plants {
                 }
             }
             self.dry[i] = 0;
+            // The standing grass goes up with it; the tufts sprout fresh leaf from the roots.
+            self.stand[i] = 0.0;
         }
         any
     }
@@ -2011,6 +2182,10 @@ impl Plants {
         let leafing = self.leafing;
         let back: Vec<f64> = (0..n).map(|i| self.rich_points(i)).collect();
         let falls = self.wood_falls as f64;
+        let hooves = std::mem::take(&mut self.trodden);
+        let trodden = &hooves;
+        let in_dung = std::mem::take(&mut self.dropped);
+        let dropped = &in_dung;
         let base = rng.next_u64();
         let cov = |b: &Band, k: Kind, j: usize| b.cover[k as usize][j] as f64 / full;
         self.bands().into_par_iter().for_each(|mut b| {
@@ -2102,16 +2277,31 @@ impl Plants {
                     } else {
                         t.die_back * (1.0 - smooth(0.0, 0.25, home * lit))
                     };
-                    let die = c * (1.0 / t.lifespan + failing + 3.0 * buried);
+                    // Hooves break what grows low: hard by water where herds crowd to drink,
+                    // hardly at all out on the range. What keeps its growing points under the
+                    // bite stands treading best.
+                    let trampled = match t.layer {
+                        Layer::Canopy => 0.0,
+                        l => {
+                            let load = trodden[i] as f64 * TRODDEN_FADES_PER_YEAR;
+                            let low = if l == Layer::Ground { 1.0 } else { 0.5 };
+                            TRAMPLE_MOST * low * load / (load + TRODDEN_HALF)
+                                * (1.0 - 0.5 * t.forage.bite_ok)
+                        }
+                    };
+                    let die = c * (1.0 / t.lifespan + failing + 3.0 * buried + trampled);
                     // The dead stems and trunks lie where they fell. A plant failing where it
                     // stands dies back from its tips first: only its twigs fall at once.
                     let age = b.age[k as usize][j] as f64 / DAYS_PER_YEAR as f64;
-                    let whole = c * (1.0 / t.lifespan + 3.0 * buried) + TWIGS * c * failing;
+                    let whole =
+                        c * (1.0 / t.lifespan + 3.0 * buried + trampled) + TWIGS * c * failing;
                     b.wood[j] += (whole * dt / full * k.wood_kg_m2(age) * falls) as f32;
                     let mut dc = (grow - die) * dt;
                     // New plants from seed.
                     let rain = if s.wild[k as usize] { SEED_RAIN } else { 0.0 };
-                    let seeded = (seed[k as usize][i] / full + rain).min(1.0);
+                    // And seed animals carried here in their dung.
+                    let in_dung = carried_slot(k).map_or(0.0, |c| dropped[c][i] as f64);
+                    let seeded = (seed[k as usize][i] / full + rain + in_dung).min(1.0);
                     // Grass roots drink the topsoil first: a seedling bush or tree in a thick sward
                     // goes short of water unless the ground stays wet (Riginos 2009; Walter's
                     // two layers).
@@ -2165,6 +2355,24 @@ impl Plants {
                 let target = thirst.max(if warm == 0.0 { 0.3 } else { 0.0 }) * 255.0;
                 let d = b.dry[j] as f64;
                 b.dry[j] = (d + (target - d) * 0.35) as u8;
+                // The sward's leaf: grown with the water, at the pace the grass's warmth and
+                // soil allow; lost faster once it has cured.
+                // Leaf is made from the water the soil took in since the last step: every mm
+                // a wet year adds grows more, with no ceiling until the sward is full, and the
+                // first mm of each year go back to the air from the bare top, so a dry year's
+                // thin rains grow almost nothing.
+                let grown = if s.soaked[i] {
+                    LEAF_GROWTH * warm * dt
+                } else {
+                    let mm = b.taken_in[j] as f64 / 10.0;
+                    LEAF_PER_MM * (mm - LEAF_MM_LOST * dt).max(0.0) * warm
+                };
+                b.taken_in[j] = 0;
+                let cured = b.dry[j] as f64 / 255.0;
+                let st = b.stand[j] as f64;
+                let lost = LEAF_LOST_GREEN + (LEAF_LOST_CURED - LEAF_LOST_GREEN) * cured;
+                let st = st + grown - lost * st * dt;
+                b.stand[j] = st.clamp(0.0, LEAF_MOST) as f32;
                 let green: f64 = ALL
                     .iter()
                     .map(|&k| {
@@ -2173,12 +2381,14 @@ impl Plants {
                         } else {
                             leafing[k as usize] as f64 / 255.0
                         };
-                        cov(&b, k, j) * on
+                        cov(&b, k, j) * on * k.draws_water()
                     })
                     .sum();
                 b.leaf[j] = (green.min(1.0) * 1000.0) as u16;
             }
         });
+        self.dropped = in_dung;
+        self.trodden = hooves;
     }
 
     /// The per-cell fields cut into [`BAND`]-cell bands, to work on side by side.
@@ -2187,19 +2397,25 @@ impl Plants {
         let mut age: Vec<_> = self.age.iter_mut().map(|c| c.chunks_mut(BAND)).collect();
         self.water_sum
             .chunks_mut(BAND)
+            .zip(self.taken_in.chunks_mut(BAND))
             .zip(self.dry.chunks_mut(BAND))
+            .zip(self.stand.chunks_mut(BAND))
             .zip(self.leaf.chunks_mut(BAND))
             .zip(self.wood.chunks_mut(BAND))
             .enumerate()
-            .map(|(k, (((water_sum, dry), leaf), wood))| Band {
-                start: k * BAND,
-                water_sum,
-                cover: cover.iter_mut().map(|c| c.next().unwrap()).collect(),
-                age: age.iter_mut().map(|c| c.next().unwrap()).collect(),
-                dry,
-                leaf,
-                wood,
-            })
+            .map(
+                |(k, (((((water_sum, taken_in), dry), stand), leaf), wood))| Band {
+                    start: k * BAND,
+                    water_sum,
+                    taken_in,
+                    cover: cover.iter_mut().map(|c| c.next().unwrap()).collect(),
+                    age: age.iter_mut().map(|c| c.next().unwrap()).collect(),
+                    dry,
+                    stand,
+                    leaf,
+                    wood,
+                },
+            )
             .collect()
     }
 
@@ -2256,7 +2472,8 @@ impl Plants {
                 * if t.cures {
                     // Fine fuel: a cured grass burns by how much of it stands, against a knee-high
                     // sward of 0.3 kg/m².
-                    (0.25 + 0.75 * dry) * (t.kg_m2 / FINE_FUEL_KG_M2).min(1.5)
+                    (0.25 + 0.75 * dry)
+                        * (t.kg_m2 * self.stand[i] as f64 / FINE_FUEL_KG_M2).min(1.5)
                 } else {
                     damp
                 };
@@ -2326,8 +2543,15 @@ impl Plants {
         // On ground made rich by dung and carcasses the hungry kinds grow lush and rich in
         // protein: the grazing lawns herds come back to (McNaughton 1984; Augustine 2003).
         let lush = t.hungry * self.rich_points(i) / RICH_POINTS_MOST;
+        // Grasses and herbs carry the leaf the season grew; bushes and trees their crowns.
+        let stand = if t.layer == Layer::Ground {
+            self.stand[i] as f64
+        } else {
+            1.0
+        };
         let kg = self.get(k, i) as f64 / FULL as f64
             * t.kg_m2
+            * stand
             * (1.0 + RICH_MORE_LEAF * lush)
             * t.forage.taste
             * on
@@ -2359,8 +2583,31 @@ impl Plants {
     /// proportion to what it offered, and loses the cover it does not keep under the bite
     /// ([`Forage::bite_ok`]). Grazing so falls hardest on the sweet tall grasses and leaves
     /// room to the runner grasses and to what nothing eats.
-    pub fn eat(&mut self, i: usize, mouth: Mouth, reach_m: f64, share: f64) {
+    ///
+    /// Returns the seed of each [`CARRIED`] kind the animal swallowed with the fruit, as a share
+    /// of a fully seeded cell.
+    pub fn eat(
+        &mut self,
+        i: usize,
+        mouth: Mouth,
+        reach_m: f64,
+        share: f64,
+    ) -> [f32; CARRIED.len()] {
         let share = share.clamp(0.0, 1.0);
+        if mouth == Mouth::Graze {
+            // The leaf cropped off the sward: what the grazer ate of all that stands.
+            let standing: f64 = ALL
+                .iter()
+                .filter(|k| k.traits().layer == Layer::Ground)
+                .map(|&k| self.get(k, i) as f64 / FULL as f64 * k.traits().kg_m2)
+                .sum::<f64>()
+                * self.stand[i] as f64;
+            if standing > 0.0 {
+                let eaten = share * self.food(i, mouth, reach_m).kg_m2;
+                self.stand[i] *= (1.0 - eaten / standing).clamp(0.0, 1.0) as f32;
+            }
+        }
+        let mut fruit = [0.0f32; CARRIED.len()];
         for k in ALL {
             let (kg, _, _) = self.kind_food(k, i, mouth, reach_m);
             if kg == 0.0 {
@@ -2369,6 +2616,12 @@ impl Plants {
             let t = k.traits();
             // The share of this kind's cover that was within reach and to its taste.
             let open = t.forage.taste * self.within_reach(k, i, reach_m);
+            if let Some(c) = carried_slot(k) {
+                let hanging = &mut self.fruit[c][i];
+                let took = *hanging * ((share * FRUIT_FIRST).min(1.0) * open) as f32;
+                *hanging -= took;
+                fruit[c] += took;
+            }
             let c = &mut self.cover[k as usize][i];
             let broken = (*c as f64 * share * open * (1.0 - t.forage.bite_ok)).round();
             *c -= broken as u16;
@@ -2381,6 +2634,7 @@ impl Plants {
                 self.wood[i] += (broken / FULL as f64 * kg * self.wood_falls as f64) as f32;
             }
         }
+        fruit
     }
 
     /// Height of the ground layer on a cell, metres: the cover-weighted height of its grasses,
@@ -2495,8 +2749,8 @@ impl Growth {
         Growth { site: site(land) }
     }
 
-    /// One day under `weather` (its warmth, rain and wind), as [`PlantsPlugin`] lives it.
-    /// Returns whether anything grew.
+    /// One day under `weather` (its warmth, rain, wind and the water the soil takes in), as
+    /// [`PlantsPlugin`] lives it, without fire. Returns whether anything grew.
     pub fn day(&self, plants: &mut Plants, weather: &Weather, rng: &mut Rng) -> bool {
         let day = Day {
             days: 1,
@@ -2506,7 +2760,7 @@ impl Growth {
             rain: weather.rain as f64,
             gale: if weather.storm { weather.wind } else { 0 } / 10,
         };
-        plants.live_day(&self.site, day, None, None, None, rng)
+        plants.live_day(&self.site, day, None, Some(&weather.water_in), None, rng)
     }
 }
 
@@ -2931,6 +3185,45 @@ mod tests {
             "rotting wood gave {:.1} against {:.1} g N",
             rich(&felled),
             rich(&bare)
+        );
+    }
+
+    #[test]
+    fn ground_trodden_hundreds_of_times_a_year_goes_bare_and_mends() {
+        let mut trodden = rift(3, 30);
+        let mut quiet = rift(3, 30);
+        let n = trodden.world().resource::<Land>().size();
+        let patch: Vec<usize> = (n / 2 - 4..n / 2 + 4)
+            .flat_map(|y| (n / 2 - 4..n / 2 + 4).map(move |x| y * n + x))
+            .collect();
+        let ground = |s: &Sim<NoGame>| -> f64 {
+            let p = s.world().resource::<Plants>();
+            patch
+                .iter()
+                .map(|&i| p.layer(Layer::Ground, i) as f64)
+                .sum()
+        };
+        // A year of a herd crowding in to drink: each bit of ground stepped on 2,000 times.
+        for _ in 0..DAYS_PER_YEAR {
+            {
+                let mut p = trodden.world_mut().resource_mut::<Plants>();
+                for &i in &patch {
+                    p.tread(i, 2000.0 / DAYS_PER_YEAR as f64, 1.0);
+                }
+            }
+            trodden.step();
+            quiet.step();
+        }
+        let (bare, b) = (ground(&trodden), ground(&quiet));
+        assert!(bare < b * 0.5, "trodden {bare:.0} against {b:.0}");
+        // Left alone, the ground mends and the grass creeps back.
+        for _ in 0..DAYS_PER_YEAR * 3 {
+            trodden.step();
+        }
+        let back = ground(&trodden);
+        assert!(
+            back > bare * 1.2,
+            "still bare after three years: {back:.0}, was {bare:.0}"
         );
     }
 

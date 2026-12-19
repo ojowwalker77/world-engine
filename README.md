@@ -84,7 +84,9 @@ default, a year 12 months of 30 days. Each day: whether it rains (a two-state ch
 come in spells, with about one wet day per 9 mm of the month's rain), how much (exponential
 draw), the temperature (month mean plus a drifting anomaly), the wind (mostly from the west,
 strong in storms) and whether a storm breaks (summer heat, winter fronts, the odd dry
-thunderstorm). From those: dry spells and drought (90-day rain against normal), fire danger,
+thunderstorm). Whole half years run wet or dry as well, each drawn on 1 January and 1 July and
+carrying a little into the next, so a year's rain varies about as much as at real dry-country
+stations (20-40%; days with no memory past yesterday sum to years all alike). From those: dry spells and drought (90-day rain against normal), fire danger,
 lightning that lights dry ground, fires that spread downwind and uphill and grow back, floods
 when a heavy day lifts the streams over low ground, landslides of soaked soil on steep slopes,
 and about one felt earthquake on the fault every 50 years. Today's values and events are in the
@@ -126,7 +128,11 @@ latitude belt) and grows wherever its needs are met.
   the kinds that stand in it (sedge a few centimetres, reeds a metre, papyrus more).
 - **Light.** Three layers: canopy shades bushes, both shade the ground. Kinds in one layer share
   its room, and within a layer the taller kinds shade the shorter.
-- **Change.** Grasses cure gold in the dry season and green again with the rain. Some trees drop
+- **Change.** Grasses cure gold in the dry season and green again with the rain. The tufts live
+  on from year to year, but their leaf (`Plants::stand`) is grown anew each wet season from the
+  water the soil takes in (less the first that the bare top gives back to the air), cropped by grazers, burnt by fire and weathered away while cured, so
+  a dry year stands thin and feeds thin fires. Succulents (candelabra, aloe, bowstring hemp)
+  open their pores only at night and draw about a fifth of the water an ordinary leaf does. Some trees drop
   their leaves in the cold, others in a long drought. Fire burns each kind back by how well it
   survives, cured grass fuelling it by how much of it stands; young trees die in it until they
   outgrow the grass. Gales throw some tall trees. Trees arrive one sapling at a time.
@@ -294,7 +300,8 @@ To see what one link does, run the same seed again with it cut and compare the t
 `--cut animals` (no group comes in, so nothing grazes, browses or hunts), `--cut fire` (fire
 never spreads and no front comes in), `--cut nutrients` (dung, carcasses and ash give
 nothing back to the soil) or `--cut deadwood` (dead trees and bushes vanish instead of lying to
-rot, burn and feed termites). The plants' spin-up keeps every link; the cut starts on the first
+rot, burn and feed termites) or `--cut seeds` (the seed animals swallow with fruit never comes
+out alive). The plants' spin-up keeps every link; the cut starts on the first
 day.
 
 ```
