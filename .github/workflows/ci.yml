@@ -106,6 +106,36 @@ jobs:
           name: land-maps-${{ matrix.os }}
           path: maps/
 
+  app:
+    # The world in its own window, drawn with wgpu. Tested and built on the three desktops it
+    # must run on; a still is drawn off screen (Metal on the Mac, a software Vulkan on Linux)
+    # and kept as an artifact so every change can be looked at.
+    name: app (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: app
+      - run: cargo test -p we-app
+      - run: cargo build --release -p we-app
+      - name: Software Vulkan for the still (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -y -q mesa-vulkan-drivers
+      - name: Draw a still
+        if: runner.os != 'Windows'
+        run: mkdir -p shots && ./target/release/world --seed 5 --days 180 --shot shots/north-shore.png
+      - uses: actions/upload-artifact@v4
+        if: runner.os != 'Windows'
+        with:
+          name: app-still-${{ matrix.os }}
+          path: shots/
+
   ios:
     # The corner as an iPhone app: the bridge built for iOS, the Godot project exported as an
     # Xcode project, and that project compiled without signing to prove it links. The zipped
