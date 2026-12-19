@@ -643,8 +643,13 @@ fn a_crocodile_keeps_to_deep_water_and_lives_on_its_fish() {
         let a = s.world().resource::<Animals>();
         let g = a.group(gid).expect("crocodile gone");
         let at = ((g.y / 4.0) as usize) * n + (g.x / 4.0) as usize;
+        // In the water, or basking on the bank right by it.
+        let (x, y) = ((at % n) as i32, (at / n) as i32);
+        let by_water = cells
+            .iter()
+            .any(|&i| ((i % n) as i32 - x).abs() <= 1 && ((i / n) as i32 - y).abs() <= 1);
         assert!(
-            cells.contains(&at),
+            by_water,
             "crocodile left the water: {:?} on day {}",
             g.doing,
             s.world().resource::<Weather>().day

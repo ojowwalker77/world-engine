@@ -588,6 +588,8 @@ const WADE_CM: u16 = 80;
 const DRINK_SALT: u16 = 100;
 /// Steeper than this (rise over run), a hoofed animal will not climb.
 const STEEPEST: f64 = 0.8;
+/// How far from where it lies a crocodile goes for prey or a carcass, m (along the water).
+const AQUATIC_CARRION_M: f32 = 30.0;
 /// Fire this close, m, sends a group running.
 const FIRE_M: f32 = 60.0;
 /// Edible meat and bone as shares of a body's weight.
@@ -1737,7 +1739,14 @@ fn step(a: &mut Animals, h: &Hour, p: &mut Plants, rng: &mut Rng, touched: &mut 
             h.weather.burn[i] == 255
         });
 
-        let carcass = a_carcass_ok(&a.carcasses, &a.groups, &members, gi, &percepts);
+        // A crocodile takes carrion only close by and where its water reaches it: it does not
+        // cross land to a body.
+        let in_reach = |c: &Carcass| {
+            !t.aquatic
+                || (at_water(h, h.cell(c.x, c.y))
+                    && (c.x - gx).abs() + (c.y - gy).abs() <= AQUATIC_CARRION_M)
+        };
+        let carcass = a_carcass_ok(&a.carcasses, &a.groups, &members, gi, &percepts, in_reach);
         let to_water = a.to_water[here];
         let g = &mut a.groups[gi];
         let mut doing = if fire && !s.flies() {
@@ -2057,6 +2066,7 @@ fn a_carcass_ok(
     members: &[Vec<usize>],
     gi: usize,
     percepts: &[Percept],
+    in_reach: impl Fn(&Carcass) -> bool,
 ) -> Option<u32> {
     let g = &groups[gi];
     let t = g.species.traits();
@@ -2082,7 +2092,10 @@ fn a_carcass_ok(
             _ => None,
         })
         .filter(|(_, c)| {
-            c.hours <= t.carrion_h && !c.cached && (c.meat_kg > 2.0 || (t.bone && c.bone_kg > 5.0))
+            c.hours <= t.carrion_h
+                && !c.cached
+                && (c.meat_kg > 2.0 || (t.bone && c.bone_kg > 5.0))
+                && in_reach(c)
         })
         .filter(|(_, c)| {
             // Not if something much stronger holds it.
@@ -2284,8 +2297,10 @@ fn hunt_step(
                 _ => None,
             })
             .filter(|(_, a)| !a.species.is_hunter() && !a.species.soars())
-            // A hunter of the water takes only what comes to the water's edge.
-            .filter(|(_, a)| !t.aquatic || at_water(h, h.cell(a.x, a.y)))
+            // A hunter of the water takes only what comes to the edge of its own water.
+            .filter(|(q, a)| {
+                !t.aquatic || (at_water(h, h.cell(a.x, a.y)) && q.dist_m <= AQUATIC_CARRION_M)
+            })
             .filter(|(_, a)| {
                 let kg = a.mass();
                 kg >= t.prey_kg.0 && kg <= t.prey_kg.1
@@ -2480,6 +2495,12 @@ fn strike(
         g.target = Target::None;
         g.doing = Doing::Resting;
         return false;
+    }
+    if s.traits().aquatic {
+        // A crocodile drags what it takes into the water: the body lies where it lies.
+        if let Some(p) = a.list.iter_mut().find(|x| x.id == prey) {
+            (p.x, p.y) = (gx, gy);
+        }
     }
     deaths.push((prey, Cause::Killed(s)));
     true

@@ -46,6 +46,10 @@ pub struct Month {
     /// or bushes or both (bushes grow under trees as well as between them, so the layers are
     /// not added).
     pub woody_pct: f64,
+    /// The same, only on rain-fed ground: no standing or running water, and the water table
+    /// deeper than any woody kind that grows wild here can root. Where roots reach groundwater
+    /// the rain does not set what grows (Sankaran et al. 2005 left such sites out).
+    pub rainfed_woody_pct: f64,
     /// Food standing on the last day, tonnes of dry matter: grass, and leaves within reach.
     pub grass_t: f64,
     pub browse_t: f64,
@@ -71,6 +75,8 @@ pub struct Report {
     pub land: String,
     pub years: u32,
     pub land_ha: f64,
+    /// Share of the land that is rain-fed (see [`Month::rainfed_woody_pct`]), percent.
+    pub rainfed_pct: f64,
     pub latitude: i32,
     /// Mean yearly rain the land's climate gives, mm.
     pub climate_rain: f64,
@@ -118,6 +124,19 @@ pub fn run(sim: &mut Sim<NoGame>, years: u32, land_name: &str) -> (Report, Vec<u
         let land = sim.world().resource::<Land>();
         plants::ALL.iter().map(|k| k.grows_wild_on(land)).collect()
     };
+    let rainfed: Vec<usize> = {
+        let land = sim.world().resource::<Land>();
+        let deepest = plants::ALL
+            .iter()
+            .filter(|k| k.traits().layer != Layer::Ground && k.grows_wild_on(land))
+            .map(|k| k.traits().roots_cm)
+            .fold(0.0, f64::max);
+        cells
+            .iter()
+            .copied()
+            .filter(|&i| land.water.kind[i] == 0 && land.water.table[i] as f64 > deepest)
+            .collect()
+    };
     let start_map = plants_map(sim);
     let regional = sim.world().resource::<Animals>().regional.to_vec();
 
@@ -126,6 +145,7 @@ pub fn run(sim: &mut Sim<NoGame>, years: u32, land_name: &str) -> (Report, Vec<u
         land: land_name.to_string(),
         years,
         land_ha,
+        rainfed_pct: rainfed.len() as f64 / cells.len().max(1) as f64 * 100.0,
         latitude,
         climate_rain,
         seconds: 0.0,
@@ -189,16 +209,20 @@ pub fn run(sim: &mut Sim<NoGame>, years: u32, land_name: &str) -> (Report, Vec<u
                         * 100.0
                 })
                 .collect();
-            month.woody_pct = cells
-                .iter()
-                .map(|&i| {
-                    let tree = p.layer(Layer::Canopy, i) as f64 / FULL as f64;
-                    let bush = p.layer(Layer::Shrub, i) as f64 / FULL as f64;
-                    1.0 - (1.0 - tree) * (1.0 - bush)
-                })
-                .sum::<f64>()
-                / cells.len().max(1) as f64
-                * 100.0;
+            let woody = |cells: &[usize]| {
+                cells
+                    .iter()
+                    .map(|&i| {
+                        let tree = p.layer(Layer::Canopy, i) as f64 / FULL as f64;
+                        let bush = p.layer(Layer::Shrub, i) as f64 / FULL as f64;
+                        1.0 - (1.0 - tree) * (1.0 - bush)
+                    })
+                    .sum::<f64>()
+                    / cells.len().max(1) as f64
+                    * 100.0
+            };
+            month.woody_pct = woody(&cells);
+            month.rainfed_woody_pct = woody(&rainfed);
             for &i in &cells {
                 let (g, b) = animals::forage_kg_m2(p, i, reach);
                 month.grass_t += g * cell_m2 / 1000.0;

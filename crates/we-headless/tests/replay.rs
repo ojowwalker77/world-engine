@@ -237,6 +237,8 @@ fn golden_world_hash() {
 // is not on a cell and cannot take there skips its dice.
 // Then a storm's lightning began to strike in proportion to the land's area (about 0.1 strikes
 // per km² a storm day) instead of 1 to 4 strikes on any map.
-// Then the plants' spin-up began to burn by the weather's own rules (rain in spells, the day's
-// danger, a front that spreads cell to cell with the wind) instead of a monthly sweep.
-const GOLDEN: &str = "6a824abe51b4dc7c";
+// Then the plants' spin-up began to take the weather's own rain spells and fires (the day's
+// danger, a front that spreads cell to cell with the wind) instead of even rain and a monthly
+// sweep; plants grow only as fast as the water they get; a sward holds back bush and tree
+// seedlings; aloes grow at a succulent's slow pace.
+const GOLDEN: &str = "c46a69f359df0409";

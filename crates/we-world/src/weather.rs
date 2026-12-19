@@ -932,20 +932,25 @@ pub fn front_odds(danger: f64, edge_fuel: f64, edge_km: f64) -> f64 {
     (FRONTS_PER_KM_DAY * edge_km * edge_fuel * edge_fuel * d * d).min(1.0)
 }
 
-/// Fire for a world grown on its climate's average year (the plants' spin-up), by the same
+/// Weather for a world grown on its climate's average year (the plants' spin-up), by the same
 /// rules as in play: each day of the month the rain comes in the same spells as the weather's,
-/// the danger is worked out from the dry days, warmth and wind as on a day in play
-/// ([`fire_danger`]), a front may run in across the upwind edge ([`front_odds`]) and, if it
-/// does, it spreads cell to cell with the wind until it dies down, as any fire does.
-pub struct SpinUpFire<'a> {
+/// so the grass dries in the dry spells and greens after rain; the danger is worked out from
+/// the dry days, warmth and wind as on a day in play ([`fire_danger`]); a front may run in
+/// across the upwind edge ([`front_odds`]) and, if it does, it spreads cell to cell with the
+/// wind until it dies down, as any fire does. The month is the climate's own; only the days'
+/// dice differ.
+pub struct SpinUpWeather<'a> {
     land: &'a Land,
     vc: &'a ValleyClimate,
     shape: &'a WindShape,
     wet: bool,
     dry_days: u32,
+    month: usize,
+    /// This month's days: rain (tenths of mm over the valley), wind (tenths of m/s), danger.
+    days: Vec<(u32, u32, u32)>,
 }
 
-impl<'a> SpinUpFire<'a> {
+impl<'a> SpinUpWeather<'a> {
     /// Needs [`WeatherPlugin`] built.
     pub fn new(world: &'a World) -> Self {
         Self {
@@ -954,17 +959,19 @@ impl<'a> SpinUpFire<'a> {
             shape: world.resource::<WindShape>(),
             wet: false,
             dry_days: 0,
+            month: 0,
+            days: Vec::new(),
         }
     }
 
-    /// The month `month` (0 = January) on land with `fuel` (one value per cell, 0..=255): the
-    /// cells that burnt (255), or nothing if no fire came.
-    pub fn month(&mut self, month: usize, fuel: &[u8], rng: &mut Rng) -> Option<Vec<u8>> {
-        let land = self.land;
+    /// Draw the days of month `month` (0 = January).
+    pub fn month(&mut self, month: usize, rng: &mut Rng) {
+        self.month = month;
+        self.days.clear();
         let mean = self.vc.rain[month] / 10.0;
         let wet_days = (mean / 9.0).clamp(0.0, 26.0);
         let p = wet_days / DAYS_PER_MONTH as f64;
-        let mut w: Option<Weather> = None;
+        let temperature = self.vc.temp[month].round() as i32;
         for _ in 0..DAYS_PER_MONTH {
             // Rain in spells, as in the weather's own day.
             let p_wet = if self.wet {
@@ -980,8 +987,27 @@ impl<'a> SpinUpFire<'a> {
             };
             self.dry_days = if rain >= 10 { 0 } else { self.dry_days + 1 };
             let wind = (25.0 + 20.0 * exponential(rng)) as u32;
-            let temperature = self.vc.temp[month].round() as i32;
             let danger = fire_danger(self.dry_days, temperature, wind, rain).clamp(0.0, 255.0);
+            self.days.push((rain, wind, danger as u32));
+        }
+    }
+
+    /// Rain over the valley on days `from..from + n` of the month drawn last, tenths of mm.
+    pub fn rain(&self, from: usize, n: usize) -> f64 {
+        self.days
+            .iter()
+            .skip(from)
+            .take(n)
+            .map(|d| d.0 as f64)
+            .sum()
+    }
+
+    /// The month drawn last, as fire, on land with `fuel` (one value per cell, 0..=255): the
+    /// cells that burnt (255), or nothing if no fire came.
+    pub fn fire(&self, fuel: &[u8], rng: &mut Rng) -> Option<Vec<u8>> {
+        let land = self.land;
+        let mut w: Option<Weather> = None;
+        for &(rain, wind, danger) in &self.days {
             let burning = w.as_ref().is_some_and(|w| w.burn.contains(&255));
             if !burning && rain >= 50 {
                 continue;
@@ -994,7 +1020,7 @@ impl<'a> SpinUpFire<'a> {
             day.rain = rain;
             day.wind = wind;
             day.wind_from = self.vc.prevailing;
-            day.fire_spread = danger as u32;
+            day.fire_spread = danger;
             for (i, v) in day.wind_here.iter_mut().enumerate() {
                 *v = self.shape.at(i, wind, day.wind_from);
             }
