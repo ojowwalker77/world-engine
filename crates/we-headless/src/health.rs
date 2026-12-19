@@ -124,18 +124,31 @@ pub fn checks(r: &Report) -> Vec<Check> {
             .then(|| format!("{map:.0} mm of rain is outside the 300 to 900 mm the range is for")),
     });
 
-    // Woody cover can't pass what the rain allows.
-    let woody = mean(r.months.iter().map(|m| m.woody_pct));
+    // Woody cover can't pass what the rain allows, where the rain is all the water there is.
+    let woody = mean(r.months.iter().map(|m| m.rainfed_woody_pct));
     let woody_max = (0.14 * map - 14.2).clamp(0.0, 100.0);
     out.push(Check {
         name: "woody cover",
-        what: "trees and shrubs, mean cover".into(),
+        what: format!(
+            "trees and shrubs, mean cover on rain-fed ground ({:.0}% of the land: no water on it, \
+             and the water table deeper than any tree or bush here roots)",
+            r.rainfed_pct
+        ),
         value: woody,
         low: 0.0,
         high: woody_max + 5.0,
-        unit: "% of the land",
-        source: "Sankaran et al. 2005 (Nature 438:846): below 650 mm of rain, woody cover in African savannas is at most 0.14 × rain − 14.2 %",
-        skipped: (map >= 650.0).then(|| format!("{map:.0} mm of rain: above 650 mm the rain sets no cap")),
+        unit: "% of rain-fed ground",
+        source: "Sankaran et al. 2005 (Nature 438:846): below 650 mm of rain, woody cover in African savannas is at most 0.14 × rain − 14.2 %; sites where trees reach groundwater, riparian or flooded ground were left out, since there the rain does not set the water",
+        skipped: if map >= 650.0 {
+            Some(format!("{map:.0} mm of rain: above 650 mm the rain sets no cap"))
+        } else if r.rainfed_pct < 10.0 {
+            Some(format!(
+                "only {:.0}% of the land is rain-fed: roots reach groundwater nearly everywhere",
+                r.rainfed_pct
+            ))
+        } else {
+            None
+        },
     });
 
     // Grass: the year's peak standing crop against the rain.
