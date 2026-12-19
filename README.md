@@ -4,6 +4,23 @@ Every balance report CI makes on main (`we-headless --report --check`), newest f
 Each run's numbers are one line of `runs.jsonl`; the report itself is kept under `runs/`
 whenever its numbers differ from the last one kept. Written by `scripts/sim_history.py`.
 
+## 2026-12-19 03:46 · 02badbe · Bodies pay for the ground: climbing and wading (#76)
+
+Seed 3, rift floor, 20 years (0.2 years a second). Checks: 10 ok, 1 known failures. Warnings: 1.
+
+Changed since the run before:
+
+- checks: rain 94.6 → 102, drought 18.5 → 12.9, lightning 5.07 → 5.24, fire 4.87 → 2.39, woody cover 57.2 → 59.4, plant-eaters 89.6 → 87.6
+- plants: fever_tree 7.4 → 8.7, star_grass 0.1 → 0.2, guinea_grass 2.7 → 3.1, wire_grass 23.9 → 22.9, salt_grass 4.8 → 4.3, sedge 4.9 → 4.7, croton 1.9 → 2.4, toothbrush_bush 21.1 → 26.4, raisin_bush 3.1 → 3.3, aloe 0.3 → 0.4, sansevieria 0.4 → 0.5, commiphora 0.5 → 0.7, candelabra 16.3 → 17.8, doum_palm 2 → 2.2, sycamore_fig 1.1 → 1.6, desert_date 8.3 → 8.6
+- animals: gazelle 0.48 → 0.57, impala 1.2 → 0.89, warthog 0.31 → 0.21, baboon 0.36 → 0.73
+
+Numbers:
+
+- checks: rain 102, drought 12.9, lightning 5.24, fire 2.39, termite mounds 15.8, woody cover 59.4, grass 0.166, plant-eaters 87.6, animal budget 0, food budget 0, life settles 1 (known)
+- plants, % of the land in the last year: grass 0.0, reed 6.1, shrub 0.0, oak 0.0, willow 0.0, acacia 29.0, fever_tree 8.7, red_oat_grass 0.7, star_grass 0.2, guinea_grass 3.1, wire_grass 22.9, salt_grass 4.3, sedge 4.7, papyrus 0.1, sodom_apple 0.0, leleshwa 0.0, croton 2.4, toothbrush_bush 26.4, raisin_bush 3.3, aloe 0.4, sansevieria 0.5, whistling_thorn 0.2, commiphora 0.7, candelabra 17.8, doum_palm 2.2, sycamore_fig 1.6, desert_date 8.6
+- animals on the land, mean: zebra 0.39, wildebeest 0.88, buffalo 0.29, gazelle 0.57, impala 0.89, giraffe 0.04, warthog 0.21, elephant 0.07, hippo 0.01, lion 0.04, leopard 0.03, cheetah 0.0, wild dog 0.01, hyena 0.12, jackal 0.12, baboon 0.73, vulture 0.0, flamingo 0.0, crocodile 0.02
+- report: [runs/2026-12-19-02badbe](runs/2026-12-19-02badbe/report.md), [CI run](https://github.com/ojowwalker77/world-engine/actions/runs/50439466071)
+
 ## 2026-12-19 03:39 · f9e4a6b · Aloe holds its ground again; a mother may arrive already carrying (#77)
 
 Seed 3, rift floor, 20 years (0.2 years a second). Checks: 10 ok, 1 known failures. Warnings: 1.
