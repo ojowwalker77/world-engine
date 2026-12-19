@@ -704,13 +704,18 @@ mod tests {
             let w = sim.world().resource::<Weather>();
             h.record(w, sim.world().get_resource::<Plants>());
         }
-        // Plants change when they grow (every few days), so most days share a frame.
-        let distinct = h
-            .days
-            .windows(2)
-            .filter(|d| !Arc::ptr_eq(d[0].plants.as_ref().unwrap(), d[1].plants.as_ref().unwrap()))
-            .count();
-        assert!((3..15).contains(&distinct), "{distinct}");
+        // Plants grow every few days; leaves turn day by day while a season changes. A day
+        // with nothing new shares the day before's frame.
+        let pairs = || {
+            h.days
+                .windows(2)
+                .map(|d| (d[0].plants.clone().unwrap(), d[1].plants.clone().unwrap()))
+        };
+        for (a, b) in pairs() {
+            assert_eq!(*a == *b, Arc::ptr_eq(&a, &b));
+        }
+        let grew = pairs().filter(|(a, b)| a.cover != b.cover).count();
+        assert!((3..15).contains(&grew), "{grew}");
         let stands = scene.stands(&h.days[29]);
         assert!(stands.iter().any(|s| s.kind == Kind::Oak), "oaks");
         assert!(stands.iter().any(|s| s.kind == Kind::Shrub), "scrub");

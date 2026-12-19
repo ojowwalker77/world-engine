@@ -111,13 +111,20 @@ const WATER_FOR_FULL_GROWTH: f64 = 0.4;
 /// gets, so a dry year stands thin (Le Houérou, Bingham and Skerbek 1988: grass made in a year
 /// swings about 1.5 times as much as its rain).
 const LEAF_GROWTH: f64 = 8.0;
+/// Leaf grown from each mm of water the soil takes in on rain-fed ground, as a share of the
+/// sward's full standing weight.
+const LEAF_PER_MM: f64 = 0.0035;
+/// Water taken in each year that never reaches the grass: what the bare top of the soil
+/// gives straight back to the air (rain-use studies find grass growth starting only some way
+/// above nought rain; Le Houérou 1984).
+const LEAF_MM_LOST: f64 = 160.0;
 /// Most leaf a sward carries, as a share of its full weight: a very wet year piles up more than
 /// an ordinary one, up to this.
 const LEAF_MOST: f64 = 2.0;
 /// Share of the standing leaf lost in a year while the grass stands cured: dry leaf breaks,
 /// termites take it, it weathers down (Deshmukh 1985: dead standing grass loses most of its
 /// weight within a dry season).
-const LEAF_LOST_CURED: f64 = 1.5;
+const LEAF_LOST_CURED: f64 = 3.0;
 /// How well the warmest- or coolest-fitting ground on a land must suit a kind's warmth for the
 /// kind to count as growing wild there: at its far fading edge it lives, but too slowly to
 /// hold ground against kinds at home.
@@ -125,9 +132,6 @@ const WILD_WARM_FIT: f64 = 0.25;
 /// Water a succulent's (CAM) green leaf draws against an ordinary leaf's: see
 /// [`Kind::draws_water`].
 const SUCCULENT_DRAW: f64 = 0.2;
-/// Share of the root zone's water that roots cannot pull out (the wilting point, about a
-/// sixth of what loams hold; Saxton and Rawls 2006).
-const LEAF_WILTS: f64 = 0.15;
 /// ... and while green: old leaf dies back even in the rains.
 const LEAF_LOST_GREEN: f64 = 0.3;
 /// Share of bush and tree seedlings a full, dry sward keeps from taking.
@@ -144,6 +148,7 @@ const BAND: usize = 4096;
 struct Band<'a> {
     start: usize,
     water_sum: &'a mut [u32],
+    taken_in: &'a mut [u32],
     cover: Vec<&'a mut [u16]>,
     age: Vec<&'a mut [u32]>,
     dry: &'a mut [u8],
@@ -1537,6 +1542,9 @@ pub struct Plants {
     leaf: Vec<u16>,
     /// Sum of each cell's water share (permille) since the last growth step.
     water_sum: Vec<u32>,
+    /// Water the soil took in on each cell since the last growth step, tenths of mm: what the
+    /// grass can transpire and grow its leaf from.
+    taken_in: Vec<u32>,
     /// Mean age of each kind's plants on each cell, days, in [`Kind`] order: they age every
     /// day, seedlings come in at nought, and a fire that burns a kind back to its roots starts
     /// the shoots over.
@@ -1623,6 +1631,9 @@ impl Plants {
             h.write(&v.to_le_bytes());
         }
         for v in &self.water_sum {
+            h.u32(*v);
+        }
+        for v in &self.taken_in {
             h.u32(*v);
         }
         h.write(&self.dry);
@@ -1937,6 +1948,7 @@ impl Plants {
             leafing: [255; KINDS],
             turning: [false; KINDS],
             water_sum: vec![0; n],
+            taken_in: vec![0; n],
             rich: vec![0.0; n],
             returns: 1.0,
             wood: vec![0.0; n],
@@ -1987,46 +1999,56 @@ impl Plants {
         self.water
             .par_chunks_mut(BAND)
             .zip(self.water_sum.par_chunks_mut(BAND))
+            .zip(self.taken_in.par_chunks_mut(BAND))
             .zip(self.holds.par_chunks(BAND))
             .zip(self.leaf.par_chunks(BAND))
             .enumerate()
-            .for_each(|(band, (((water, water_sum), holds_cm), leaf))| {
-                for j in 0..water.len() {
-                    let i = band * BAND + j;
-                    let holds = holds_cm[j] as f64;
-                    if s.soaked[i] {
-                        water[j] = holds_cm[j];
-                        water_sum[j] += 1000 * day.days;
-                        continue;
+            .for_each(
+                |(band, ((((water, water_sum), taken_in), holds_cm), leaf))| {
+                    for j in 0..water.len() {
+                        let i = band * BAND + j;
+                        let holds = holds_cm[j] as f64;
+                        if s.soaked[i] {
+                            water[j] = holds_cm[j];
+                            water_sum[j] += 1000 * day.days;
+                            continue;
+                        }
+                        let arrives = match water_in {
+                            Some(v) => v[i] as f64,
+                            None => day.rain * s.rain_share[i],
+                        };
+                        // The soil decides how much of it gets in; the rest runs off.
+                        let soil = s.drainage[i];
+                        let got = soil_intake(
+                            soil,
+                            s.cracks[i],
+                            water[j] as f64 / holds.max(1.0),
+                            arrives,
+                        )
+                        .min((holds - water[j] as f64).max(0.0));
+                        taken_in[j] += got.round() as u32;
+                        let mut w = water[j] as f64 + got;
+                        let pet = s.pet[i] * pet_day;
+                        // Leaves pull water up; bare ground only loses the top.
+                        let green = leaf[j] as f64 / 1000.0;
+                        let draw = pet * (0.25 + 0.75 * green) * (w / (0.5 * holds)).min(1.0);
+                        w -= draw;
+                        // A shallow water table wicks up.
+                        let table = s.table[i] as f64;
+                        if table < 150.0 {
+                            w += pet * (150.0 - table) / 150.0 * 0.8;
+                        }
+                        // What the soil cannot hold against gravity drains away, fast or slow by kind.
+                        let keep = holds * soil.hold_share;
+                        if w > keep {
+                            w -= (w - keep) * soil.drain;
+                        }
+                        let w = w.clamp(0.0, holds);
+                        water[j] = w as u16;
+                        water_sum[j] += (w * 1000.0 / holds.max(1.0)) as u32 * day.days;
                     }
-                    let arrives = match water_in {
-                        Some(v) => v[i] as f64,
-                        None => day.rain * s.rain_share[i],
-                    };
-                    // The soil decides how much of it gets in; the rest runs off.
-                    let soil = s.drainage[i];
-                    let mut w = water[j] as f64
-                        + soil_intake(soil, s.cracks[i], water[j] as f64 / holds.max(1.0), arrives);
-                    let pet = s.pet[i] * pet_day;
-                    // Leaves pull water up; bare ground only loses the top.
-                    let green = leaf[j] as f64 / 1000.0;
-                    let draw = pet * (0.25 + 0.75 * green) * (w / (0.5 * holds)).min(1.0);
-                    w -= draw;
-                    // A shallow water table wicks up.
-                    let table = s.table[i] as f64;
-                    if table < 150.0 {
-                        w += pet * (150.0 - table) / 150.0 * 0.8;
-                    }
-                    // What the soil cannot hold against gravity drains away, fast or slow by kind.
-                    let keep = holds * soil.hold_share;
-                    if w > keep {
-                        w -= (w - keep) * soil.drain;
-                    }
-                    let w = w.clamp(0.0, holds);
-                    water[j] = w as u16;
-                    water_sum[j] += (w * 1000.0 / holds.max(1.0)) as u32 * day.days;
-                }
-            });
+                },
+            );
 
         // What was given back is taken up by roots or washed out.
         let keep = (1.0 - RICH_LOST_PER_YEAR * day.days as f64 / DAYS_PER_YEAR as f64) as f32;
@@ -2335,17 +2357,21 @@ impl Plants {
                 b.dry[j] = (d + (target - d) * 0.35) as u8;
                 // The sward's leaf: grown with the water, at the pace the grass's warmth and
                 // soil allow; lost faster once it has cured.
-                // Leaf is made from the water the grass transpires, so a wetter root zone
-                // grows more, all the way up (no early ceiling, unlike a plant's spread). The
-                // last of the water clings to the soil past what roots can pull (wilting point),
-                // so a dry year's thin rains grow almost nothing.
-                let water = ((wetness.max(if s.soaked[i] { 1.0 } else { 0.0 }) - LEAF_WILTS)
-                    / (1.0 - LEAF_WILTS))
-                    .clamp(0.0, 1.0);
+                // Leaf is made from the water the soil took in since the last step: every mm
+                // a wet year adds grows more, with no ceiling until the sward is full, and the
+                // first mm of each year go back to the air from the bare top, so a dry year's
+                // thin rains grow almost nothing.
+                let grown = if s.soaked[i] {
+                    LEAF_GROWTH * warm * dt
+                } else {
+                    let mm = b.taken_in[j] as f64 / 10.0;
+                    LEAF_PER_MM * (mm - LEAF_MM_LOST * dt).max(0.0) * warm
+                };
+                b.taken_in[j] = 0;
                 let cured = b.dry[j] as f64 / 255.0;
                 let st = b.stand[j] as f64;
                 let lost = LEAF_LOST_GREEN + (LEAF_LOST_CURED - LEAF_LOST_GREEN) * cured;
-                let st = st + (LEAF_GROWTH * water * warm - lost * st) * dt;
+                let st = st + grown - lost * st * dt;
                 b.stand[j] = st.clamp(0.0, LEAF_MOST) as f32;
                 let green: f64 = ALL
                     .iter()
@@ -2371,21 +2397,25 @@ impl Plants {
         let mut age: Vec<_> = self.age.iter_mut().map(|c| c.chunks_mut(BAND)).collect();
         self.water_sum
             .chunks_mut(BAND)
+            .zip(self.taken_in.chunks_mut(BAND))
             .zip(self.dry.chunks_mut(BAND))
             .zip(self.stand.chunks_mut(BAND))
             .zip(self.leaf.chunks_mut(BAND))
             .zip(self.wood.chunks_mut(BAND))
             .enumerate()
-            .map(|(k, ((((water_sum, dry), stand), leaf), wood))| Band {
-                start: k * BAND,
-                water_sum,
-                cover: cover.iter_mut().map(|c| c.next().unwrap()).collect(),
-                age: age.iter_mut().map(|c| c.next().unwrap()).collect(),
-                dry,
-                stand,
-                leaf,
-                wood,
-            })
+            .map(
+                |(k, (((((water_sum, taken_in), dry), stand), leaf), wood))| Band {
+                    start: k * BAND,
+                    water_sum,
+                    taken_in,
+                    cover: cover.iter_mut().map(|c| c.next().unwrap()).collect(),
+                    age: age.iter_mut().map(|c| c.next().unwrap()).collect(),
+                    dry,
+                    stand,
+                    leaf,
+                    wood,
+                },
+            )
             .collect()
     }
 
