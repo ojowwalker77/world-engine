@@ -705,7 +705,7 @@ pub const TRAITS: [Traits; KINDS] = [
         half_grown_years: 0.5,
         belt: Belt::Tropics,
         salt_ok: 0.0,
-        hungry: 0.9,
+        hungry: 0.7,
         fire_escape_years: 0.0,
         warm_c: (18.0, 33.0),
         clay_fit: (0.7, 1.0),
@@ -881,7 +881,7 @@ pub const TRAITS: [Traits; KINDS] = [
         light: 0.6,
         soil_cm: 5.0,
         lifespan: 5.0,
-        die_back: 0.8,
+        die_back: 0.3,
         survives_fire: 0.4,
         burns: 0.5,
         leaves: Leaves::Evergreen,
@@ -890,7 +890,7 @@ pub const TRAITS: [Traits; KINDS] = [
         half_grown_years: 1.0,
         belt: Belt::Tropics,
         salt_ok: 0.2,
-        hungry: 0.8,
+        hungry: 0.5,
         fire_escape_years: 0.0,
         warm_c: (15.0, 32.0),
         clay_fit: (0.6, 1.0),
@@ -929,7 +929,7 @@ pub const TRAITS: [Traits; KINDS] = [
         salt_ok: 0.2,
         hungry: 0.3,
         fire_escape_years: 0.0,
-        warm_c: (12.0, 25.0),
+        warm_c: (12.0, 23.0),
         clay_fit: (0.4, 1.0),
         stands_in_cm: 0,
         cures: false,
@@ -1054,10 +1054,10 @@ pub const TRAITS: [Traits; KINDS] = [
     },
     Traits {
         name: "aloe",
-        layer: Layer::Shrub,
-        growth: 0.6,
+        layer: Layer::Ground,
+        growth: 1.0,
         reach: 2,
-        sprout: 0.6,
+        sprout: 1.0,
         roots_cm: 30.0,
         wilts_at: 0.01,
         thrives_at: 0.12,
@@ -1066,7 +1066,7 @@ pub const TRAITS: [Traits; KINDS] = [
         light: 0.6,
         soil_cm: 2.0,
         lifespan: 30.0,
-        die_back: 0.3,
+        die_back: 0.05,
         survives_fire: 0.3,
         burns: 0.05,
         leaves: Leaves::Evergreen,
@@ -1091,7 +1091,7 @@ pub const TRAITS: [Traits; KINDS] = [
     },
     Traits {
         name: "sansevieria",
-        layer: Layer::Shrub,
+        layer: Layer::Ground,
         growth: 0.4,
         reach: 1,
         sprout: 0.3,
@@ -1103,7 +1103,7 @@ pub const TRAITS: [Traits; KINDS] = [
         light: 0.25,
         soil_cm: 3.0,
         lifespan: 40.0,
-        die_back: 0.3,
+        die_back: 0.1,
         survives_fire: 0.6,
         burns: 0.05,
         leaves: Leaves::Evergreen,
@@ -1203,9 +1203,9 @@ pub const TRAITS: [Traits; KINDS] = [
     Traits {
         name: "candelabra",
         layer: Layer::Canopy,
-        growth: 0.25,
+        growth: 0.3,
         reach: 6,
-        sprout: 0.6,
+        sprout: 1.2,
         roots_cm: 150.0,
         wilts_at: 0.02,
         thrives_at: 0.12,
@@ -1277,16 +1277,16 @@ pub const TRAITS: [Traits; KINDS] = [
     Traits {
         name: "sycamore_fig",
         layer: Layer::Canopy,
-        growth: 0.4,
+        growth: 0.5,
         reach: 12,
-        sprout: 0.8,
+        sprout: 1.2,
         roots_cm: 800.0,
-        wilts_at: 0.25,
+        wilts_at: 0.2,
         thrives_at: 0.6,
         wet_feet: false,
         needs_table_cm: 400,
         light: 0.4,
-        soil_cm: 60.0,
+        soil_cm: 40.0,
         lifespan: 250.0,
         die_back: 0.6,
         survives_fire: 0.5,
@@ -1353,6 +1353,18 @@ pub const TRAITS: [Traits; KINDS] = [
 impl Kind {
     pub fn traits(self) -> &'static Traits {
         &TRAITS[self as usize]
+    }
+
+    /// Whether this kind grows wild on `land`: the land lies in its latitude belt, and some of
+    /// the map is warm or cool enough for it.
+    pub fn grows_wild_on(self, land: &Land) -> bool {
+        let t = self.traits();
+        t.belt.holds(land.config.latitude)
+            && land
+                .climate
+                .temp
+                .iter()
+                .any(|&c| warm_fit(t, c as f64 / 10.0) > 0.0)
     }
 
     /// Height and crown width of one plant of this kind at an age, metres. It grows fast while

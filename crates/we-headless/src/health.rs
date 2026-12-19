@@ -7,7 +7,6 @@
 //! site.
 
 use we_world::life::herds;
-use we_world::life::plants::{self, Layer};
 use we_world::life::tally::What;
 
 use crate::report::Report;
@@ -25,6 +24,10 @@ pub const KNOWN: &[(&str, &str)] = &[
         "only zebra and Grant's gazelle live here so far, a fifth of the plant-eater weight \
          the rain carries (their shares in the species table add up to 0.2); the rest of the \
          grazers and browsers are missing",
+    ),
+    (
+        "life settles",
+        "the rift's plants wait on animals: sodom apple only takes bare, trampled ground and          sycamore figs need birds, bats and monkeys to carry their seed along the river, and          with a fifth of the plant-eaters neither comes; bowstring hemp still creeps out on its          roots and papyrus still takes deep swamp from the reeds after 20 years",
     ),
 ];
 
@@ -132,15 +135,7 @@ pub fn checks(r: &Report) -> Vec<Check> {
     });
 
     // Woody cover can't pass what the rain allows.
-    let woody = mean(r.months.iter().map(|m| {
-        plants::ALL
-            .iter()
-            .enumerate()
-            .filter(|(_, k)| k.traits().layer != Layer::Ground)
-            .map(|(i, _)| m.cover[i])
-            .sum::<f64>()
-            .min(100.0)
-    }));
+    let woody = mean(r.months.iter().map(|m| m.woody_pct));
     let woody_max = (0.14 * map - 14.2).clamp(0.0, 100.0);
     out.push(Check {
         name: "woody cover",

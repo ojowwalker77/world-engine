@@ -20,7 +20,7 @@ use we_core::prelude::*;
 use we_world::land::Land;
 use we_world::land::climate::MONTH_NAMES;
 use we_world::life::herds::{self, Herds};
-use we_world::life::plants::{self, FULL, Plants};
+use we_world::life::plants::{self, FULL, Layer, Plants};
 use we_world::life::tally::What;
 use we_world::weather::{Calendar, DAYS_PER_MONTH, DAYS_PER_YEAR, Weather};
 
@@ -42,6 +42,10 @@ pub struct Month {
     pub water_pct: f64,
     /// Cover of each plant kind on the last day, percent of the land (in `plants::ALL` order).
     pub cover: Vec<f64>,
+    /// Woody cover on the last day, percent of the land: on each cell, the ground under trees
+    /// or bushes or both (bushes grow under trees as well as between them, so the layers are
+    /// not added).
+    pub woody_pct: f64,
     /// Food standing on the last day, tonnes of dry matter: grass, and leaves within reach.
     pub grass_t: f64,
     pub browse_t: f64,
@@ -72,6 +76,9 @@ pub struct Report {
     pub climate_rain: f64,
     pub seconds: f64,
     pub kinds: Vec<&'static str>,
+    /// Whether each kind grows wild on this land: its latitude belt, and a climate warm or cool
+    /// enough for it somewhere on the map.
+    pub wild: Vec<bool>,
     pub species: Vec<&'static str>,
     /// Animals of each species the country around carries over an area the size of the map.
     pub regional: Vec<f64>,
@@ -102,6 +109,10 @@ pub fn run(sim: &mut Sim<NoGame>, years: u32, land_name: &str) -> (Report, Vec<u
     let cell_ha = cell_m2 / 10_000.0;
     let land_ha = cells.len() as f64 * cell_ha;
     let reach = herds::TRAITS.iter().map(|t| t.reach_m).fold(0.0, f64::max);
+    let wild = {
+        let land = sim.world().resource::<Land>();
+        plants::ALL.iter().map(|k| k.grows_wild_on(land)).collect()
+    };
     let start_map = plants_map(sim);
     let regional = sim.world().resource::<Herds>().regional.to_vec();
 
@@ -114,6 +125,7 @@ pub fn run(sim: &mut Sim<NoGame>, years: u32, land_name: &str) -> (Report, Vec<u
         climate_rain,
         seconds: 0.0,
         kinds: plants::ALL.iter().map(|k| k.traits().name).collect(),
+        wild,
         species: herds::ALL_SPECIES.iter().map(|s| s.name()).collect(),
         regional,
         months: Vec::new(),
@@ -168,6 +180,16 @@ pub fn run(sim: &mut Sim<NoGame>, years: u32, land_name: &str) -> (Report, Vec<u
                         * 100.0
                 })
                 .collect();
+            month.woody_pct = cells
+                .iter()
+                .map(|&i| {
+                    let tree = p.layer(Layer::Canopy, i) as f64 / FULL as f64;
+                    let bush = p.layer(Layer::Shrub, i) as f64 / FULL as f64;
+                    1.0 - (1.0 - tree) * (1.0 - bush)
+                })
+                .sum::<f64>()
+                / cells.len().max(1) as f64
+                * 100.0;
             for &i in &cells {
                 let (g, b) = herds::forage_kg_m2(p, i, reach);
                 month.grass_t += g * cell_m2 / 1000.0;
@@ -231,18 +253,18 @@ pub fn warnings(r: &Report) -> Vec<Warning> {
     // Compare the last stretch of the run with the one before it.
     let span = (years / 3).clamp(1, 10);
 
-    for (k, kind) in plants::ALL.iter().enumerate() {
+    for (k, _) in plants::ALL.iter().enumerate() {
         let name = r.kinds[k];
         let y = yearly(&r.months, |m| m.cover[k]);
         let max = y.iter().cloned().fold(0.0, f64::max);
         let first = y[0];
         let last = mean(&y[years - span..]);
-        let wild = kind.traits().belt.holds(r.latitude);
+        let wild = r.wild[k];
         if wild && max < 0.1 {
             warn(
                 name,
                 format!(
-                    "{name} never takes hold: it grows wild at this latitude but never covers more than {max:.2}% of the land"
+                    "{name} never takes hold: it grows wild here but never covers more than {max:.2}% of the land"
                 ),
             );
         } else if first >= 1.0 && last < 0.1 {
@@ -384,10 +406,15 @@ pub fn warnings(r: &Report) -> Vec<Warning> {
         .map(|c| c.iter().map(|m| m.burned_ha).sum::<f64>() / r.land_ha * 100.0)
         .collect();
     let fire = mean(&burned);
-    let grass = plants::ALL
+    let ground: Vec<usize> = plants::ALL
         .iter()
-        .position(|k| k.traits().layer == plants::Layer::Ground);
-    let grassy = grass.is_some_and(|g| mean(&yearly(&r.months, |m| m.cover[g])) > 10.0);
+        .enumerate()
+        .filter(|(_, k)| k.traits().layer == Layer::Ground)
+        .map(|(g, _)| g)
+        .collect();
+    let grassy = mean(&yearly(&r.months, |m| {
+        ground.iter().map(|&g| m.cover[g]).sum()
+    })) > 10.0;
     if years >= 5 && fire == 0.0 && grassy {
         warn("fire", format!("no fire in {years} years on grassy land"));
     } else if fire > 60.0 {
@@ -894,11 +921,7 @@ table {{ border-collapse:collapse; font-size:13px; }} td, th {{ padding:2px 12px
             "{} ({:?}{})",
             t.name,
             t.layer,
-            if t.belt.holds(r.latitude) {
-                ""
-            } else {
-                ", not wild here"
-            }
+            if r.wild[k] { "" } else { ", not wild here" }
         )
         .to_lowercase();
         s.push_str(&chart(
