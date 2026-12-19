@@ -55,10 +55,15 @@ const LAKE_BOTTOM_CM: u16 = 150;
 /// Shallows for spring spawners, at most this deep, cm, and at least this warm, °C.
 const SHALLOWS_CM: u16 = 150;
 const SHALLOWS_C: f32 = 8.0;
-/// Flooded marsh for pike: at most this deep, cm.
+/// Weedy edges and flooded marsh for pike: at most this deep, cm.
 const MARSH_CM: u16 = 100;
 /// Water under ice, °C: it lies at 0 under the ice and 4 at the bottom.
 const UNDER_ICE_C: f32 = 2.0;
+/// Water this deep, cm, keeps a cool layer at the bottom through the summer that fish can sink
+/// into: about as warm as the water was when it last turned over in the cold season (never
+/// below 4 °C, the densest water), plus [`DEEP_WARMS_C`] °C.
+const DEEP_CM: u16 = 400;
+const DEEP_WARMS_C: f32 = 6.0;
 /// Days a kind's spawning keeps its stock adding young.
 const SPAWN_LASTS_DAYS: u32 = 365;
 /// Share of its growth a kind keeps in a year it did not spawn: the grown fish still put on
@@ -276,12 +281,21 @@ pub fn algae_most(salt: u16) -> f32 {
     }
 }
 
-/// Water on cell `i` today, °C.
-pub fn water_c(weather: &Weather, i: usize) -> f32 {
+/// Water on cell `i` today (month `m`), °C: the coldest a fish there can find.
+pub fn water_c(land: &Land, weather: &Weather, i: usize, m: usize) -> f32 {
     if weather.ice.get(i).is_some_and(|&c| c > 0) {
-        UNDER_ICE_C
+        return UNDER_ICE_C;
+    }
+    let air = (weather.temperature as f32 / 10.0).max(0.5);
+    if land.water.level[i][m] >= DEEP_CM {
+        let coldest = (0..12)
+            .map(|mm| land.climate.month_temp(i, mm))
+            .min()
+            .unwrap_or(0) as f32
+            / 10.0;
+        air.min(coldest.max(4.0) + DEEP_WARMS_C)
     } else {
-        (weather.temperature as f32 / 10.0).max(0.5)
+        air
     }
 }
 
@@ -292,7 +306,7 @@ pub fn fish_can_live(land: &Land, weather: &Weather, k: Fish, i: usize, m: usize
     if land.is_sea(i) || level < t.depth_cm || land.water.salinity[i][m] > FISH_SALT {
         return false;
     }
-    let c = water_c(weather, i);
+    let c = water_c(land, weather, i, m);
     if c > t.dies_c || c < t.cold_c {
         return false;
     }
@@ -313,14 +327,15 @@ fn spawning_ground(land: &Land, weather: &Weather, k: Fish, i: usize, m: usize) 
     let stream = land.water.is(i, water::STREAM);
     let ice = weather.ice.get(i).is_some_and(|&c| c > 0);
     match k.traits().spawns {
-        Spawns::WarmWater => water_c(weather, i) >= 20.0,
+        Spawns::WarmWater => water_c(land, weather, i, m) >= 20.0,
         Spawns::Stream => stream,
         Spawns::LakeBottom => !stream && level >= LAKE_BOTTOM_CM,
-        Spawns::Shallows => !stream && level <= SHALLOWS_CM && water_c(weather, i) >= SHALLOWS_C,
-        Spawns::FloodedMarsh => {
-            !ice && level <= MARSH_CM
-                && (land.water.is(i, water::MARSH) || weather.flood.get(i).is_some_and(|&c| c > 0))
+        Spawns::Shallows => {
+            !stream && level <= SHALLOWS_CM && water_c(land, weather, i, m) >= SHALLOWS_C
         }
+        // Pike lay on drowned grass and weed at the edge of standing water, in a marsh or
+        // where the spring flood spreads.
+        Spawns::FloodedMarsh => !ice && !stream && level <= MARSH_CM,
     }
 }
 
@@ -563,13 +578,7 @@ fn fish_day(f: &mut Fields, land: &Land, weather: &Weather, m: usize) {
     let mut next = f.fish.clone();
     for i in 0..n * n {
         let fed = (f.algae[i] / ALGAE_FRESH).clamp(0.1, 1.0);
-        let c = water_c(weather, i);
-        // How full the water is of fish that live on its small life, share of what it holds.
-        let load: f32 = here
-            .iter()
-            .filter(|k| !k.traits().eats_fish)
-            .map(|&k| f.fish[i][k as usize] / (k.traits().most_kg_m2 * fed))
-            .sum();
+        let c = water_c(land, weather, i, m);
         let prey: f32 = here
             .iter()
             .filter(|k| !k.traits().eats_fish)
@@ -616,6 +625,10 @@ fn fish_day(f: &mut Fields, land: &Land, weather: &Weather, m: usize) {
                 next[i][ki] +=
                     gain.max(0.0) * (1.0 - short) + gain.min(0.0) - short * PIKE_UPKEEP * fish;
             } else {
+                // Each kind fills its own part of the water (trout the insects, char the cold
+                // plankton, perch the weedy shallows), so each grows toward what the water
+                // holds of its own kind, not of all fish together.
+                let load = fish / (t.most_kg_m2 * fed);
                 next[i][ki] += grow * fish * (1.0 - load);
             }
             next[i][ki] -= t.dies * fish;
