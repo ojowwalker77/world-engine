@@ -48,10 +48,10 @@ const RICH_MORE_PROTEIN: f64 = 0.4;
 const RICH_LOST_PER_YEAR: f64 = 0.4;
 /// Nitrogen in plant dry matter, and the share of a burnt plant's nutrients its ash keeps
 /// (fire sends most of the nitrogen up as smoke; the phosphorus and the bases stay).
-const PLANT_N: f64 = 0.012;
+pub const PLANT_N: f64 = 0.012;
 const ASH_KEEPS: f64 = 0.2;
 /// Nitrogen in dead wood, share of its dry mass (wood is poor: 0.3-0.5%).
-const WOOD_N: f64 = 0.004;
+pub const WOOD_N: f64 = 0.004;
 /// Share of the dead wood lying in the open that rots a year where no termites reach it, on
 /// ground that stays half wet. In an African savanna wood lost 12.6% a year away from termite
 /// mounds (Lake Mburo, Uganda, 2019), and termites did two thirds of the work on dry wood
