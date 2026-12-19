@@ -735,7 +735,15 @@ fn a_crocodile_strikes_only_at_the_waters_edge() {
                     let (x, y) = ((i % n) as i32, (i / n) as i32);
                     (x - cx).abs() <= 1 && (y - cy).abs() <= 1
                 });
-                assert!(near, "a strike away from the water");
+                let g = a
+                    .groups
+                    .iter()
+                    .find(|g| g.species == Species::Crocodile)
+                    .map(|g| (g.x, g.y));
+                assert!(
+                    near,
+                    "a strike away from the water at {cx},{cy}, croc {g:?}"
+                );
             }
         }
     }

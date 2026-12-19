@@ -2591,7 +2591,7 @@ fn hunt_step(
         Target::Animal(id) => percepts
             .iter()
             .find(|q| q.thing == Thing::Animal(id))
-            .filter(|q| !t.aquatic || ambush_from_water(h, q, find(id)))
+            .filter(|q| !t.aquatic || ambush_from_water(h, (g.x, g.y), q, find(id)))
             .copied(),
         _ => None,
     };
@@ -2604,7 +2604,7 @@ fn hunt_step(
             })
             .filter(|(_, a)| !a.species.is_hunter() && !a.species.soars())
             // A hunter of the water takes only what comes to the edge of its own water.
-            .filter(|(q, a)| !t.aquatic || ambush_from_water(h, q, Some(a)))
+            .filter(|(q, a)| !t.aquatic || ambush_from_water(h, (g.x, g.y), q, Some(a)))
             .filter(|(_, a)| {
                 let kg = a.mass();
                 kg >= t.prey_kg.0 && kg <= t.prey_kg.1
@@ -2673,9 +2673,21 @@ fn hunt_step(
     Some(id)
 }
 
-/// Whether prey sensed as `q` is at the water's edge close enough for a hunter of the water.
-fn ambush_from_water(h: &Hour, q: &Percept, prey: Option<&Animal>) -> bool {
-    q.dist_m <= AQUATIC_CARRION_M && prey.is_some_and(|a| at_water(h, h.cell(a.x, a.y)))
+/// Whether prey sensed as `q` is at the water's edge close enough for a hunter of the water at
+/// `from`: near enough, and the hunter can swim to it (water all the way but for the cell the
+/// prey stands on), so a pool across dry ground is not its water.
+fn ambush_from_water(h: &Hour, from: (f32, f32), q: &Percept, prey: Option<&Animal>) -> bool {
+    if q.dist_m > AQUATIC_CARRION_M || !prey.is_some_and(|a| at_water(h, h.cell(a.x, a.y))) {
+        return false;
+    }
+    let wet = |i: usize| h.land.water.level[i][h.month] > 0;
+    let steps = (q.dist_m / h.cell_m).ceil().max(1.0) as usize;
+    let end = h.cell(q.x, q.y);
+    (0..steps).all(|k| {
+        let f = k as f32 / steps as f32;
+        let i = h.cell(from.0 + (q.x - from.0) * f, from.1 + (q.y - from.1) * f);
+        wet(i) || i == end
+    })
 }
 
 /// Whether cell `i` is water or touches it: where a drinker stands.
