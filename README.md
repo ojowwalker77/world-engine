@@ -4,6 +4,19 @@ Every balance report CI makes on main (`we-headless --report --check`), newest f
 Each run's numbers are one line of `runs.jsonl`; the report itself is kept under `runs/`
 whenever its numbers differ from the last one kept. Written by `scripts/sim_history.py`.
 
+## 2026-12-19 01:05 · 89df50f · Candidate seeds: the top five of a 150-seed survey, and how to open them (#65)
+
+Seed 3, rift floor, 20 years (0.4 years a second). Checks: 8 ok, 2 known failures. Warnings: 5.
+
+Same numbers as the run before.
+
+Numbers:
+
+- checks: rain 93.3, drought 20.4, lightning 313 (known), fire 11.2, woody cover 62.5, grass 0.227, plant-eaters 89.9, animal budget 0, food budget 0, life settles 5 (known)
+- plants, % of the land in the last year: grass 0.0, reed 10.9, shrub 0.0, oak 0.0, willow 0.0, acacia 41.1, fever_tree 8.2, red_oat_grass 7.0, star_grass 0.2, guinea_grass 1.2, wire_grass 23.0, salt_grass 5.0, sedge 4.9, papyrus 0.4, sodom_apple 0.0, leleshwa 0.0, croton 2.8, toothbrush_bush 26.8, raisin_bush 8.0, aloe 1.1, sansevieria 1.6, whistling_thorn 0.4, commiphora 4.8, candelabra 2.2, doum_palm 0.8, sycamore_fig 0.0, desert_date 4.6
+- animals on the land, mean: zebra 0.38, wildebeest 0.86, buffalo 0.34, gazelle 0.72, impala 1.04, giraffe 0.07, warthog 0.25, elephant 0.05, hippo 0.02, lion 0.04, leopard 0.02, cheetah 0.01, wild dog 0.0, hyena 0.12, jackal 0.14, baboon 0.54, vulture 0.0, flamingo 0.0, crocodile 0.04
+- report: [runs/2026-12-19-171249f](runs/2026-12-19-171249f/report.md), [CI run](https://github.com/ojowwalker77/world-engine/actions/runs/50422848925)
+
 ## 2026-12-19 00:52 · 171249f · Animals: algae, fish and termites; crocodile and flamingo (#64)
 
 Seed 3, rift floor, 20 years (0.4 years a second). Checks: 8 ok, 2 known failures. Warnings: 5.
