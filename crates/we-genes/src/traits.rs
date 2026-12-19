@@ -42,6 +42,11 @@ pub enum Trait {
     Fertility,
     Lifespan,
     Eyesight,
+    Metabolism,
+    FatStore,
+    HeatTolerance,
+    SleepNeed,
+    Chronotype,
     // Temperament.
     Boldness,
     Curiosity,
@@ -59,8 +64,13 @@ pub enum Trait {
     Hunt,
 }
 
+/// Body traits: the first in [`TRAITS`].
+pub const BODY: usize = 13;
+/// Temperaments: next after the body traits.
+pub const MIND: usize = 7;
+
 /// Every trait, in genome order.
-pub const TRAITS: [Trait; 21] = [
+pub const TRAITS: [Trait; BODY + MIND + 6] = [
     Trait::Strength,
     Trait::Endurance,
     Trait::Stature,
@@ -69,6 +79,11 @@ pub const TRAITS: [Trait; 21] = [
     Trait::Fertility,
     Trait::Lifespan,
     Trait::Eyesight,
+    Trait::Metabolism,
+    Trait::FatStore,
+    Trait::HeatTolerance,
+    Trait::SleepNeed,
+    Trait::Chronotype,
     Trait::Boldness,
     Trait::Curiosity,
     Trait::Sociability,
@@ -105,6 +120,11 @@ impl Trait {
             Trait::Fertility => "fertility",
             Trait::Lifespan => "lifespan",
             Trait::Eyesight => "eyesight",
+            Trait::Metabolism => "metabolism",
+            Trait::FatStore => "fat store",
+            Trait::HeatTolerance => "heat tolerance",
+            Trait::SleepNeed => "sleep need",
+            Trait::Chronotype => "body clock",
             Trait::Boldness => "boldness",
             Trait::Curiosity => "curiosity",
             Trait::Sociability => "sociability",
@@ -122,11 +142,11 @@ impl Trait {
     }
 
     pub fn is_body(self) -> bool {
-        (self as usize) < 8
+        (self as usize) < BODY
     }
 
     pub fn is_gift(self) -> bool {
-        (self as usize) >= 15
+        (self as usize) >= BODY + MIND
     }
 
     /// Loci that push it.
@@ -150,6 +170,8 @@ impl Trait {
             Trait::ColdTolerance => 0.4,
             Trait::FeverResistance => 0.3,
             Trait::Eyesight => 0.6,
+            Trait::Metabolism | Trait::SleepNeed => 0.3,
+            Trait::Chronotype => 0.5,
             _ => 0.4,
         }
     }
@@ -162,6 +184,8 @@ impl Trait {
             Trait::Endurance => 0.15,
             Trait::Fertility => 0.2,
             Trait::Lifespan => 0.15,
+            Trait::Metabolism => 0.08,
+            Trait::SleepNeed => 0.1,
             _ => 0.15,
         }
     }
@@ -191,10 +215,13 @@ pub fn standard(g: &Genome, grown: &Grown, t: Trait) -> f32 {
 /// What a person is, as far as genes and growing up go.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Traits {
-    /// Body traits as a multiple of the usual (1), in [`TRAITS`] order (the first eight).
-    pub body: [f32; 8],
-    /// Temperament from -1 to 1, 0 the usual, in [`TRAITS`] order (the next seven).
-    pub temperament: [f32; 7],
+    /// Body traits as a multiple of the usual (1), in [`TRAITS`] order (the first [`BODY`]).
+    /// The body clock is not a multiple; see `clock_h`.
+    pub body: [f32; BODY],
+    /// When in the day the body clock runs, hours from the usual: positive a late riser.
+    pub clock_h: f32,
+    /// Temperament from -1 to 1, 0 the usual, in [`TRAITS`] order (the next [`MIND`]).
+    pub temperament: [f32; MIND],
     /// Gift copies of each inclination, in [`GIFTS`] order.
     pub gifts: [u8; 6],
 }
@@ -206,12 +233,15 @@ impl Traits {
             (1.0 + standard(g, grown, t) * t.body_spread()).max(0.3)
         });
         let temperament = std::array::from_fn(|i| {
-            let z = standard(g, grown, TRAITS[8 + i]);
+            let z = standard(g, grown, TRAITS[BODY + i]);
             z / (1.0 + z.abs())
         });
         let gifts = std::array::from_fn(|i| g.push(GIFTS[i]) as u8);
+        // A spread of 1: people spread over about two hours either way.
+        let clock_h = standard(g, grown, Trait::Chronotype);
         Self {
             body,
+            clock_h,
             temperament,
             gifts,
         }
@@ -224,14 +254,14 @@ impl Traits {
 
     pub fn temperament(&self, t: Trait) -> f32 {
         assert!(!t.is_body() && !t.is_gift());
-        self.temperament[t as usize - 8]
+        self.temperament[t as usize - BODY]
     }
 
     /// How much faster than usual this person learns a kind of work: a quarter faster for each
     /// gift copy.
     pub fn gift(&self, t: Trait) -> f32 {
         assert!(t.is_gift());
-        1.0 + 0.25 * self.gifts[t as usize - 15] as f32
+        1.0 + 0.25 * self.gifts[t as usize - BODY - MIND] as f32
     }
 
     pub fn feelings(&self) -> Feelings {

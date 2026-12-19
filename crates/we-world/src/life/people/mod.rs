@@ -6,6 +6,7 @@
 //! and when it lies down are for whatever drives it.
 
 pub mod body;
+pub mod born;
 pub mod build;
 
 pub use body::{Act, Body, Death, Exposure, Feel};

@@ -9,5 +9,6 @@ publish.workspace = true
 
 [dependencies]
 we-core.workspace = true
+we-genes.workspace = true
 bevy_ecs.workspace = true
 rayon.workspace = true

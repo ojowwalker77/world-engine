@@ -25,7 +25,7 @@
 use serde::{Deserialize, Serialize};
 use we_core::rng::Rng;
 
-use crate::traits::{TRAITS, Trait};
+use crate::traits::{BODY, MIND, TRAITS, Trait};
 
 /// Loci for each body trait.
 pub const BODY_LOCI: usize = 3;
@@ -34,7 +34,7 @@ pub const MIND_LOCI: usize = 2;
 /// Loci for each inclination.
 pub const GIFT_LOCI: usize = 2;
 /// Every locus in a genome.
-pub const LOCI: usize = 8 * BODY_LOCI + 7 * MIND_LOCI + 6 * GIFT_LOCI;
+pub const LOCI: usize = BODY * BODY_LOCI + MIND * MIND_LOCI + 6 * GIFT_LOCI;
 
 /// Chance that a founder's copy of a gene carries a hidden weakness. With [`WEAK_COST`] this is
 /// set so a first cousins' child is about 3.5 points more likely to die before growing up than
