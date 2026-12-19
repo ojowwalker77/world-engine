@@ -151,6 +151,7 @@ impl Scene {
                     SoilKind::RiverSilt => [146.0, 128.0, 104.0],
                     // Pale lime showing through a thin soil.
                     SoilKind::Calcrete => [212.0, 198.0, 168.0],
+                    SoilKind::Sand => [208.0, 192.0, 150.0],
                     SoilKind::Thin | SoilKind::Loam => {
                         // Sandy and poor is pale, rich loam is dark brown, clay is reddish.
                         let fert = s.fertility[i] as f64 / 200.0;

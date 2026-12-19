@@ -134,4 +134,5 @@ fn golden_look() {
 // Then the grass leaf began to grow from the water each cell's soil takes in.
 // Then shade-bearing tree seedlings began to take root under a closed canopy.
 // Then gales began to throw trees as often as meant (the odds had been rounded down to none).
-const GOLDEN_LOOK: &str = "045d749c20c45386";
+// Then gentle lake shores got a soil of their own: sand.
+const GOLDEN_LOOK: &str = "cada6b5c6f4c850c";

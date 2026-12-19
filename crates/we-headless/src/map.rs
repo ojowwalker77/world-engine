@@ -291,6 +291,7 @@ pub fn soil_kinds(l: &Land) -> Vec<u8> {
             SoilKind::SaltCrust => [252.0, 252.0, 248.0],
             SoilKind::SodaCrust => [214.0, 214.0, 200.0],
             SoilKind::Calcrete => [238.0, 226.0, 190.0],
+            SoilKind::Sand => [222.0, 204.0, 158.0],
         }
     })
 }

@@ -71,10 +71,16 @@ pub enum SoilKind {
     /// Calcrete: in dry ground, lime carried down by rain cements into a pale hard pan under a
     /// thin soil. Roots stop at the pan and water perches on it.
     Calcrete,
+    /// Sand on a gently sloping lake shore: the waves wash the finer stuff away and leave it
+    /// clean, pale and loose. Water runs straight through it.
+    Sand,
 }
 
+/// A shore steeper than this (rise over run) is stony: the waves take the sand off it.
+const SAND_SLOPE: f64 = 0.08;
+
 impl SoilKind {
-    pub const ALL: [SoilKind; 9] = [
+    pub const ALL: [SoilKind; 10] = [
         SoilKind::Thin,
         SoilKind::Loam,
         SoilKind::Peat,
@@ -84,6 +90,7 @@ impl SoilKind {
         SoilKind::SaltCrust,
         SoilKind::SodaCrust,
         SoilKind::Calcrete,
+        SoilKind::Sand,
     ];
 
     pub fn key(self) -> &'static str {
@@ -97,6 +104,7 @@ impl SoilKind {
             SoilKind::SaltCrust => "salt crust",
             SoilKind::SodaCrust => "soda crust",
             SoilKind::Calcrete => "calcrete",
+            SoilKind::Sand => "sand",
         }
     }
 
@@ -121,6 +129,8 @@ impl SoilKind {
             SoilKind::SaltCrust | SoilKind::SodaCrust => d(0.45, 1.0, 0.05, 150.0),
             // A thin soil over the pan: roots stop at it and water perches on it.
             SoilKind::Calcrete => d(0.8, 1.0, 0.08, 45.0),
+            // Loose sand holds little and lets the rest straight through.
+            SoilKind::Sand => d(1.0, 0.4, 0.8, 150.0),
         }
     }
 
@@ -131,6 +141,7 @@ impl SoilKind {
             SoilKind::RiverSilt => 30.0,
             SoilKind::RedEarth => 10.0,
             SoilKind::Calcrete => -35.0,
+            SoilKind::Sand => -30.0,
             _ => 0.0,
         }
     }
@@ -413,6 +424,9 @@ fn kinds(land: &Land, s: &mut Soil) {
             } else {
                 SoilKind::SaltCrust
             }
+        } else if !open_water && metres(lake[i]) <= 12.0 && slope < SAND_SLOPE && table < 100.0 {
+            // Within the waves' reach of a lake, on a gentle shore.
+            SoilKind::Sand
         } else if rock == Rock::Alluvium && metres(river[i]) <= 24.0 {
             SoilKind::RiverSilt
         } else if from_lava && gathers && table < 250.0 {
@@ -452,6 +466,10 @@ fn kinds(land: &Land, s: &mut Soil) {
                 ph = 98.0;
             }
             SoilKind::Calcrete => ph = ph.max(82.0),
+            SoilKind::Sand => {
+                clay = clay.min(5.0);
+                sand = sand.max(88.0);
+            }
             _ => {}
         }
         let clay = clay.clamp(3.0, 70.0);

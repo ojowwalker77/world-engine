@@ -273,10 +273,22 @@ another is `people::Build`, a few multipliers filled at birth (size, metabolism,
 insulation, shivering, sweating, fat storage, sleep need, body-clock timing); the body reads it
 and never writes it.
 
+A life runs a day at a time (`Body::day`, `people::life`): a child grows toward the height
+of its age (WHO to two, then pre-industrial Norwegian children; men about 172 cm, women 160 cm
+by 20) only while fed, so a hungry child is stunted; a girl comes of age once tall and fat
+enough (about 15-16, as in 1840s Norway); a woman who lies with a man may conceive, as often
+as her age, her fat and her nursing allow; pregnancy runs 266 days, may be lost, and births
+can kill the mother (about 1 in 100); a sickness the world exposes the body to takes hold as
+far as past illnesses leave it open, and kills as far as frailty (babies, the old), hunger and
+cold make it vulnerable; past 30 frailty doubles about every 8 years. The world says who lies
+with whom, who is near the sick and when a child is weaned; the body answers. Life-course
+make-up (growth, ageing, immunity, fertility, strength, endurance) is in `Build` too.
+
 `we-headless --north-shore --land 48 --people DIR [--check]` lives a man and a woman through a
 year of the land's own weather by a fixed lab routine (fed, dressed for each hour, working out
 of doors, sleeping in an unheated shelter), plus the coldest night out and a fall into the lake,
-and holds the results against real people (`people.rs`).
+and follows 10,000 births to death a day at a time, kept fed and warm, against forager and
+pre-industrial life tables (`people.rs`).
 
 ## Determinism rules
 

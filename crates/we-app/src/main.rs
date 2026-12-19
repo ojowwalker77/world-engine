@@ -92,6 +92,7 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
             }
             "--plain" => a.plain = true,
             "--shot" => a.shot = Some(PathBuf::from(value("--shot")?)),
+            "--sandbox" => a.world.sandbox = true,
             "--size" => {
                 let v = value("--size")?;
                 let (w, h) = v.split_once('x').ok_or("--size looks like 1280x720")?;
@@ -100,7 +101,7 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
             }
             "-h" | "--help" => {
                 return Err(
-                    "world [--seed N] [--land CELLS] [--days N] [--size WxH] [--zoom X] [--hour H] [--heading 0-7] [--frames N] [--plain] [--shot out.png]"
+                    "world [--seed N] [--land CELLS] [--sandbox] [--days N] [--size WxH] [--zoom X] [--hour H] [--heading 0-7] [--frames N] [--plain] [--shot out.png]"
                         .into(),
                 );
             }
