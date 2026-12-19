@@ -198,6 +198,29 @@ impl Locomotion {
         (self.power_w_kg / speed.max(1.0)).min(grip)
     }
 
+    /// What to ask for to go `way` at `speed` m/s: the slowest gait that reaches it.
+    pub fn toward(&self, way: (f32, f32), speed: f32) -> Intent {
+        let gait = if speed <= 0.0 {
+            Gait::Stand
+        } else if speed <= self.walk.1 {
+            Gait::Walk
+        } else if self.trot.is_some_and(|t| speed <= t.1) {
+            Gait::Trot
+        } else {
+            Gait::Gallop
+        };
+        let (lo, hi) = self.range(gait);
+        Intent {
+            dir: way,
+            gait,
+            pace: if hi > lo {
+                (speed - lo) / (hi - lo)
+            } else {
+                0.0
+            },
+        }
+    }
+
     /// Energy to keep going at `speed` m/s for one second, J.
     pub fn cost_w(&self, speed: f32) -> f32 {
         (self.stand_w_kg + self.move_j_kg_m * speed) * self.kg
@@ -258,6 +281,11 @@ pub struct Effort {
 }
 
 impl Effort {
+    pub fn add(&mut self, other: Effort) {
+        self.joules += other.joules;
+        self.metres += other.metres;
+    }
+
     /// Energy burned as a share of a day's needs.
     pub fn days(&self, l: &Locomotion) -> f32 {
         self.joules / l.day_j
@@ -315,6 +343,17 @@ impl Body {
         let to = unit(want.dir);
         let mut left = seconds.max(0.0);
         while left > 1e-6 {
+            // Steady and facing the way: the rest is one stretch at even speed.
+            let facing =
+                to.is_none_or(|d| (d.0 - self.dir.0).abs() + (d.1 - self.dir.1).abs() < 1e-4);
+            if facing && (self.speed - target).abs() < 1e-4 {
+                let v = self.speed;
+                self.x += self.dir.0 * v * left;
+                self.y += self.dir.1 * v * left;
+                e.metres += v * left;
+                e.joules += l.cost_w(v) * left;
+                break;
+            }
             let dt = left.min(STEP_S);
             left -= dt;
             // Turn: as tight as the grip holds at this speed.

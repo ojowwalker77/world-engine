@@ -165,6 +165,8 @@ fn elephants_break_grown_trees_gazelles_only_reach_saplings() {
             mother: u32::MAX,
             x,
             y,
+            dir: (1.0, 0.0),
+            speed: 0.0,
             energy: 1.0,
             water: 5.0,
             tired: 0.0,
@@ -396,6 +398,51 @@ fn mothers_give_birth_to_young_that_follow_them() {
     assert!(!born.is_empty(), "no birth");
     assert!(born.iter().all(|x| x.group == gid));
     assert!(a.born[Species::Impala as usize] > 0);
+}
+
+#[test]
+fn every_animal_walks_on_its_own_legs() {
+    // Hour by hour no animal gets farther than its body could carry it, none stands on ground
+    // its kind cannot stand on, and no group's members sit in one heap.
+    let mut s = rift(3);
+    s.world_mut().resource_mut::<AnimalBias>().arrivals = 200_000;
+    let mut last: std::collections::BTreeMap<u32, (f32, f32)> = Default::default();
+    let mut moves = 0;
+    for _ in 0..24 * 15 {
+        s.run(1);
+        let land = s.world().resource::<Land>();
+        let m = s.world().resource::<Weather>().month as usize % 12;
+        let a = s.world().resource::<Animals>();
+        for an in a.list.iter().filter(|an| !an.species.flies()) {
+            let l = body::Locomotion::sized(an.species, an.mass_share());
+            if let Some(&(x, y)) = last.get(&an.id) {
+                let d = ((an.x - x).powi(2) + (an.y - y).powi(2)).sqrt();
+                assert!(
+                    d <= l.top() * HOUR_S + 1.0,
+                    "{} went {d} m in an hour",
+                    an.species.name()
+                );
+                assert!(an.speed <= l.top() + 1e-3);
+                moves += (d > 0.5) as u32;
+            }
+            let (n, cm) = (land.size(), land.config.cell_m as f32);
+            let c = |v: f32| ((v / cm) as usize).min(n - 1);
+            let i = c(an.y) * n + c(an.x);
+            assert!(
+                walkable(land, an.species, i, m),
+                "{} stands where it cannot: cell {i} month {m} deep {} slope {} was {:?} now {:?} doing {:?} age {}",
+                an.species.name(),
+                land.water.level[i][m],
+                land.slope(i),
+                last.get(&an.id),
+                (an.x, an.y),
+                a.doing_of(an),
+                an.age_days
+            );
+        }
+        last = a.list.iter().map(|an| (an.id, (an.x, an.y))).collect();
+    }
+    assert!(moves > 100, "only {moves} moves");
 }
 
 #[test]
@@ -677,20 +724,19 @@ fn a_crocodile_strikes_only_at_the_waters_edge() {
         for e in &a.yesterday_events {
             if let AnimalEvent::Hunted {
                 hunter: Species::Crocodile,
+                cell,
                 ..
-            } = e
+            } = *e
             {
                 strikes += 1;
+                // Where it struck is at the water's edge.
+                let (cx, cy) = ((cell as usize % n) as i32, (cell as usize / n) as i32);
+                let near = cells.iter().any(|&i| {
+                    let (x, y) = ((i % n) as i32, (i / n) as i32);
+                    (x - cx).abs() <= 1 && (y - cy).abs() <= 1
+                });
+                assert!(near, "a strike away from the water");
             }
-        }
-        // Whatever they killed lies at the water's edge.
-        for c in &a.carcasses {
-            let (cx, cy) = ((c.x / 4.0) as i32, (c.y / 4.0) as i32);
-            let near = cells.iter().any(|&i| {
-                let (x, y) = ((i % n) as i32, (i / n) as i32);
-                (x - cx).abs() <= 1 && (y - cy).abs() <= 1
-            });
-            assert!(near, "a kill away from the water");
         }
     }
     assert!(strikes > 0, "the crocodiles never struck");
