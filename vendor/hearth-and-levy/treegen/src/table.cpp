@@ -1,6 +1,8 @@
 #include "table.hpp"
 
 #include <charconv>
+#include <cstdlib>
+#include <string>
 
 namespace treegen {
 
@@ -45,8 +47,8 @@ Table::Table(std::span<const char* const> lines) {
       const std::string_view value = cell.substr(split + 1);
       if (value.starts_with('\'')) row.cells_.push_back({cell.substr(0, split), value.substr(1), 0, true});
       else {
-        double number = 0;
-        std::from_chars(value.data(), value.data() + value.size(), number);
+        // strtod, not from_chars: older C++ libraries have no floating-point from_chars.
+        const double number = std::strtod(std::string(value).c_str(), nullptr);
         row.cells_.push_back({cell.substr(0, split), value, number, false});
       }
       at = end;

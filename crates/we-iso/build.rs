@@ -41,8 +41,8 @@ fn shader_headers(spirv: &Path, out: &Path) {
             "{name}.spv is not whole words"
         );
         let mut h = format!("const uint32_t {name}_spirv[] = {{\n");
-        for (i, w) in bytes.chunks_exact(4).enumerate() {
-            let v = u32::from_le_bytes([w[0], w[1], w[2], w[3]]);
+        for (i, w) in bytes.as_chunks::<4>().0.iter().enumerate() {
+            let v = u32::from_le_bytes(*w);
             write!(h, "0x{v:08x},").unwrap();
             if i % 12 == 11 {
                 h.push('\n');

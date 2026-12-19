@@ -1,6 +1,8 @@
 #include "base/json.hpp"
 
 #include <charconv>
+#include <cstdlib>
+#include <string>
 
 #include "base/error.hpp"
 
@@ -75,9 +77,12 @@ struct Json::Reader {
       at += first == 'f' ? 5 : 4;
     } else {
       json.kind_ = Kind::number;
-      const auto [end, error] = std::from_chars(text.data() + at, text.data() + text.size(), json.number_);
-      if (error != std::errc()) stop();
-      at = size_t(end - text.data());
+      // strtod, not from_chars: older C++ libraries have no floating-point from_chars.
+      const std::string digits(text.substr(at, 64));
+      char* end = nullptr;
+      json.number_ = std::strtod(digits.c_str(), &end);
+      if (end == digits.c_str()) stop();
+      at += size_t(end - digits.c_str());
     }
     return json;
   }
