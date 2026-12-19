@@ -182,8 +182,26 @@ pub fn checks(r: &Report) -> Vec<Check> {
         skipped: None,
     });
 
-    // Plant-eaters on the land against what the country carries.
-    let expected = animals::herbivore_kg_km2(map);
+    // Plant-eaters on the land against what the country carries: by the rain where Coe's
+    // savanna kinds live, by field counts where the kinds are counted per km².
+    let here: Vec<animals::Species> = animals::ALL_SPECIES
+        .iter()
+        .copied()
+        .filter(|s| s.traits().lives_at(r.latitude))
+        .collect();
+    let by_rain = here
+        .iter()
+        .any(|s| !s.is_hunter() && s.traits().per_km2 == 0.0 && s.traits().share > 0.0);
+    let counted: f64 = here
+        .iter()
+        .filter(|s| !s.is_hunter())
+        .map(|s| s.traits().per_km2 * s.traits().kg)
+        .sum();
+    let expected = if by_rain {
+        animals::herbivore_kg_km2(map)
+    } else {
+        counted
+    };
     let kg = mean(r.months.iter().map(|m| {
         animals::ALL_SPECIES
             .iter()
@@ -191,18 +209,55 @@ pub fn checks(r: &Report) -> Vec<Check> {
             .map(|s| m.animals[*s as usize] * s.traits().kg)
             .sum::<f64>()
     })) / km2.max(1e-9);
-    let any_wild = animals::ALL_SPECIES
-        .iter()
-        .any(|s| s.traits().belt.holds(r.latitude));
     out.push(Check {
         name: "plant-eaters",
         what: "plant-eaters on the land, by weight".into(),
         value: kg / expected.max(1.0) * 100.0,
         low: 33.0,
         high: 300.0,
-        unit: "% of what the rain carries",
-        source: "Coe, Cumming & Phillipson 1976 (Oecologia 22:341): large plant-eater biomass in African savannas follows rain, log10 kg/km² = 1.685 log10 mm − 1.095",
-        skipped: (!any_wild).then(|| "no plant-eater lives wild at this latitude".to_string()),
+        unit: if by_rain {
+            "% of what the rain carries"
+        } else {
+            "% of what the country carries"
+        },
+        source: if by_rain {
+            "Coe, Cumming & Phillipson 1976 (Oecologia 22:341): large plant-eater biomass in African savannas follows rain, log10 kg/km² = 1.685 log10 mm − 1.095"
+        } else {
+            "field counts of each kind per km² (moose: Lavsund, Nygrén & Solberg 2003, Alces 39:109, 1-2 a km² in south-east and middle Norway; roe deer: Andersen et al. 1998; mountain hare: Lindlöf & Lemnell 1981, 3.3 a km²): animals that come and go across the land should, over the years, stand on it at the country's density"
+        },
+        skipped: (here.iter().all(|s| s.is_hunter() || (s.traits().per_km2 == 0.0 && s.traits().share == 0.0)))
+            .then(|| "no plant-eater lives wild at this latitude".to_string()),
+    });
+
+    // Wolves the country's moose and deer carry, against Fuller's packs across North America.
+    let deer_weights: f64 = here
+        .iter()
+        .filter(|s| !s.is_hunter() && s.traits().per_km2 > 0.0 && s.traits().kg >= 10.0)
+        .map(|s| {
+            let t = s.traits();
+            // In deer-weights: a moose counts 6, smaller deer by weight against a 60 kg deer.
+            let w = if t.kg >= 200.0 { 6.0 } else { t.kg / 60.0 };
+            t.per_km2 * 1000.0 * w
+        })
+        .sum();
+    let moose: f64 = here
+        .iter()
+        .filter(|s| s.traits().kg >= 200.0 && s.traits().per_km2 > 0.0)
+        .map(|s| s.traits().per_km2 * 1000.0 * 6.0)
+        .sum();
+    let fuller = 3.93 + 0.0051 * (deer_weights - moose) + 0.0036 * moose;
+    let wolves = animals::Species::Wolf;
+    let wolf_1000 = r.regional[wolves as usize] / km2.max(1e-9) * 1000.0;
+    out.push(Check {
+        name: "wolves",
+        what: "wolves the country carries, against what its moose and deer feed".into(),
+        value: wolf_1000 / fuller.max(1e-9) * 100.0,
+        low: 50.0,
+        high: 200.0,
+        unit: "% of Fuller's wolves per 1,000 km²",
+        source: "Fuller 1989 (Wildl. Monogr. 105), refit in Person, Bowyer & Van Ballenberghe 2001 (Alces 37:253): wolves per 1,000 km² = 3.93 + 0.0051 × deer + 0.0036 × moose, prey in deer-weights per 1,000 km² (a moose = 6 deer)",
+        skipped: (!wolves.traits().lives_at(r.latitude) || deer_weights <= 0.0)
+            .then(|| "no wolves or no counted deer here".to_string()),
     });
 
     // Fish: what the land's water holds at the year's high, per hectare of water.
@@ -349,6 +404,7 @@ mod tests {
             "woody cover",
             "grass",
             "plant-eaters",
+            "wolves",
             "fish",
             "animal budget",
             "food budget",
