@@ -235,4 +235,6 @@ fn golden_world_hash() {
 // within a layer the taller kinds shade the shorter; cured grass fuels a fire by how much of it
 // stands; and salt began to bite harder; a kind that
 // is not on a cell and cannot take there skips its dice.
-const GOLDEN: &str = "f6f8351c3c75e259";
+// Then a storm's lightning began to strike in proportion to the land's area (about 0.1 strikes
+// per km² a storm day) instead of 1 to 4 strikes on any map.
+const GOLDEN: &str = "45a2a4c8575abf90";
