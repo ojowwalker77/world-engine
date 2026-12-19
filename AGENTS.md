@@ -34,21 +34,22 @@ cargo test                                                    # must pass before
 
 Capture the same views before and after a change, so the two can be compared side by side.
 
-## Adding a look to Studio
+## Merging and reporting
 
-There are no approvals in Director Studio (`../director-studio`, its `CLAUDE.md` has the
-details). The director decided (2026-12-18): just do the work, merge when tests pass, and add
-the result straight to Studio. When he wants changes, he asks.
+There are no approvals. The director decided: just do the work, merge when tests pass, and report
+the result. When he wants changes, he asks.
 
 1. Work on a branch (`codex/<topic>` for Codex, `claude/<topic>` for Claude), push it and open a
    draft PR. **Merge it as soon as CI is green.**
-2. Add the shots to the model:
-   `node ../director-studio/bin/studio.js add <model> before.png after.png --project godbox --change <PR link> --note "<what changed, in plain words>" --by codex`
-   (use `--by claude` for Claude). Model ids look like `rock:granite`, `plant:oak`; list them
-   with `node ../director-studio/bin/studio.js list`. Clips and recordings go the same way.
-3. Nothing waits for review. When the director asks for changes (a note on the model, shown by
-   `studio.js todo --project godbox`), make them in a new PR, merge it once green, add the new
-   shots and mark the note `done`.
+2. Put the before and after shots (or clips) in the PR body, with a line on what changed in plain
+   words. That PR is the record of the change.
+3. Once it merges, update the project's Build status page in Notion
+   (https://app.notion.com/p/43b4214fbdb98102a98ff4c361e6bdf9): move the item from in review to
+   built, change the numbers, and change the date at the top. Plain words, no tables. If you
+   can't reach Notion, say so in the PR so the next agent who can does it.
+4. When the director asks for changes, make them in a new PR and merge it once green.
+
+The old Director Studio app is retired: don't add shots or notes to it.
 
 ## Writing
 
