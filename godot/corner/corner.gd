@@ -2043,10 +2043,10 @@ func _bark(vox: Dictionary, c: Vector3, r: float, col: Color) -> void:
 				vox[k] = shade
 
 
-## A round, puffy clump of leaves: a soft ball a little flattened, lit tones banded from top to
-## underside, its rim only lightly broken so the crown reads as one chunky shape.
+## A clump of leaves. Neighbouring sprays rise and dip together, with gold
+## on exposed tips and cooler greens in the hollows.
 ## `sq` squashes it flatter (a thorn tree's crown is a thin pad).
-func _clump(vox: Dictionary, c: Vector3, r: float, palette: Array, sq := 0.86) -> void:
+func _clump(vox: Dictionary, c: Vector3, r: float, palette: Array, sq := 0.86, underside := 1.0) -> void:
 	var ri := int(ceil(r))
 	for dz in range(-ri, ri + 1):
 		for dy in range(-ri, ri + 1):
@@ -2055,22 +2055,26 @@ func _clump(vox: Dictionary, c: Vector3, r: float, palette: Array, sq := 0.86) -
 				if d > 0.94 + rng.randf() * 0.08:
 					continue
 				var yn := clampf(dy / (r * sq), -1.0, 1.0)
-				# Leaves bunch in sprays of about three voxels: each spray shares one lift, so the
-				# crown breaks into lit and shaded clusters rather than single speckled voxels.
 				var k := Vector3i(roundi(c.x) + dx, roundi(c.y) + dy, roundi(c.z) + dz)
-				var spray := _spray_lift(Vector3i(floori(k.x / 3.0), floori(k.y / 3.0), floori(k.z / 3.0)))
-				var tone := yn + spray * 0.45 + (rng.randf() - 0.5) * 0.08
+				# Stagger pairs of voxels so the sprays don't line up in rows.
+				var row := floori(k.z * 0.5)
+				var spray := _spray_lift(Vector3i(floori((k.x + (row & 1)) * 0.5), roundi(c.y), row))
+				var tone := yn * 0.78 + spray * 0.94 + (rng.randf() - 0.5) * 0.32
 				var col: Color
-				if tone > 0.5:
+				if tone > 0.68:
 					col = palette[0]
-				elif tone > 0.0:
+				elif tone > 0.24:
 					col = palette[1]
-				elif tone > -0.5:
+				elif tone > -0.24:
 					col = palette[2]
 				else:
 					col = palette[3]
 				col = col * (0.97 + 0.06 * rng.randf())
 				col.a = 1.0
+				# Trim recessed sprays at the rim after sampling the colour so the
+				# next clump still draws the same random numbers.
+				if d > 0.9 + 0.32 * spray or yn < -underside:
+					continue
 				vox[k] = col
 
 
@@ -2080,7 +2084,7 @@ func _spray_lift(k: Vector3i) -> float:
 	return float(posmod(h, 1000)) / 1000.0 - 0.5
 
 
-const LEAVES := [Color(0.92, 0.92, 0.32), Color(0.58, 0.82, 0.20), Color(0.24, 0.60, 0.18), Color(0.10, 0.36, 0.18)]
+const LEAVES := [Color(1.0, 0.94, 0.31), Color(0.65, 0.80, 0.13), Color(0.25, 0.49, 0.11), Color(0.07, 0.28, 0.15)]
 const WILLOW_LEAVES := [Color(0.84, 0.94, 0.42), Color(0.46, 0.80, 0.32), Color(0.20, 0.58, 0.30), Color(0.08, 0.36, 0.24)]
 const BARK := Color(0.58, 0.34, 0.22)
 const THORN_LEAVES := [Color(0.80, 0.84, 0.36), Color(0.48, 0.66, 0.22), Color(0.22, 0.46, 0.16), Color(0.10, 0.28, 0.12)]
@@ -2217,13 +2221,13 @@ func _tree(scale: float, leaves: Array) -> Dictionary:
 		tips.append(fork)
 	tips.append(p + Vector3(0, 4.0 * scale, 0))
 	for t in tips:
-		_clump(vox, t + Vector3(0, 2.0, 0), rng.randf_range(3.6, 5.0) * scale, leaves)
-	# One big soft ball in the middle joins the clumps into a single chunky crown.
+		_clump(vox, t + Vector3(0, 2.0, 0), rng.randf_range(3.6, 5.0) * scale, leaves, 0.86, 0.57)
+	# Keep the middle shallow so the forks show below the leaves.
 	var mid_c := Vector3.ZERO
 	for t in tips:
 		mid_c += t
 	mid_c /= tips.size()
-	_clump(vox, mid_c + Vector3(0, 2.0, 0), 5.0 * scale, leaves)
+	_clump(vox, mid_c + Vector3(0, 2.0, 0), 5.0 * scale, leaves, 0.86, 0.38)
 	return vox
 
 
