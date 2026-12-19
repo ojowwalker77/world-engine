@@ -4,6 +4,24 @@ Every balance report CI makes on main (`we-headless --report --check`), newest f
 Each run's numbers are one line of `runs.jsonl`; the report itself is kept under `runs/`
 whenever its numbers differ from the last one kept. Written by `scripts/sim_history.py`.
 
+## 2026-12-19 03:39 · f9e4a6b · Aloe holds its ground again; a mother may arrive already carrying (#77)
+
+Seed 3, rift floor, 20 years (0.2 years a second). Checks: 10 ok, 1 known failures. Warnings: 1.
+
+Changed since the run before:
+
+- checks: rain 98 → 94.6, drought 15.7 → 18.5, lightning 3.72 → 5.07, fire 7.4 → 4.87, plant-eaters 92.1 → 89.6, life settles 3 → 1
+- plants: reed 10.4 → 6.2, acacia 31.1 → 29.3, fever_tree 7.2 → 7.4, red_oat_grass 0.9 → 0.7, guinea_grass 3.4 → 2.7, wire_grass 22.9 → 23.9, salt_grass 4.7 → 4.8, papyrus 0.3 → 0.1, croton 2.2 → 1.9, toothbrush_bush 22 → 21.1, raisin_bush 3.5 → 3.1, aloe 0 → 0.3, sansevieria 0.2 → 0.4, commiphora 0.4 → 0.5, candelabra 15.5 → 16.3, doum_palm 2.1 → 2, sycamore_fig 0.8 → 1.1, desert_date 7.7 → 8.3
+- animals: wildebeest 0.79 → 0.9, gazelle 0.73 → 0.48, warthog 0.24 → 0.31, baboon 0.55 → 0.36
+- warnings 3 → 1
+
+Numbers:
+
+- checks: rain 94.6, drought 18.5, lightning 5.07, fire 4.87, termite mounds 15.5, woody cover 57.2, grass 0.164, plant-eaters 89.6, animal budget 0, food budget 0, life settles 1 (known)
+- plants, % of the land in the last year: grass 0.0, reed 6.2, shrub 0.0, oak 0.0, willow 0.0, acacia 29.3, fever_tree 7.4, red_oat_grass 0.7, star_grass 0.1, guinea_grass 2.7, wire_grass 23.9, salt_grass 4.8, sedge 4.9, papyrus 0.1, sodom_apple 0.0, leleshwa 0.0, croton 1.9, toothbrush_bush 21.1, raisin_bush 3.1, aloe 0.3, sansevieria 0.4, whistling_thorn 0.2, commiphora 0.5, candelabra 16.3, doum_palm 2.0, sycamore_fig 1.1, desert_date 8.3
+- animals on the land, mean: zebra 0.38, wildebeest 0.9, buffalo 0.29, gazelle 0.48, impala 1.2, giraffe 0.07, warthog 0.31, elephant 0.04, hippo 0.06, lion 0.05, leopard 0.02, cheetah 0.01, wild dog 0.0, hyena 0.11, jackal 0.13, baboon 0.36, vulture 0.0, flamingo 0.0, crocodile 0.03
+- report: [runs/2026-12-19-f9e4a6b](runs/2026-12-19-f9e4a6b/report.md), [CI run](https://github.com/ojowwalker77/world-engine/actions/runs/50438828306)
+
 ## 2026-12-19 03:21 · b6ab762 · Termite mounds make fertile islands; crocodiles strike only prey they can swim to (#74)
 
 Seed 3, rift floor, 20 years (0.3 years a second). Checks: 10 ok, 1 known failures. Warnings: 3.
