@@ -1005,15 +1005,19 @@ fn arrive(a: &mut Animals, h: &Hour, s: Species, x: f32, y: f32, count: u16, rng
             u32::MAX
         };
         let grown = !young;
-        let carrying = if grown && sex == Sex::Female && t.breeds != Breeds::Elsewhere {
+        // A grown female walks in somewhere in her own round of births: carrying, or some
+        // time after her last young, as often as her kind's spacing of births makes each.
+        let (carrying, last_birth) = if grown && sex == Sex::Female && t.breeds != Breeds::Elsewhere
+        {
             let cycle = (t.interbirth_years * 365.0).max(t.gestation_days + 30.0);
-            if rng.unit_f32() as f64 * cycle < t.gestation_days {
-                (rng.unit_f32() as f64 * t.gestation_days) as u16 + 1
+            let at = rng.unit_f32() as f64 * cycle;
+            if at < t.gestation_days {
+                ((at as u16).max(1), u32::MAX)
             } else {
-                0
+                (0, h.day.saturating_sub((at - t.gestation_days) as u32))
             }
         } else {
-            0
+            (0, u32::MAX)
         };
         let id = a.next_animal;
         a.next_animal += 1;
@@ -1030,7 +1034,7 @@ fn arrive(a: &mut Animals, h: &Hour, s: Species, x: f32, y: f32, count: u16, rng
             water: t.dies_dry_days as f32 * (0.6 + 0.3 * rng.unit_f32()),
             tired: rng.unit_f32() * t.rest_h as f32 * 0.5,
             carrying,
-            last_birth: u32::MAX,
+            last_birth,
         });
     }
     a.came[s as usize] += count as u32;
@@ -1054,9 +1058,7 @@ fn downhill(g: Grid, field: &[u16], i: usize) -> Option<usize> {
 fn go_toward(h: &Hour, g: &mut Group, goal: (f32, f32), metres: f32) -> bool {
     let (dx, dy) = (goal.0 - g.x, goal.1 - g.y);
     let d = (dx * dx + dy * dy).sqrt();
-    if d <= metres
-        && (g.species.flies() || walkable(h.land, g.species, h.cell(goal.0, goal.1), h.month))
-    {
+    if g.species.flies() && d <= metres {
         g.x = goal.0;
         g.y = goal.1;
         return true;
@@ -1091,10 +1093,16 @@ fn go_toward(h: &Hour, g: &mut Group, goal: (f32, f32), metres: f32) -> bool {
             None => break,
         }
     }
+    // Walkers go cell by cell, never hopping over ground they cannot cross.
+    if i == goal_c {
+        g.x = goal.0;
+        g.y = goal.1;
+        return true;
+    }
     let (cx, cy) = h.centre(i);
     g.x = cx;
     g.y = cy;
-    i == goal_c
+    false
 }
 
 /// Move a group up to `metres` down a steps field. Returns whether it reached the bottom.
@@ -1364,7 +1372,8 @@ fn richest_water(f: &Fields, h: &Hour, t: &Traits) -> Option<usize> {
             best = Some((v, i));
         }
     }
-    best.filter(|&(v, _)| v as f64 >= ALGAE_RICH * 0.1).map(|(_, i)| i)
+    best.filter(|&(v, _)| v as f64 >= ALGAE_RICH * 0.1)
+        .map(|(_, i)| i)
 }
 
 /// Once a day: ageing, carrying, births, death of age.
@@ -1757,7 +1766,18 @@ fn step(a: &mut Animals, h: &Hour, p: &mut Plants, rng: &mut Rng, touched: &mut 
                     .goal
                     .is_none_or(|(x, y)| (x - gx).abs() + (y - gy).abs() < h.cell_m);
                 if at || g.hours.is_multiple_of(4) {
-                    g.goal = Some(pasture(h, p, &a.fields, t, gx, gy, &a.to_water, g.fear, g.threat, rng));
+                    g.goal = Some(pasture(
+                        h,
+                        p,
+                        &a.fields,
+                        t,
+                        gx,
+                        gy,
+                        &a.to_water,
+                        g.fear,
+                        g.threat,
+                        rng,
+                    ));
                 }
                 let mut drift = (walk_m * 0.04).max(h.cell_m * 2.0);
                 // Water birds with nothing near fly to the richest water.

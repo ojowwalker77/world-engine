@@ -255,7 +255,12 @@ impl Senses<'_> {
             let (kg, tall, loud, scent) = if under {
                 (a.mass() as f32 * 0.01, 0.1, 0.0, 0.3)
             } else if a.species.soars() {
-                (a.mass() as f32, 50.0, loudness(a.species, doing, self.hour), 1.0)
+                (
+                    a.mass() as f32,
+                    50.0,
+                    loudness(a.species, doing, self.hour),
+                    1.0,
+                )
             } else {
                 (
                     a.mass() as f32,

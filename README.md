@@ -152,7 +152,7 @@ kind)` and `get_age(day, kind)` per cell, `get_plant_size(kind, age)`, `get_leav
 `AnimalsPlugin` (`we_world::life::animals`, needs the land and the plants) keeps every animal on
 the land as one body: species, sex, age, weight (growing from birth weight to grown), food in
 the body (days of its needs), water (days before thirst kills it), sleep owed, and whether it
-carries young. Seventeen kinds for now, each a row of field numbers in `species.rs` (weight,
+carries young. Nineteen kinds for now, each a row of field numbers in `species.rs` (weight,
 speed, group size, what it eats and how much, how often it drinks, when it is about, how far it
 sees, smells and hears, how it hunts and how often that works, when it breeds and how long it
 lives), sources named there:
@@ -162,7 +162,9 @@ lives), sources named there:
 - **hunters**: lion, leopard (hauls kills up trees), cheetah, wild dog, spotted hyena
   (eats bone), black-backed jackal
 - **primates**: olive baboon (sleeps in tall trees or on cliffs)
-- **birds**: white-backed vulture
+- **birds**: white-backed vulture, lesser flamingo (filters the bloom of salt and soda water)
+- **water**: Nile crocodile (lies in water a metre deep, eats fish and takes drinkers at the
+  edge)
 
 Kinds in one group will share one way of deciding (a small brain later); for now that is a few
 plain rules each group reads its members' needs into: run, drink, eat at a kill, hunt, feed,
@@ -190,6 +192,16 @@ Nothing appears in place; what is born here is born to a mother who walked in.
   them from beyond the edge and drop in; leopards cache theirs in trees.
 - **Life cycle.** Mothers conceive in their season when in condition, carry for their kind's
   gestation, bear a litter, suckle (paying for the milk) and space births as their kind does.
+  A female walks in somewhere in that round: carrying, or some time after her last young.
+- **Fields** (`fields.rs`): life too small and many to follow one by one, kept per cell.
+  Algae bloom in any water, most in salt and soda water, none past 200 g/L. Fish (tilapia) live
+  in water 30 cm deep and no saltier than 40 g/L, grow on the algae, swim to the next water and
+  come in only down a stream from beyond the edge; when a pool dries they die stranded. Termite
+  colonies hold deep, drained ground that is neither sand nor heavy clay, spread from their
+  neighbours' swarms, drown in floods and eat dead grass in the dry months; jackals and baboons
+  dig them out. Crocodiles come only where deep water holds fish, flamingos only where salt water
+  blooms. On the rift floor test map (seed 3) deep water lasts only in some wet seasons, so a
+  crocodile comes now and then, and no water turns salty enough for flamingos.
 
 Events (`animals_arrived`, `animals_left`, `animal_born`, `animal_died` with a cause, `hunt`)
 feed the balance report through `tally()`. `AnimalBias.arrivals` is what a game pushes.

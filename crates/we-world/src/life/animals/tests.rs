@@ -118,7 +118,14 @@ fn grazing_crops_the_grass_under_each_animal() {
     p.cover[Kind::Grass as usize][i] = FULL;
     let before = p.get(Kind::Grass, i);
     let mut touched = Vec::new();
-    let got = graze(&h, &mut p, &mut Fields::new(h.n * h.n), &z, 1.0, &mut touched);
+    let got = graze(
+        &h,
+        &mut p,
+        &mut Fields::new(h.n * h.n),
+        &z,
+        1.0,
+        &mut touched,
+    );
     assert!(got > 0.0);
     assert!(p.get(Kind::Grass, i) < before);
 }
@@ -166,7 +173,14 @@ fn elephants_break_grown_trees_gazelles_only_reach_saplings() {
         };
         let mut touched = Vec::new();
         for _ in 0..6 {
-            graze(&h, &mut p, &mut Fields::new(h.n * h.n), &an, 1.0, &mut touched);
+            graze(
+                &h,
+                &mut p,
+                &mut Fields::new(h.n * h.n),
+                &an,
+                1.0,
+                &mut touched,
+            );
         }
         FULL / 2 - p.get(Kind::Acacia, i)
     };
@@ -545,7 +559,11 @@ fn termites_keep_to_dry_ground_and_fish_to_lasting_water() {
             assert_eq!(f.termites[i], 0.0, "colonies under water at {i}");
         }
         if f.fish[i] > 0.0 {
-            assert!(land.water.level[i].iter().all(|&l| l >= fields::FISH_DEPTH_CM));
+            assert!(
+                land.water.level[i]
+                    .iter()
+                    .all(|&l| l >= fields::FISH_DEPTH_CM)
+            );
         }
     }
 }
@@ -561,7 +579,10 @@ fn fish_die_stranded_when_their_water_dries() {
         }
     }
     s.run(24 * 5);
-    let alive: f32 = cells.iter().map(|&i| s.world().resource::<Animals>().fields.fish[i]).sum();
+    let alive: f32 = cells
+        .iter()
+        .map(|&i| s.world().resource::<Animals>().fields.fish[i])
+        .sum();
     assert!(alive > 0.0);
     lake(&mut s, 3, 0, 10);
     s.run(24);
@@ -578,7 +599,10 @@ fn flamingos_fly_to_soda_water_and_filter_its_bloom() {
     s.run(24 * 30);
     let bloom = |s: &Sim<NoGame>| -> f32 {
         let a = s.world().resource::<Animals>();
-        cells.iter().map(|&i| fields::bloom(a.fields.algae[i])).sum()
+        cells
+            .iter()
+            .map(|&i| fields::bloom(a.fields.algae[i]))
+            .sum()
     };
     let before = bloom(&s);
     assert!(before > 0.0, "no bloom");
@@ -619,7 +643,12 @@ fn a_crocodile_keeps_to_deep_water_and_lives_on_its_fish() {
         let a = s.world().resource::<Animals>();
         let g = a.group(gid).expect("crocodile gone");
         let at = ((g.y / 4.0) as usize) * n + (g.x / 4.0) as usize;
-        assert!(cells.contains(&at), "crocodile left the water: {:?} at hour {}", g.doing, s.world().resource::<Weather>().day);
+        assert!(
+            cells.contains(&at),
+            "crocodile left the water: {:?} on day {}",
+            g.doing,
+            s.world().resource::<Weather>().day
+        );
     }
     let a = s.world().resource::<Animals>();
     assert!(a.fields.fish_kg(16.0) < start + 5.0, "it never ate");
@@ -641,7 +670,11 @@ fn a_crocodile_strikes_only_at_the_waters_edge() {
         s.run(24);
         let a = s.world().resource::<Animals>();
         for e in &a.yesterday_events {
-            if let AnimalEvent::Hunted { hunter: Species::Crocodile, .. } = e {
+            if let AnimalEvent::Hunted {
+                hunter: Species::Crocodile,
+                ..
+            } = e
+            {
                 strikes += 1;
             }
         }

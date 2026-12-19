@@ -22,7 +22,7 @@
 use crate::land::Land;
 use crate::land::grid::Grid;
 use crate::land::water::kind as water;
-use crate::life::plants::{ALL, Layer, Plants};
+use crate::life::plants::{Mouth, Plants};
 use crate::weather::Weather;
 use we_core::prelude::*;
 
@@ -46,7 +46,7 @@ const FISH_SALT: u16 = 400;
 /// Termite colonies grow this much a day toward what the ground holds.
 const TERMITES_GROW: f32 = 0.002;
 /// Share of the dead grass on a cell a full cover of colonies takes in a dry day.
-const TERMITES_EAT: f64 = 0.003;
+const TERMITES_EAT: f64 = 0.001;
 
 /// The fields, one value per cell.
 #[derive(Resource, Clone, Debug, Default)]
@@ -77,7 +77,10 @@ impl Fields {
         let n = land.size() * land.size();
         let mut f = Self::new(n);
         for i in 0..n {
-            f.termites[i] = (0..12).map(|m| termite_ground(land, i, m)).fold(1.0, f32::min) * 0.8;
+            f.termites[i] = (0..12)
+                .map(|m| termite_ground(land, i, m))
+                .fold(1.0, f32::min)
+                * 0.8;
             let always = !land.is_sea(i)
                 && (0..12).all(|m| {
                     land.water.level[i][m] >= FISH_DEPTH_CM
@@ -196,7 +199,9 @@ pub fn day(
     // Fish: grow, swim, strand.
     f.stranded_kg = 0.0;
     let cell_m2 = (land.config.cell_m * land.config.cell_m) as f32;
-    let live: Vec<bool> = (0..n * n).map(|i| fish_can_live(land, weather, i, m)).collect();
+    let live: Vec<bool> = (0..n * n)
+        .map(|i| fish_can_live(land, weather, i, m))
+        .collect();
     let mut next = f.fish.clone();
     for i in 0..n * n {
         if !live[i] {
@@ -258,13 +263,7 @@ pub fn day(
         f.termites[i] = (t + TERMITES_GROW * t * (1.0 - t / ground)).min(ground);
         let dry = p.dry[i] as f64 / 255.0;
         if dry > 0.5 {
-            let share = TERMITES_EAT * t as f64 * dry;
-            for k in ALL {
-                if k.traits().layer == Layer::Ground {
-                    let c = &mut p.cover[k as usize][i];
-                    *c -= (*c as f64 * share).round().min(*c as f64) as u16;
-                }
-            }
+            p.eat(i, Mouth::Graze, 0.0, TERMITES_EAT * t as f64 * dry);
             eaten.push(i);
         }
     }
