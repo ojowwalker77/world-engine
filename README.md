@@ -13,6 +13,7 @@ crates/
   we-headless/  zero-player runner: no game, no graphics; replay tests live here
   we-scene/     what a view draws: per-cell heights and colours, a day-by-day history to scrub
   we-sound/     which recordings play and how, mixed from the ground under them (rules in data/sounds.json)
+  we-app/       the world in its own window, drawn with wgpu (no Godot): `world`, or `world --shot out.png` for a still
   we-view/      Godot bridge (gdext): `ValleyView` and `WorldView` nodes, sim on its own thread
 godot/        Godot project: the land in 3D (valley/), the bridge in addons/world_engine/ (library in bin/)
 ```
