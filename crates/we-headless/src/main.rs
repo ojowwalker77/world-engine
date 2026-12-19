@@ -332,10 +332,24 @@ fn main() -> ExitCode {
             .map(|&k| {
                 let mean = (0..n).map(|i| p.get(k, i) as u64).sum::<u64>() as f64
                     / (n as f64 * plants::FULL as f64);
-                format!("{} {:.0}%", k.traits().name, mean * 100.0)
+                let cells = (0..n).filter(|&i| p.get(k, i) >= plants::FULL / 10).count();
+                format!(
+                    "{} {:.1}% ({:.0}% of cells)",
+                    k.traits().name,
+                    mean * 100.0,
+                    cells as f64 * 100.0 / n as f64
+                )
             })
             .collect();
         println!("plants    {}", line.join(", "));
+        if let Some(land) = sim.world().get_resource::<we_world::land::Land>() {
+            let c = &land.climate;
+            let t = c.temp.iter().map(|&v| v as f64).sum::<f64>() / c.temp.len() as f64 / 10.0;
+            println!(
+                "climate   mean {t:.1} C, rain {} mm",
+                c.rain[c.rain.len() / 2]
+            );
+        }
     }
     if let Some(h) = sim.world().get_resource::<Animals>() {
         println!(

@@ -1,6 +1,6 @@
 use super::*;
 use crate::land::{LandConfig, LandPlugin};
-use crate::life::plants::{PlantsConfig, PlantsPlugin};
+use crate::life::plants::{Kind, PlantsConfig, PlantsPlugin};
 use crate::weather::WeatherPlugin;
 
 fn rift(seed: u64) -> Sim<NoGame> {
@@ -279,6 +279,10 @@ fn tall_grass_hides_a_crouched_stalker() {
     tall.cover[Kind::Grass as usize]
         .iter_mut()
         .for_each(|v| *v = FULL);
+    // Years since the last fire: grown to full height.
+    tall.age[Kind::Grass as usize]
+        .iter_mut()
+        .for_each(|v| *v = 10 * crate::weather::DAYS_PER_YEAR);
     let sn = Senses {
         plants: &tall,
         ..sn

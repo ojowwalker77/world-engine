@@ -30,7 +30,7 @@ pub use species::{ALL_SPECIES, Active, Brain, Breeds, Hunt, SPECIES, Species, TR
 use crate::land::Land;
 use crate::land::grid::Grid;
 use crate::land::water::kind as water;
-use crate::life::plants::{self, ALL, FULL, Kind, Layer, Plants};
+use crate::life::plants::{self, FULL, Layer, Mouth, Plants};
 use crate::life::tally::{Tally, What};
 use crate::weather::{Calendar, Fuel, Weather};
 use fields::Fields;
@@ -573,16 +573,14 @@ pub fn herbivore_kg_km2(rain_mm: f64) -> f64 {
 /// Hunter weight 10,000 kg of prey carries, kg (Carbone and Gittleman 2002).
 const HUNTER_KG_PER_10T: f64 = 90.0;
 
-/// Standing grass on a fully covered cell, kg of dry matter per m² (East African savanna at the
-/// end of the rains).
+/// Grass to eat that makes a cell as good to graze as it gets, kg of dry matter per m² (East
+/// African savanna at the end of the rains). How much each plant offers, and what eating it does
+/// to it, is the plants' to say ([`Plants::food`], [`Plants::eat`]).
 const GRASS_KG_M2: f64 = 0.3;
-/// Leaves within reach on a fully covered cell of shrubs or saplings, kg per m².
+/// Leaves within reach that make a cell as good to browse as it gets, kg per m².
 const BROWSE_KG_M2: f64 = 0.1;
 /// Most of what stands on a cell one animal takes in an hour.
 const MOST_TAKEN: f64 = 0.5;
-/// A browsed shoot dies back: share of a sapling's or shrub's cover lost per share of its
-/// reachable leaves eaten.
-const DIEBACK: f64 = 0.5;
 /// Water deeper than this, cm, stops a walking animal.
 const WADE_CM: u16 = 80;
 /// Water saltier than this, tenths of g/L, is not drunk.
@@ -650,28 +648,19 @@ fn steps_to(land: &Land, m: usize, source: impl Fn(usize) -> bool) -> Vec<u16> {
     d
 }
 
+/// Grass a kind would eat on a cell, as a share of a full plate.
 fn grass_here(p: &Plants, i: usize) -> f64 {
-    p.get(Kind::Grass, i) as f64 / FULL as f64
+    (p.food(i, Mouth::Graze, 0.0).kg_m2 / GRASS_KG_M2).min(1.0)
 }
 
-/// Leaves within reach on a cell, as a share of a fully covered cell.
+/// How high a kind browses, m: its reach, or every crown for one that breaks trees down.
+fn reach(t: &Traits) -> f64 {
+    if t.breaks_trees { 1000.0 } else { t.reach_m }
+}
+
+/// Leaves within reach a kind would eat on a cell, as a share of a full plate.
 fn browse_here(p: &Plants, i: usize, t: &Traits) -> f64 {
-    let mut c = p.get(Kind::Shrub, i) as f64;
-    for k in ALL {
-        if k.traits().layer == Layer::Canopy {
-            c += p.get(k, i) as f64 * low_share(p, k, i, t);
-        }
-    }
-    (c / FULL as f64).min(1.0)
-}
-
-/// Share of a tree kind's crowns on a cell an animal reaches (or breaks down).
-fn low_share(p: &Plants, k: Kind, i: usize, t: &Traits) -> f64 {
-    if t.breaks_trees {
-        return 1.0;
-    }
-    let (tall, _) = k.size_at(p.age_years(k, i));
-    (t.reach_m / tall.max(0.1)).min(1.0)
+    (p.food(i, Mouth::Browse, reach(t)).kg_m2 / BROWSE_KG_M2).min(1.0)
 }
 
 /// Share of its plant food a kind takes as leaves on cell `i`, by how dry the grass is.
@@ -717,23 +706,19 @@ fn grass_quality(t: &Traits, p: &Plants, i: usize) -> f64 {
 
 /// Cover where small food hides (insects, seeds, mice), 0..1.
 fn cover_to_search(p: &Plants, i: usize) -> f64 {
-    (grass_here(p, i) + p.layer(Layer::Shrub, i) as f64 / FULL as f64).min(1.0)
+    ((p.layer(Layer::Ground, i) as f64 + p.layer(Layer::Shrub, i) as f64) / FULL as f64).min(1.0)
 }
 
 fn plant_share(t: &Traits) -> f64 {
     t.plant_share()
 }
 
-/// Food standing on cell `i` for an animal reaching `reach_m` high, kg of dry matter per m²:
-/// grass, and leaves within reach.
+/// Food standing on cell `i` for an animal reaching `reach_m` high, kg of dry matter per m² it
+/// would eat: grass, and leaves within reach (the plants' own [`Plants::food`]).
 pub fn forage_kg_m2(p: &Plants, i: usize, reach_m: f64) -> (f64, f64) {
-    let reach = Traits {
-        reach_m,
-        ..TRAITS[Species::Giraffe as usize]
-    };
     (
-        grass_here(p, i) * GRASS_KG_M2,
-        browse_here(p, i, &reach) * BROWSE_KG_M2,
+        p.food(i, Mouth::Graze, reach_m).kg_m2,
+        p.food(i, Mouth::Browse, reach_m).kg_m2,
     )
 }
 
@@ -860,7 +845,7 @@ fn roost(land: &Land, p: &Plants, i: usize) -> bool {
     if land.is_sea(i) {
         return false;
     }
-    let tall = ALL.iter().any(|&k| {
+    let tall = Layer::Canopy.kinds().iter().any(|&k| {
         k.traits().layer == Layer::Canopy
             && p.get(k, i) > FULL / 4
             && k.size_at(p.age_years(k, i)).0 >= 8.0
@@ -1191,27 +1176,18 @@ fn graze(
     if want_plant_kg > 0.0 {
         let b = browse_share(t, p, i);
         // Grass.
-        let stand = grass_here(p, i) * GRASS_KG_M2 * area;
+        let stand = p.food(i, Mouth::Graze, 0.0).kg_m2 * area;
         if stand > 0.0 && b < 1.0 {
             let take = (want_plant_kg * (1.0 - b)).min(stand * MOST_TAKEN);
-            let c = &mut p.cover[Kind::Grass as usize][i];
-            *c -= ((*c as f64) * take / stand).round().min(*c as f64) as u16;
-            gained += take * grass_quality(t, p, i);
+            let quality = grass_quality(t, p, i);
+            p.eat(i, Mouth::Graze, 0.0, take / stand);
+            gained += take * quality;
         }
         // Leaves.
-        let leaves = browse_here(p, i, t) * BROWSE_KG_M2 * area;
+        let leaves = p.food(i, Mouth::Browse, reach(t)).kg_m2 * area;
         if leaves > 0.0 && b > 0.0 {
             let take = (want_plant_kg * b).min(leaves * MOST_TAKEN);
-            let share = take / leaves;
-            let shrub = &mut p.cover[Kind::Shrub as usize][i];
-            *shrub -= (*shrub as f64 * share * DIEBACK).round() as u16;
-            for k in ALL {
-                if k.traits().layer == Layer::Canopy {
-                    let low = low_share(p, k, i, t);
-                    let c = &mut p.cover[k as usize][i];
-                    *c -= (*c as f64 * share * low * DIEBACK).round() as u16;
-                }
-            }
+            p.eat(i, Mouth::Browse, reach(t), take / leaves);
             gained += take * 0.9;
         }
         touched.push(i);
