@@ -245,4 +245,6 @@ fn golden_world_hash() {
 // and grass on rich ground to carry more leaf.
 // Then dead trees and bushes began to lie as dead wood (hashed) that rots, feeds termites and
 // fires, and gives its nutrients back to the soil.
-const GOLDEN: &str = "2452b43310bb9fe1";
+// Then fruit began to hang on the plants whose seed animals carry (hashed), and the seed
+// they swallow to lie in their dung (hashed).
+const GOLDEN: &str = "fa6db1df3794197a";

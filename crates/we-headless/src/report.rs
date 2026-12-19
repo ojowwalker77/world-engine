@@ -150,6 +150,10 @@ pub struct Report {
     pub warnings: Vec<Warning>,
     /// Animals of each species on the land on the last day.
     pub final_animals: Vec<u32>,
+    /// For each plant kind animals carry the seed of: its name, the seed in animals' dung on
+    /// the last day (mean over the land, as a share of a fully seeded cell), and against it the
+    /// seed its own plants spread around them (the same, mean over the land).
+    pub seed_carried: Vec<(&'static str, f64, f64)>,
     /// Links taken out of the world for this run (`--cut`), to compare with a whole run.
     pub cut: Vec<String>,
 }
@@ -221,6 +225,7 @@ pub fn run(sim: &mut Sim<NoGame>, years: u32, land_name: &str) -> (Report, Vec<u
         warnings: Vec::new(),
         final_animals: Vec::new(),
         cut: Vec::new(),
+        seed_carried: Vec::new(),
     };
 
     let mut month = Month::default();
@@ -311,6 +316,17 @@ pub fn run(sim: &mut Sim<NoGame>, years: u32, land_name: &str) -> (Report, Vec<u
     {
         let h = sim.world().resource::<Animals>();
         report.final_animals = animals::ALL_SPECIES.iter().map(|&s| h.animals(s)).collect();
+        let p = sim.world().resource::<Plants>();
+        let n = cells.len().max(1) as f64;
+        report.seed_carried = plants::CARRIED
+            .iter()
+            .enumerate()
+            .map(|(c, &(k, _))| {
+                let dung = cells.iter().map(|&i| p.dropped[c][i] as f64).sum::<f64>() / n;
+                let own = cells.iter().map(|&i| p.get(k, i) as f64).sum::<f64>() / n / FULL as f64;
+                (k.traits().name, dung, own)
+            })
+            .collect();
     }
     report.warnings = warnings(&report);
     let end_map = plants_map(sim);
@@ -745,6 +761,17 @@ pub fn markdown(r: &Report) -> String {
             mean(&|m| m.mound.browse_protein),
             mean(&|m| m.around_mound.browse_protein),
         );
+    }
+    if !r.seed_carried.is_empty() {
+        let _ = writeln!(
+            s,
+            "\nSeed carried by animals, on the last day: seed in dung against the seed the kind's \
+             own plants spread around them, share of a fully seeded cell, mean over the land (x \
+             1000):"
+        );
+        for (name, dung, own) in &r.seed_carried {
+            let _ = writeln!(s, "- {name}: {:.3} / {:.3}", dung * 1000.0, own * 1000.0);
+        }
     }
     let wood = yearly(&r.months, |m| m.deadwood_kg_m2);
     let most = yearly(&r.months, |m| m.deadwood_most_kg_m2);
