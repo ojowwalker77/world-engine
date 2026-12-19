@@ -118,6 +118,13 @@ const LEAF_MOST: f64 = 2.0;
 /// termites take it, it weathers down (Deshmukh 1985: dead standing grass loses most of its
 /// weight within a dry season).
 const LEAF_LOST_CURED: f64 = 1.5;
+/// How well the warmest- or coolest-fitting ground on a land must suit a kind's warmth for the
+/// kind to count as growing wild there: at its far fading edge it lives, but too slowly to
+/// hold ground against kinds at home.
+const WILD_WARM_FIT: f64 = 0.25;
+/// Water a succulent's (CAM) green leaf draws against an ordinary leaf's: see
+/// [`Kind::draws_water`].
+const SUCCULENT_DRAW: f64 = 0.2;
 /// Share of the root zone's water that roots cannot pull out (the wilting point, about a
 /// sixth of what loams hold; Saxton and Rawls 2006).
 const LEAF_WILTS: f64 = 0.15;
@@ -234,7 +241,8 @@ pub enum Kind {
     Commiphora,
     /// Candelabra tree (Euphorbia candelabrum): a great succulent of the rift's lava and rocky
     /// slopes, arms raised like a candlestick; its white latex burns the skin, so nothing eats
-    /// it, but fire does, so it keeps to stony ground where grass fires can't reach.
+    /// it, but fire does, so it keeps to stony ground where grass fires can't reach. A plant of
+    /// the rift's middle heights, not its hot floor.
     Candelabra,
     /// Doum palm (Hyphaene compressa): a forked fan palm of hot, dry lowlands (below about
     /// 1,000 m) that needs a high water table, along rivers and lakes; elephants and baboons
@@ -1328,7 +1336,9 @@ pub const TRAITS: [Traits; KINDS] = [
         salt_ok: 0.2,
         hungry: 0.1,
         fire_escape_years: 15.0,
-        warm_c: (14.0, 32.0),
+        // Kenya: 1,100 to 2,200 m (World Agroforestry, Useful Trees of Kenya), so years of 12
+        // to about 25 °C; the hot rift floor below is past its warm end.
+        warm_c: (12.0, 25.0),
         clay_fit: (0.2, 1.0),
         stands_in_cm: 0,
         cures: false,
@@ -1454,6 +1464,19 @@ pub const TRAITS: [Traits; KINDS] = [
 ];
 
 impl Kind {
+    /// How much water a kind's green leaf draws from the root zone against an ordinary leaf.
+    /// Succulents open their pores only at night (CAM) and lose a fraction of the water an
+    /// ordinary leaf does for the same growth: about a fifth to a tenth (Nobel 1991, New
+    /// Phytologist 119: 183-205; Borland et al. 2009, J. Experimental Botany 60: 2879-2896).
+    /// Without this a candelabra wood dries the soil like a broadleaf wood would, starves the
+    /// grass under it and so keeps fire out of its own stand.
+    pub const fn draws_water(self) -> f64 {
+        match self {
+            Kind::Candelabra | Kind::Aloe | Kind::Sansevieria => SUCCULENT_DRAW,
+            _ => 1.0,
+        }
+    }
+
     pub fn traits(self) -> &'static Traits {
         &TRAITS[self as usize]
     }
@@ -1467,7 +1490,7 @@ impl Kind {
                 .climate
                 .temp
                 .iter()
-                .any(|&c| warm_fit(t, c as f64 / 10.0) > 0.0)
+                .any(|&c| warm_fit(t, c as f64 / 10.0) >= WILD_WARM_FIT)
     }
 
     /// Height and crown width of one plant of this kind at an age, metres. It grows fast while
@@ -1508,7 +1531,8 @@ pub struct Plants {
     /// [`LEAF_GROWTH`]): grown with the season's water, cropped by grazers, burnt by fire,
     /// weathering away while cured.
     pub stand: Vec<f32>,
-    /// Green leaf over each cell, all layers, 0..=1000 (what draws water up), as of the last
+    /// Green leaf over each cell, all layers, weighted by how much water each kind draws
+    /// ([`Kind::draws_water`]), 0..=1000 (what draws water up), as of the last
     /// growth step.
     leaf: Vec<u16>,
     /// Sum of each cell's water share (permille) since the last growth step.
@@ -2331,7 +2355,7 @@ impl Plants {
                         } else {
                             leafing[k as usize] as f64 / 255.0
                         };
-                        cov(&b, k, j) * on
+                        cov(&b, k, j) * on * k.draws_water()
                     })
                     .sum();
                 b.leaf[j] = (green.min(1.0) * 1000.0) as u16;
