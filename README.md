@@ -4,6 +4,23 @@ Every balance report CI makes on main (`we-headless --report --check`), newest f
 Each run's numbers are one line of `runs.jsonl`; the report itself is kept under `runs/`
 whenever its numbers differ from the last one kept. Written by `scripts/sim_history.py`.
 
+## 2026-12-19 05:42 · 8899864 · Wet and dry years, and grass that grows its leaf from the season's water (#83)
+
+Seed 3, rift floor, 20 years (0.3 years a second). Checks: 10 ok, 1 known failures. Warnings: 1.
+
+Changed since the run before:
+
+- checks: rain 96.4 → 114, drought 14.8 → 13.2, lightning 2.87 → 4.73, fire 5.15 → 4.86, woody cover 56.5 → 60.8, grass 0.188 → 0.374, plant-eaters 84.1 → 81.4
+- plants: reed 10.2 → 11.1, acacia 30 → 29, fever_tree 8.1 → 8.7, red_oat_grass 0.7 → 1.6, star_grass 0.1 → 0.2, guinea_grass 2.6 → 4.8, wire_grass 24.4 → 23.3, salt_grass 4.5 → 4.9, sedge 4.8 → 5, papyrus 0.3 → 0.4, croton 2 → 3.1, toothbrush_bush 22.2 → 25.7, raisin_bush 3.3 → 4, commiphora 0.5 → 0.6, candelabra 17.3 → 18.6, sycamore_fig 0.9 → 2, desert_date 8.3 → 9.1
+- animals: gazelle 0.6 → 0.65, impala 0.92 → 1.11
+
+Numbers:
+
+- checks: rain 114, drought 13.2, lightning 4.73, fire 4.86, termite mounds 15.6, woody cover 60.8, grass 0.374, plant-eaters 81.4, animal budget 0, food budget 0, life settles 1 (known)
+- plants, % of the land in the last year: grass 0.0, reed 11.1, shrub 0.0, oak 0.0, willow 0.0, acacia 29.0, fever_tree 8.7, red_oat_grass 1.6, star_grass 0.2, guinea_grass 4.8, wire_grass 23.3, salt_grass 4.9, sedge 5.0, papyrus 0.4, sodom_apple 0.0, leleshwa 0.0, croton 3.1, toothbrush_bush 25.7, raisin_bush 4.0, aloe 0.3, sansevieria 0.4, whistling_thorn 0.2, commiphora 0.6, candelabra 18.6, doum_palm 2.0, sycamore_fig 2.0, desert_date 9.1
+- animals on the land, mean: zebra 0.41, wildebeest 0.81, buffalo 0.31, gazelle 0.65, impala 1.11, giraffe 0.04, warthog 0.27, elephant 0.04, hippo 0.02, lion 0.03, leopard 0.02, cheetah 0.01, wild dog 0.01, hyena 0.14, jackal 0.12, baboon 0.49, vulture 0.0, flamingo 0.0, crocodile 0.02
+- report: [runs/2026-12-19-8899864](runs/2026-12-19-8899864/report.md), [CI run](https://github.com/ojowwalker77/world-engine/actions/runs/50450275530)
+
 ## 2026-12-19 05:04 · 0088c46 · Hooves wear the ground they tread (#84)
 
 Seed 3, rift floor, 20 years (0.3 years a second). Checks: 10 ok, 1 known failures. Warnings: 1.
