@@ -11,6 +11,9 @@
 //! sets the land upstream of the map that drains into it. Plants grow on it, first for `--plants YEARS` (default 60) on the
 //! average year from bare ground, then day by day under the weather (`--plants 0`: start bare).
 //!
+//! `--windows DIR` scores every square of `--window-m` metres (default 100) by how many separate
+//! things the sim made in it and writes the best three; see `windows.rs`.
+//!
 //! `--sound DIR` lives one more year after the run and writes `footsteps.json`: how footstep
 //! recordings would mix on the grounds this world has (bare rock, loose dry soil, mud, grass,
 //! snow, stream), with the cell and day each came from.
@@ -48,6 +51,7 @@ mod report;
 mod seeds;
 mod sound;
 mod spread;
+mod windows;
 
 struct Args {
     seed: u64,
@@ -74,6 +78,9 @@ struct Args {
     seeds: Option<(u64, u64)>,
     survey: Option<String>,
     jobs: usize,
+    windows: Option<String>,
+    window_m: usize,
+    mark: Option<(usize, usize)>,
 }
 
 fn parse() -> Result<Args, String> {
@@ -102,6 +109,9 @@ fn parse() -> Result<Args, String> {
         seeds: None,
         survey: None,
         jobs: 2,
+        windows: None,
+        window_m: 100,
+        mark: None,
     };
     let mut it = std::env::args().skip(1);
     while let Some(flag) = it.next() {
@@ -141,6 +151,18 @@ fn parse() -> Result<Args, String> {
                 a.seeds = Some((p(lo)?, p(hi)?));
             }
             "--survey" => a.survey = Some(val()?),
+            "--windows" => a.windows = Some(val()?),
+            "--window-m" => a.window_m = val()?.parse().map_err(|e| format!("--window-m: {e}"))?,
+            "--mark" => {
+                let v = val()?;
+                let (x, y) = v.split_once(',').ok_or("--mark: X,Y")?;
+                let p = |s: &str| {
+                    s.trim()
+                        .parse::<usize>()
+                        .map_err(|e| format!("--mark: {e}"))
+                };
+                a.mark = Some((p(x)?, p(y)?));
+            }
             "--jobs" => a.jobs = val()?.parse().map_err(|e| format!("--jobs: {e}"))?,
             "--cut" => {
                 let c = val()?;
@@ -152,7 +174,7 @@ fn parse() -> Result<Args, String> {
             "--years" => a.years = val()?.parse().map_err(|e| format!("--years: {e}"))?,
             "-h" | "--help" => {
                 return Err("usage: we-headless [--seed N] [--ticks N] [--drifters N] \
-                            [--land N] [--valley] [--rift] [--rift-floor] [--plants YEARS] [--latitude DEG] [--upstream HA] [--map DIR] [--record FILE] [--replay FILE] [--sound DIR] [--report DIR [--years N] [--check] [--cut animals|fire|nutrients|deadwood|seeds]..] [--seeds A..B --survey DIR [--jobs N]] [--dice N] [--spread DIR [--runs N] [--years N] [--jobs N]] [--bodies]"
+                            [--land N] [--valley] [--rift] [--rift-floor] [--plants YEARS] [--latitude DEG] [--upstream HA] [--map DIR] [--windows DIR [--window-m M] [--mark X,Y]] [--record FILE] [--replay FILE] [--sound DIR] [--report DIR [--years N] [--check] [--cut animals|fire|nutrients|deadwood|seeds]..] [--seeds A..B --survey DIR [--jobs N]] [--dice N] [--spread DIR [--runs N] [--years N] [--jobs N]] [--bodies]"
                     .into());
             }
             other => return Err(format!("unknown argument {other}")),
@@ -406,6 +428,23 @@ fn main() -> ExitCode {
         if let Err(e) = all.into_iter().try_for_each(|(name, png)| write(name, png)) {
             eprintln!("{dir}: {e}");
             return ExitCode::FAILURE;
+        }
+    }
+
+    if let Some(dir) = &args.windows {
+        let world = sim.world();
+        let (Some(land), Some(p)) = (world.get_resource::<Land>(), world.get_resource::<Plants>())
+        else {
+            eprintln!("--windows needs a land (--land N)");
+            return ExitCode::FAILURE;
+        };
+        let burn = world.get_resource::<Weather>().map(|w| &w.burn[..]);
+        match windows::write(dir, land, p, burn, args.window_m, args.mark) {
+            Ok(top) => println!("windows   {dir}/windows.md: {}", top.join(", ")),
+            Err(e) => {
+                eprintln!("{dir}: {e}");
+                return ExitCode::FAILURE;
+            }
         }
     }
 

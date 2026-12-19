@@ -72,6 +72,12 @@ fn shade(l: &Land, x: usize, y: usize) -> f64 {
 
 fn paint(l: &Land, colour: impl Fn(usize) -> [f64; 3]) -> Vec<u8> {
     let n = l.size();
+    png(n, n, &pixels(l, colour))
+}
+
+/// The land's cells as RGB pixels, one per cell, hill-shaded, sea in blue.
+fn pixels(l: &Land, colour: impl Fn(usize) -> [f64; 3]) -> Vec<u8> {
+    let n = l.size();
     let mut img = Vec::with_capacity(n * n * 3);
     for y in 0..n {
         for x in 0..n {
@@ -85,7 +91,7 @@ fn paint(l: &Land, colour: impl Fn(usize) -> [f64; 3]) -> Vec<u8> {
             img.extend(c.map(|v| v.clamp(0.0, 255.0) as u8));
         }
     }
-    png(n, n, &img)
+    img
 }
 
 /// Height as colour (low green to high pale stone), with hill shading.
@@ -292,12 +298,18 @@ pub fn soil_kinds(l: &Land) -> Vec<u8> {
 /// Plants from above: bare ground pale, grass green (gold when dry), reeds teal, scrub olive,
 /// oak dark green, willow silver-green, open water blue, burnt ground charcoal.
 pub fn plants(l: &Land, p: &Plants, burn: Option<&[u8]>) -> Vec<u8> {
+    let n = l.size();
+    png(n, n, &plants_pixels(l, p, burn))
+}
+
+/// The plants picture as RGB pixels, one per cell.
+pub fn plants_pixels(l: &Land, p: &Plants, burn: Option<&[u8]>) -> Vec<u8> {
     let full = FULL as f64;
     let mix = |a: [f64; 3], b: [f64; 3], t: f64| {
         let t = t.clamp(0.0, 1.0);
         [0, 1, 2].map(|c| a[c] * (1.0 - t) + b[c] * t)
     };
-    paint(l, |i| {
+    pixels(l, |i| {
         let w = &l.water;
         if w.is(i, kind::POND) || (w.is(i, kind::STREAM) && w.depth[i] > 5) {
             return [60.0, 110.0, 190.0];
