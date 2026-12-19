@@ -711,7 +711,7 @@ fn a_crocodile_keeps_to_deep_water_and_lives_on_its_fish() {
 #[test]
 fn a_crocodile_strikes_only_at_the_waters_edge() {
     let mut s = rift(3);
-    let cells = lake(&mut s, 4, 150, 10);
+    lake(&mut s, 4, 150, 10);
     put(&mut s, Species::Crocodile, 2, 0.0, 0.0);
     // Impala come to drink at the lake; others graze well back from it.
     put(&mut s, Species::Impala, 20, 20.0, 0.0);
@@ -729,15 +729,65 @@ fn a_crocodile_strikes_only_at_the_waters_edge() {
             } = *e
             {
                 strikes += 1;
-                // Where it struck is at the water's edge.
+                // Where it struck is at the water's edge: the lake, or the land's own water
+                // the crocodile swam along from it.
                 let (cx, cy) = ((cell as usize % n) as i32, (cell as usize / n) as i32);
-                let near = cells.iter().any(|&i| {
-                    let (x, y) = ((i % n) as i32, (i / n) as i32);
-                    (x - cx).abs() <= 1 && (y - cy).abs() <= 1
+                let land = s.world().resource::<Land>();
+                let near = (-1..=1).any(|dy| {
+                    (-1..=1).any(|dx| {
+                        let (x, y) = (cx + dx, cy + dy);
+                        x >= 0
+                            && y >= 0
+                            && (x as usize) < n
+                            && (y as usize) < n
+                            && land.water.level[y as usize * n + x as usize]
+                                .iter()
+                                .any(|&l| l > 0)
+                    })
                 });
-                assert!(near, "a strike away from the water");
+                assert!(near, "a strike away from the water at {cx},{cy}");
             }
         }
     }
     assert!(strikes > 0, "the crocodiles never struck");
+}
+
+#[test]
+fn termites_carry_what_they_eat_home_and_their_mounds_grow_rich() {
+    let s = rift(3);
+    let land = s.world().resource::<Land>();
+    let (n, cell_m) = (land.size(), land.config.cell_m as f32);
+    let a = s.world().resource::<Animals>();
+    let f = &a.fields;
+    assert!(!f.mounds.is_empty(), "no termite mounds on the rift floor");
+    // Colonies keep each other off: no two mounds closer than 60 m.
+    for (k, m) in f.mounds.iter().enumerate() {
+        for o in &f.mounds[k + 1..] {
+            let (a, b) = (m[0] as usize, o[0] as usize);
+            let dx = (a % n) as f32 - (b % n) as f32;
+            let dy = (a / n) as f32 - (b / n) as f32;
+            let d = (dx * dx + dy * dy).sqrt() * cell_m;
+            assert!(d >= 59.9, "mounds {d:.0} m apart");
+        }
+    }
+    // The world opened settled, so the mounds already hold what their termites brought home.
+    let p = s.world().resource::<Plants>();
+    let (mut on, mut on_n, mut around, mut around_n) = (0.0, 0, 0.0, 0);
+    for i in 0..n * n {
+        if f.home[i] == fields::NO_MOUND {
+            continue;
+        }
+        if f.on_mound(i) {
+            on += p.rich[i] as f64;
+            on_n += 1;
+        } else {
+            around += p.rich[i] as f64;
+            around_n += 1;
+        }
+    }
+    let (on, around) = (on / on_n as f64, around / around_n.max(1) as f64);
+    assert!(
+        on > around * 3.0,
+        "mounds {on:.2} g N per m², around them {around:.2}"
+    );
 }

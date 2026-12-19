@@ -782,14 +782,12 @@ impl Plugin for AnimalsPlugin {
         let mut rng = rng;
         let (eaters, land_ha) = (animals.regional, land_ha(land));
         let mut start = Rng::from_seed(rng.next_u64());
-        let termites = animals.fields.termites.clone();
+        let (fields, cell_m2) = (animals.fields.clone(), (land.config.cell_m as f64).powi(2));
         plants::settle(world, SETTLE_YEARS, &mut start, |p, month| {
             if month % SETTLE_MONTHS == SETTLE_MONTHS - 1 {
                 country_grazes(p, &eaters, land_ha, SETTLE_MONTHS)
             }
-            for (i, &t) in termites.iter().enumerate() {
-                fields::eat_wood(t, p, i, DAYS_PER_MONTH);
-            }
+            fields::termites_month(&fields, p, cell_m2, DAYS_PER_MONTH);
         });
         let land = world.resource::<Land>();
         refresh(&mut animals, land, &world.resource::<Plants>().clone(), 0);
@@ -1365,6 +1363,14 @@ fn walk(h: &Hour, g: &Group, a: &mut Animal, members: usize) -> Effort {
     }
     let l = Locomotion::sized(a.species, a.mass_share());
     let ok = |x: f32, y: f32| walkable(h.land, a.species, h.cell(x, y), h.month);
+    // The ground under its feet: height, and water standing on it.
+    let ground = |x: f32, y: f32| {
+        let i = h.cell(x, y);
+        body::Ground {
+            height_m: h.land.height_m(i) as f32,
+            depth_m: h.land.water.level[i][h.month] as f32 / 100.0,
+        }
+    };
     let side = h.side_m() - 0.1;
     // Whether the straight way from one point to another stays on ground it can stand on.
     let clear = |from: (f32, f32), to: (f32, f32)| {
@@ -1453,7 +1459,7 @@ fn walk(h: &Hour, g: &Group, a: &mut Animal, members: usize) -> Effort {
         let Some(&to) = way.get(k) else {
             // At its spot: it pulls up and stands.
             let before = (b.x, b.y);
-            e.add(b.act(&l, &Intent::stand(), HOUR_S - t));
+            e.add(b.act(&l, &Intent::stand(), HOUR_S - t, &ground));
             if !clear(before, (b.x, b.y)) {
                 (b.x, b.y, b.speed) = (before.0, before.1, 0.0);
             }
@@ -1465,7 +1471,7 @@ fn walk(h: &Hour, g: &Group, a: &mut Animal, members: usize) -> Effort {
         let v = pace.min((2.0 * l.brake * left.max(d)).sqrt()).max(0.2);
         let dt = (d / v).clamp(1.0, 60.0).min(HOUR_S - t);
         let before = (b.x, b.y);
-        let step = b.act(&l, &l.toward((dx, dy), v), dt);
+        let step = b.act(&l, &l.toward((dx, dy), v), dt, &ground);
         e.add(step);
         t += dt;
         if !clear(before, (b.x, b.y)) {
@@ -2645,7 +2651,7 @@ fn hunt_step(
         Target::Animal(id) => percepts
             .iter()
             .find(|q| q.thing == Thing::Animal(id))
-            .filter(|q| !t.aquatic || ambush_from_water(h, q, find(id)))
+            .filter(|q| !t.aquatic || ambush_from_water(h, (g.x, g.y), q, find(id)))
             .copied(),
         _ => None,
     };
@@ -2658,7 +2664,7 @@ fn hunt_step(
             })
             .filter(|(_, a)| !a.species.is_hunter() && !a.species.soars())
             // A hunter of the water takes only what comes to the edge of its own water.
-            .filter(|(q, a)| !t.aquatic || ambush_from_water(h, q, Some(a)))
+            .filter(|(q, a)| !t.aquatic || ambush_from_water(h, (g.x, g.y), q, Some(a)))
             .filter(|(_, a)| {
                 let kg = a.mass();
                 kg >= t.prey_kg.0 && kg <= t.prey_kg.1
@@ -2727,9 +2733,21 @@ fn hunt_step(
     Some(id)
 }
 
-/// Whether prey sensed as `q` is at the water's edge close enough for a hunter of the water.
-fn ambush_from_water(h: &Hour, q: &Percept, prey: Option<&Animal>) -> bool {
-    q.dist_m <= AQUATIC_CARRION_M && prey.is_some_and(|a| at_water(h, h.cell(a.x, a.y)))
+/// Whether prey sensed as `q` is at the water's edge close enough for a hunter of the water at
+/// `from`: near enough, and the hunter can swim to it (water all the way but for the cell the
+/// prey stands on), so a pool across dry ground is not its water.
+fn ambush_from_water(h: &Hour, from: (f32, f32), q: &Percept, prey: Option<&Animal>) -> bool {
+    if q.dist_m > AQUATIC_CARRION_M || !prey.is_some_and(|a| at_water(h, h.cell(a.x, a.y))) {
+        return false;
+    }
+    let wet = |i: usize| h.land.water.level[i][h.month] > 0;
+    let steps = (q.dist_m / h.cell_m).ceil().max(1.0) as usize;
+    let end = h.cell(q.x, q.y);
+    (0..steps).all(|k| {
+        let f = k as f32 / steps as f32;
+        let i = h.cell(from.0 + (q.x - from.0) * f, from.1 + (q.y - from.1) * f);
+        wet(i) || i == end
+    })
 }
 
 /// Whether cell `i` is water or touches it: where a drinker stands.
