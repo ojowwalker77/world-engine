@@ -36,6 +36,19 @@ pub const FULL: u16 = 10_000;
 /// Share of a closed canopy's floor that the saplings of a tree bearing deep shade can hold,
 /// waiting to grow up: a spruce wood's floor carries thousands of small spruce per hectare
 /// (Kuuluvainen 1994, Annales Zoologici Fennici 31: gap dynamics in boreal forests).
+/// Mean yearly warmth below which wet ground turns to bog and bare rock stays treeless,
+/// tenths of °C.
+const COLD_TENTHS_C: i16 = 80;
+/// In cold country, a water table nearer than this (cm) makes a bog where trees drown.
+const BOG_TABLE_CM: u16 = 50;
+/// In cold country, soil thinner than this (cm) over rock holds no trees.
+const BARE_ROCK_CM: u16 = 4;
+/// Radius, in cells, of a clearing a gale throws in cold country.
+const GALE_PATCH: usize = 3;
+/// In cold country's spin-up, the chance (in 100) that a winter month brings a gale.
+const SPIN_UP_GALE_ODDS: u32 = 40;
+/// How hard a spin-up gale blows, m/s.
+const SPIN_UP_GALE_MS: u32 = 22;
 const UNDERSTOREY: f64 = 0.25;
 /// Cured grass that carries a fire as well as any, kg of dry matter per m² (a knee-high sward).
 const FINE_FUEL_KG_M2: f64 = 0.3;
@@ -2007,6 +2020,9 @@ pub(crate) struct Site {
     cracks: Vec<bool>,
     /// Kinds that grow wild in the land's belt: only their seed blows in from beyond the map.
     wild: [bool; KINDS],
+    /// Cold country (a yearly mean under [`COLD_TENTHS_C`]): winter gales throw its trees in
+    /// patches, and its gales come in the spin-up too.
+    cold: bool,
 }
 
 /// Water that gets into the soil out of `arrives`, given how full the root zone is (0..1).
@@ -2062,11 +2078,23 @@ fn site(land: &Land) -> Site {
                     }
                     let soaked = w.is(i, water::STREAM | water::POND | water::MARSH)
                         && !w.is(i, water::SEASONAL);
-                    let drowned = if !t.wet_feet && (soaked || w.table[i] < 20) {
+                    // In cold, wet country, ground that stays waterlogged grows peat: the moss
+                    // keeps it cold, sour and airless, and trees drown in it, so bogs stay open.
+                    let cold = land.climate.temp[i] < COLD_TENTHS_C;
+                    let drowned = if t.wet_feet {
+                        1.0
+                    } else if cold && t.layer != Layer::Ground && w.table[i] < BOG_TABLE_CM {
+                        0.02
+                    } else if soaked || w.table[i] < 20 {
                         0.15
                     } else {
                         1.0
                     };
+                    // In the north the ice scraped knolls to bare rock, where a tree finds no
+                    // footing: they stay open heath and lichen.
+                    if cold && t.layer == Layer::Canopy && s.depth[i] < BARE_ROCK_CM {
+                        return 0.0;
+                    }
                     let soil = (s.depth[i] as f64 / t.soil_cm).min(1.0);
                     let rich =
                         fed(t.hungry, s.fertility[i] as f64) * salted(t.salt_ok, s.salt[i] as f64);
@@ -2085,6 +2113,11 @@ fn site(land: &Land) -> Site {
         drainage: (0..n).map(|i| s.kind[i].drainage()).collect(),
         cracks: (0..n).map(|i| s.kind[i] == SoilKind::BlackClay).collect(),
         wild: std::array::from_fn(|k| TRAITS[k].belt.holds(land.config.latitude)),
+        cold: {
+            let t = &land.climate.temp;
+            t.iter().map(|&v| v as f64).sum::<f64>() / (t.len().max(1) as f64)
+                < COLD_TENTHS_C as f64
+        },
         reach: std::array::from_fn(|k| {
             let t = &TRAITS[k];
             (0..n)
@@ -2362,7 +2395,7 @@ impl Plants {
             changed |= self.burn(burn);
         }
         if day.gale > 0 {
-            self.storm(day.gale, rng);
+            self.storm(day.gale, if s.cold { GALE_PATCH } else { 0 }, rng);
         }
 
         self.days += day.days;
@@ -2413,28 +2446,50 @@ impl Plants {
         any
     }
 
-    /// A gale throws some of the big trees, opening gaps.
-    fn storm(&mut self, gale: u32, rng: &mut Rng) {
+    /// A gale throws some of the big trees, opening gaps. In cold country (`patch` > 0) the
+    /// shallow roots on thin, wet ground let a falling tree take its neighbours down, so the
+    /// gale opens clearings `patch` cells round instead of single gaps, as often by area.
+    fn storm(&mut self, gale: u32, patch: usize, rng: &mut Rng) {
         let n = self.water.len();
+        let side = (n as f64).sqrt() as usize;
         // At 10 m/s, one tall stand in 400 goes down.
-        let odds = gale * gale / 400;
+        let across = (2 * patch + 1) as u32;
+        let odds = gale * gale;
+        let mut hit = Vec::new();
         for i in 0..n {
             if self.layer(Layer::Canopy, i) < FULL / 2 {
                 continue;
             }
-            if rng.below(40_000) < odds {
-                for k in ALL.iter().filter(|k| k.traits().layer == Layer::Canopy) {
-                    let k = *k;
-                    let before = self.cover[k as usize][i];
-                    let c = &mut self.cover[k as usize][i];
-                    *c = (*c as u32 * 3 / 10) as u16;
-                    let thrown = (before - *c) as f64;
-                    self.fell(i, k, thrown);
-                    // The tall old ones go down; the younger stand.
-                    let a = &mut self.age[k as usize][i];
-                    *a = *a * 6 / 10;
+            if rng.below(40_000 * across * across) < odds {
+                hit.push(i);
+            }
+        }
+        for c in hit {
+            let (cx, cy) = (c % side, c / side);
+            for y in cy.saturating_sub(patch)..=(cy + patch).min(side - 1) {
+                for x in cx.saturating_sub(patch)..=(cx + patch).min(side - 1) {
+                    let (dx, dy) = (x.abs_diff(cx), y.abs_diff(cy));
+                    if dx * dx + dy * dy > patch * patch + patch {
+                        continue;
+                    }
+                    self.throw(y * side + x);
                 }
             }
+        }
+    }
+
+    /// The gale throws most of the canopy standing on cell `i`.
+    fn throw(&mut self, i: usize) {
+        for k in ALL.iter().filter(|k| k.traits().layer == Layer::Canopy) {
+            let k = *k;
+            let before = self.cover[k as usize][i];
+            let c = &mut self.cover[k as usize][i];
+            *c = (*c as u32 * 3 / 10) as u16;
+            let thrown = (before - *c) as f64;
+            self.fell(i, k, thrown);
+            // The tall old ones go down; the younger stand.
+            let a = &mut self.age[k as usize][i];
+            *a = *a * 6 / 10;
         }
     }
 
@@ -2723,13 +2778,24 @@ impl Plants {
             if in_month == 0 {
                 weather.month(month, rng);
             }
+            // Cold country has its winter gales in the spin-up too, so its wood starts with the
+            // clearings they leave.
+            let gale = if s.cold
+                && in_month == 0
+                && !(3..9).contains(&month)
+                && rng.below(100) < SPIN_UP_GALE_ODDS
+            {
+                SPIN_UP_GALE_MS
+            } else {
+                0
+            };
             let day = Day {
                 days: span,
                 grow_every: DAYS_PER_MONTH,
                 month,
                 temperature: s.temp_month[month],
                 rain: weather.rain(in_month, span as usize),
-                gale: 0,
+                gale,
             };
             self.live_day(s, day, None, None, None, rng);
             if (d + span).is_multiple_of(DAYS_PER_MONTH) {
