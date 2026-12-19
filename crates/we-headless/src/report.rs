@@ -54,6 +54,10 @@ pub struct Month {
     /// last day: mean over the land, and the richest cell, g of nitrogen per m².
     pub given_back_g: f64,
     pub given_back_most_g: f64,
+    /// Dead wood lying on the land on the last day, kg of dry matter per m²: mean, and the
+    /// cell with most.
+    pub deadwood_kg_m2: f64,
+    pub deadwood_most_kg_m2: f64,
     /// Food standing on the last day, tonnes of dry matter: grass, and leaves within reach.
     pub grass_t: f64,
     pub browse_t: f64,
@@ -230,6 +234,9 @@ pub fn run(sim: &mut Sim<NoGame>, years: u32, land_name: &str) -> (Report, Vec<u
             month.given_back_g =
                 cells.iter().map(|&i| p.rich[i] as f64).sum::<f64>() / cells.len().max(1) as f64;
             month.given_back_most_g = cells.iter().map(|&i| p.rich[i] as f64).fold(0.0, f64::max);
+            month.deadwood_kg_m2 =
+                cells.iter().map(|&i| p.wood[i] as f64).sum::<f64>() / cells.len().max(1) as f64;
+            month.deadwood_most_kg_m2 = cells.iter().map(|&i| p.wood[i] as f64).fold(0.0, f64::max);
             for &i in &cells {
                 let (g, b) = animals::forage_kg_m2(p, i, reach);
                 month.grass_t += g * cell_m2 / 1000.0;
@@ -658,6 +665,19 @@ pub fn markdown(r: &Report) -> String {
             y[years - 1]
         );
     }
+    let wood = yearly(&r.months, |m| m.deadwood_kg_m2);
+    let most = yearly(&r.months, |m| m.deadwood_most_kg_m2);
+    let _ = writeln!(
+        s,
+        "\nDead wood lying on the land, kg per m² (t/ha is ten times that), mean and the cell \
+         with most: {:.2} / {:.1}, {:.2} / {:.1}, {:.2} / {:.1}",
+        wood[0],
+        most[0],
+        wood[years / 2],
+        most[years / 2],
+        wood[years - 1],
+        most[years - 1]
+    );
     let back = yearly(&r.months, |m| m.given_back_g);
     let most = yearly(&r.months, |m| m.given_back_most_g);
     let _ = writeln!(
