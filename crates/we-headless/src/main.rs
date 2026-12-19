@@ -205,6 +205,13 @@ fn main() -> ExitCode {
         }
         let checks = health::checks(&r);
         let (failed, fixed) = health::verdict(&checks);
+        if let Err(e) = std::fs::write(
+            std::path::Path::new(dir).join("checks.json"),
+            health::json(&checks),
+        ) {
+            eprintln!("{dir}: {e}");
+            return ExitCode::FAILURE;
+        }
         for c in &checks {
             let mark = if c.skipped.is_some() {
                 "skip"
