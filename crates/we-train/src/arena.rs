@@ -165,6 +165,7 @@ pub fn run(world: &Frozen, setup: &Setup, driver: Driver, seed: u64) -> Outcome 
             y,
             dir: (1.0, 0.0),
             speed: 0.0,
+            spent_m: 0.0,
             energy: t.store_days as f32 * (0.4 + 0.3 * rng.unit()),
             water: t.dies_dry_days as f32 * (0.3 + 0.3 * rng.unit()),
             tired: t.rest_h as f32 * 0.5 * rng.unit(),
