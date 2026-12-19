@@ -126,7 +126,7 @@ void Device::createInstance(const Options& options) {
 #elif defined(VK_USE_PLATFORM_METAL_EXT)
   if (options.window) {
     VkMetalSurfaceCreateInfoEXT window{VK_STRUCTURE_TYPE_METAL_SURFACE_CREATE_INFO_EXT};
-    window.pLayer = static_cast<const CAMetalLayer*>(options.window);
+    window.pLayer = static_cast<CAMetalLayer*>(options.window);
     check(vkCreateMetalSurfaceEXT(instance, &window, nullptr, &surface), "Connecting to the window");
   }
 #endif
