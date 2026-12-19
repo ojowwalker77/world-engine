@@ -88,6 +88,8 @@ pub struct Report {
     pub warnings: Vec<Warning>,
     /// Animals of each species on the land on the last day.
     pub final_animals: Vec<u32>,
+    /// Links taken out of the world for this run (`--cut`), to compare with a whole run.
+    pub cut: Vec<String>,
 }
 
 /// Run `sim` for `years` years and record it. The sim must have land, weather, plants and animals.
@@ -135,6 +137,7 @@ pub fn run(sim: &mut Sim<NoGame>, years: u32, land_name: &str) -> (Report, Vec<u
         tallies: BTreeMap::new(),
         warnings: Vec::new(),
         final_animals: Vec::new(),
+        cut: Vec::new(),
     };
 
     let mut month = Month::default();
@@ -596,6 +599,9 @@ pub fn markdown(r: &Report) -> String {
         r.seconds,
         years as f64 / r.seconds.max(1e-9)
     );
+    if !r.cut.is_empty() {
+        let _ = writeln!(s, "Cut: {} (the world without them).\n", r.cut.join(", "));
+    }
     let _ = writeln!(s, "## Warnings\n");
     if r.warnings.is_empty() {
         let _ = writeln!(s, "None.");
@@ -867,9 +873,14 @@ table {{ border-collapse:collapse; font-size:13px; }} td, th {{ padding:2px 12px
 .maps {{ display:flex; gap:16px; flex-wrap:wrap; }} .maps img {{ width:300px; image-rendering:pixelated; }}
 </style></head><body><main>
 <h1>Balance report</h1>
-<p class="meta">Seed {seed}, {land} land of {ha:.0} ha at latitude {lat}. {years} years run in {secs:.1} s ({speed:.1} years a second).</p>
+<p class="meta">Seed {seed}, {land} land of {ha:.0} ha at latitude {lat}. {years} years run in {secs:.1} s ({speed:.1} years a second).{cut}</p>
 "#,
         seed = r.seed,
+        cut = if r.cut.is_empty() {
+            String::new()
+        } else {
+            format!(" Cut: {} (the world without them).", r.cut.join(", "))
+        },
         land = esc(&r.land),
         ha = r.land_ha,
         lat = r.latitude,
