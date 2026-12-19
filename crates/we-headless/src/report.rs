@@ -19,8 +19,9 @@ use std::time::Instant;
 use we_core::prelude::*;
 use we_world::land::Land;
 use we_world::land::climate::MONTH_NAMES;
+use we_world::life::animals::fields::NO_MOUND;
 use we_world::life::animals::{self, Animals};
-use we_world::life::plants::{self, FULL, Layer, Plants};
+use we_world::life::plants::{self, FULL, Layer, Mouth, Plants};
 use we_world::life::tally::What;
 use we_world::weather::{Calendar, DAYS_PER_MONTH, DAYS_PER_YEAR, Weather};
 
@@ -58,6 +59,10 @@ pub struct Month {
     /// cell with most.
     pub deadwood_kg_m2: f64,
     pub deadwood_most_kg_m2: f64,
+    /// Termite mounds against the ground their colonies forage around them, on the last day:
+    /// nutrients given back (g N per m²), grass (kg of dry matter per m²) and its protein (%).
+    pub mound: MoundSide,
+    pub around_mound: MoundSide,
     /// Food standing on the last day, tonnes of dry matter: grass, and leaves within reach.
     pub grass_t: f64,
     pub browse_t: f64,
@@ -67,6 +72,47 @@ pub struct Month {
     pub eaten_t: f64,
     /// Weather and herd events, by name.
     pub events: BTreeMap<&'static str, u32>,
+}
+
+/// One side of a termite mound comparison, averaged over its cells.
+#[derive(Clone, Debug, Default)]
+pub struct MoundSide {
+    /// Nutrients given back to the soil, g of nitrogen per m².
+    pub rich_g: f64,
+    /// Grass a grazer would eat, kg of dry matter per m².
+    pub grass_kg: f64,
+    /// Its crude protein, %.
+    pub protein: f64,
+    /// Woody cover (trees or bushes over the ground), %.
+    pub woody_pct: f64,
+    /// Protein in the leaves of bushes and trees within 2 m of the ground, %.
+    pub browse_protein: f64,
+}
+
+impl MoundSide {
+    fn of(p: &Plants, cells: &[usize]) -> Self {
+        let n = cells.len().max(1) as f64;
+        let mut s = Self::default();
+        let (mut protein_kg, mut browse_kg, mut browse_protein_kg) = (0.0, 0.0, 0.0);
+        for &i in cells {
+            let f = p.food(i, Mouth::Graze, 0.0);
+            s.rich_g += p.rich[i] as f64;
+            s.grass_kg += f.kg_m2;
+            protein_kg += f.kg_m2 * f.protein;
+            let b = p.food(i, Mouth::Browse, 2.0);
+            browse_kg += b.kg_m2;
+            browse_protein_kg += b.kg_m2 * b.protein;
+            let tree = p.layer(Layer::Canopy, i) as f64 / FULL as f64;
+            let bush = p.layer(Layer::Shrub, i) as f64 / FULL as f64;
+            s.woody_pct += (1.0 - (1.0 - tree) * (1.0 - bush)) * 100.0;
+        }
+        s.protein = protein_kg / s.grass_kg.max(1e-9);
+        s.rich_g /= n;
+        s.grass_kg /= n;
+        s.woody_pct /= n;
+        s.browse_protein = browse_protein_kg / browse_kg.max(1e-9);
+        s
+    }
 }
 
 /// A warning about the numbers.
@@ -85,6 +131,8 @@ pub struct Report {
     pub land_ha: f64,
     /// Share of the land that is rain-fed (see [`Month::rainfed_woody_pct`]), percent.
     pub rainfed_pct: f64,
+    /// Termite mounds per hectare.
+    pub mounds_ha: f64,
     pub latitude: i32,
     /// Mean yearly rain the land's climate gives, mm.
     pub climate_rain: f64,
@@ -147,6 +195,12 @@ pub fn run(sim: &mut Sim<NoGame>, years: u32, land_name: &str) -> (Report, Vec<u
     };
     let start_map = plants_map(sim);
     let regional = sim.world().resource::<Animals>().regional.to_vec();
+    let fields = sim.world().resource::<Animals>().fields.clone();
+    let (on_mound, around_mound): (Vec<usize>, Vec<usize>) = cells
+        .iter()
+        .copied()
+        .filter(|&i| fields.home[i] != NO_MOUND)
+        .partition(|&i| fields.on_mound(i));
 
     let mut report = Report {
         seed: sim.seed(),
@@ -154,6 +208,7 @@ pub fn run(sim: &mut Sim<NoGame>, years: u32, land_name: &str) -> (Report, Vec<u
         years,
         land_ha,
         rainfed_pct: rainfed.len() as f64 / cells.len().max(1) as f64 * 100.0,
+        mounds_ha: fields.mounds.len() as f64 / land_ha.max(1e-9),
         latitude,
         climate_rain,
         seconds: 0.0,
@@ -237,6 +292,8 @@ pub fn run(sim: &mut Sim<NoGame>, years: u32, land_name: &str) -> (Report, Vec<u
             month.deadwood_kg_m2 =
                 cells.iter().map(|&i| p.wood[i] as f64).sum::<f64>() / cells.len().max(1) as f64;
             month.deadwood_most_kg_m2 = cells.iter().map(|&i| p.wood[i] as f64).fold(0.0, f64::max);
+            month.mound = MoundSide::of(p, &on_mound);
+            month.around_mound = MoundSide::of(p, &around_mound);
             for &i in &cells {
                 let (g, b) = animals::forage_kg_m2(p, i, reach);
                 month.grass_t += g * cell_m2 / 1000.0;
@@ -663,6 +720,29 @@ pub fn markdown(r: &Report) -> String {
             y[0],
             y[years / 2],
             y[years - 1]
+        );
+    }
+    if !r.months.is_empty() {
+        // Over the last year, month by month.
+        let last = &r.months[r.months.len().saturating_sub(12)..];
+        let mean = |f: &dyn Fn(&Month) -> f64| last.iter().map(f).sum::<f64>() / last.len() as f64;
+        let _ = writeln!(
+            s,
+            "\nTermite mounds: {:.2} per ha. On the mounds against the ground their colonies \
+             forage, over the last year: nutrients given back {:.2} / {:.2} g N per m², grass \
+             {:.3} / {:.3} kg per m², its protein {:.1} / {:.1}%, woody cover {:.0} / {:.0}%, protein in leaves within \
+             browsing reach {:.1} / {:.1}%",
+            r.mounds_ha,
+            mean(&|m| m.mound.rich_g),
+            mean(&|m| m.around_mound.rich_g),
+            mean(&|m| m.mound.grass_kg),
+            mean(&|m| m.around_mound.grass_kg),
+            mean(&|m| m.mound.protein),
+            mean(&|m| m.around_mound.protein),
+            mean(&|m| m.mound.woody_pct),
+            mean(&|m| m.around_mound.woody_pct),
+            mean(&|m| m.mound.browse_protein),
+            mean(&|m| m.around_mound.browse_protein),
         );
     }
     let wood = yearly(&r.months, |m| m.deadwood_kg_m2);

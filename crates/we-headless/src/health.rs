@@ -13,23 +13,13 @@ use crate::report::Report;
 
 /// Checks known to fail today, each with what has to change. Remove a line when its fix lands;
 /// CI fails if a listed check starts to pass, so the list never goes stale.
-pub const KNOWN: &[(&str, &str)] = &[
-    (
-        "life settles",
-        "the rift's plants wait on animals: sodom apple only takes bare, trampled ground and \
+pub const KNOWN: &[(&str, &str)] = &[(
+    "life settles",
+    "the rift's plants wait on animals: sodom apple only takes bare, trampled ground and \
          sycamore figs need birds, bats and monkeys to carry their seed along the river; \
          aloe and bowstring hemp still creep out on their roots after 20 years; and zebra, \
          giraffe and jackal are born faster than their mothers could bear",
-    ),
-    (
-        "fire",
-        "on the 20-year seed 3 run fire burns about 1% of the land a year since dung made the \
-         grazing lush (main sat at 1.03%), and with grazers walking out over the edge on their \
-         own legs a tenth more of them graze the land at once, so fuel rarely builds; seeds 24 \
-         and 85 burn 3-5%. On a 0.3 km² map that is one or two fires in 20 years either way: \
-         the fire and grazing balance needs the bigger map or a longer run to judge",
-    ),
-];
+)];
 
 /// One check.
 #[derive(Clone, Debug)]
@@ -132,6 +122,20 @@ pub fn checks(r: &Report) -> Vec<Check> {
         source: "Archibald et al. 2009 (Global Change Biology 15:613): southern African savannas with 400 to 900 mm of rain burn from a few percent up to about 40% a year",
         skipped: (!(300.0..=900.0).contains(&map))
             .then(|| format!("{map:.0} mm of rain is outside the 300 to 900 mm the range is for")),
+    });
+
+    // Termite mounds are fertile islands: the leaves on and by them carry more protein.
+    let on = mean(r.months.iter().map(|m| m.mound.browse_protein));
+    let off = mean(r.months.iter().map(|m| m.around_mound.browse_protein));
+    out.push(Check {
+        name: "termite mounds",
+        what: "more protein in the leaves on termite mounds than around them".into(),
+        value: (on / off.max(1e-9) - 1.0) * 100.0,
+        low: 0.0,
+        high: 60.0,
+        unit: "% more",
+        source: "Pringle et al. 2010 (PLoS Biology 8:e1000377): at Mpala, Kenya, mound soils hold 70% more nitrogen and 84% more phosphorus than the soil off them, and tree leaves within 5 m of a mound 19% more nitrogen",
+        skipped: (r.mounds_ha == 0.0).then(|| "no termite mounds on this land".to_string()),
     });
 
     // Woody cover can't pass what the rain allows, where the rain is all the water there is.
