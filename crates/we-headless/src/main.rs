@@ -64,6 +64,7 @@ struct Args {
     rift: bool,
     rift_floor: bool,
     rift_shore: bool,
+    north_shore: bool,
     valley: bool,
     plants: u32,
     latitude: Option<i32>,
@@ -96,6 +97,7 @@ fn parse() -> Result<Args, String> {
         rift: false,
         rift_floor: false,
         rift_shore: false,
+        north_shore: false,
         valley: false,
         plants: PlantsConfig::default().spin_up_years,
         latitude: None,
@@ -129,6 +131,7 @@ fn parse() -> Result<Args, String> {
             "--rift" => a.rift = true,
             "--rift-floor" => a.rift_floor = true,
             "--rift-shore" => a.rift_shore = true,
+            "--north-shore" => a.north_shore = true,
             "--valley" => a.valley = true,
             "--plants" => a.plants = val()?.parse().map_err(|e| format!("--plants: {e}"))?,
             "--latitude" => {
@@ -177,7 +180,7 @@ fn parse() -> Result<Args, String> {
             "--years" => a.years = val()?.parse().map_err(|e| format!("--years: {e}"))?,
             "-h" | "--help" => {
                 return Err("usage: we-headless [--seed N] [--ticks N] [--drifters N] \
-                            [--land N] [--valley] [--rift] [--rift-floor] [--rift-shore] [--plants YEARS] [--latitude DEG] [--upstream HA] [--map DIR] [--windows DIR [--window-m M] [--mark X,Y]] [--record FILE] [--replay FILE] [--sound DIR] [--report DIR [--years N] [--check] [--cut animals|fire|nutrients|deadwood|seeds]..] [--seeds A..B --survey DIR [--jobs N]] [--dice N] [--spread DIR [--runs N] [--years N] [--jobs N]] [--bodies]"
+                            [--land N] [--valley] [--rift] [--rift-floor] [--rift-shore] [--north-shore] [--plants YEARS] [--latitude DEG] [--upstream HA] [--map DIR] [--windows DIR [--window-m M] [--mark X,Y]] [--record FILE] [--replay FILE] [--sound DIR] [--report DIR [--years N] [--check] [--cut animals|fire|nutrients|deadwood|seeds]..] [--seeds A..B --survey DIR [--jobs N]] [--dice N] [--spread DIR [--runs N] [--years N] [--jobs N]] [--bodies]"
                     .into());
             }
             other => return Err(format!("unknown argument {other}")),
@@ -254,6 +257,8 @@ fn build_rolled(seed: u64, dice: u64, a: &Args) -> Sim<NoGame> {
             }
         } else if a.rift_shore {
             LandConfig::rift_shore().grown_to(a.land)
+        } else if a.north_shore {
+            LandConfig::north_shore().grown_to(a.land)
         } else if a.rift_floor {
             // A bigger rift floor or patch is a larger stretch of the same country, as steep.
             LandConfig::rift_floor().grown_to(a.land)
@@ -560,6 +565,8 @@ fn land_name(a: &Args) -> &'static str {
         "rift floor"
     } else if a.rift_shore {
         "rift shore"
+    } else if a.north_shore {
+        "north shore"
     } else {
         "patch"
     }

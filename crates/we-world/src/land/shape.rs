@@ -65,6 +65,7 @@ pub fn shape(cfg: &LandConfig, rng: &mut Rng) -> Shaped {
             Template::RiftFloor => 4.0,
             // On the shore the beds are the same, and a few metres of rise cut through them.
             Template::RiftShore => 10.0,
+            Template::NorthShore => 10.0,
         };
 
     // The rock column: limestone caprock over a shale band over sandstone over granite.
@@ -91,6 +92,12 @@ pub fn shape(cfg: &LandConfig, rng: &mut Rng) -> Shaped {
         },
         // Lava flows with ash beds between them, laid on old granite as the rift opened:
         // an ash fall on top, then flow, ash, flow, ash, a thick flow.
+        // Old granite and gneiss under a thin skin of slate (phyllite), as in southern Norway.
+        Template::NorthShore => Column {
+            top,
+            layers: vec![(thick(20.0, 60.0, rng), Rock::Shale)],
+            basement: Rock::Granite,
+        },
         Template::RiftFloor | Template::RiftShore => Column {
             top,
             layers: vec![
@@ -112,7 +119,9 @@ pub fn shape(cfg: &LandConfig, rng: &mut Rng) -> Shaped {
         Template::Valley => valley(g, lift_max, relief, cfg.upstream_ha > 0, &rough, rng),
         Template::RiftCoast => rift_coast(g, lift_max, &rough, rng),
         Template::RiftFloor => rift_floor(g, lift_max, relief, cfg.upstream_ha > 0, &rough, rng),
-        Template::RiftShore => rift_shore(g, lift_max, relief, cfg.upstream_ha > 0, &rough, rng),
+        Template::RiftShore | Template::NorthShore => {
+            rift_shore(g, lift_max, relief, cfg.upstream_ha > 0, &rough, rng)
+        }
     };
     let Plan {
         start,
@@ -127,7 +136,10 @@ pub fn shape(cfg: &LandConfig, rng: &mut Rng) -> Shaped {
     } = plan;
     // A rift's lavas were laid down before the fault broke them: the shoulder and the floor
     // carry the whole pile with them, so the scarp and the gullies cut into it show the beds.
-    if matches!(cfg.template, Template::RiftFloor | Template::RiftShore) {
+    if matches!(
+        cfg.template,
+        Template::RiftFloor | Template::RiftShore | Template::NorthShore
+    ) {
         for (t, s) in col.top.iter_mut().zip(&start) {
             *t += s;
         }
@@ -469,7 +481,7 @@ fn rift_floor(
     plan
 }
 
-/// A small stretch of the rift floor out on the lake shore, far from the fault: the floor
+/// A small lake shore (the rift floor's, far from the fault, or a northern one): the floor
 /// still tilts down toward the lake, which fills one low corner, with low swells of the lava
 /// and ash beds between. A brook comes in from the north and runs down to the lake; water
 /// leaves over a low sill on the south edge. No fault crosses it.
