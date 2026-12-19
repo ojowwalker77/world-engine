@@ -2,7 +2,8 @@
 // COLOR.r measures distance from the bank, COLOR.g churn, COLOR.b pond depth up to 1 m.
 // brine_tex holds the sim's salt per cell: R = sqrt(g/L / 300), G = 1 where the salt is soda.
 shader_type spatial;
-render_mode cull_back, specular_disabled, unshaded, blend_mix, depth_draw_opaque;
+uniform bool painted = false;
+render_mode cull_back, specular_disabled, ambient_light_disabled, blend_mix, depth_draw_opaque;
 #include "res://corner/pixel.gdshaderinc"
 
 uniform vec3 shallow : source_color = vec3(0.32, 0.78, 0.65);
@@ -21,10 +22,25 @@ uniform vec3 brine_shallow : source_color = vec3(0.86, 0.52, 0.46);
 uniform vec3 brine_deep : source_color = vec3(0.62, 0.22, 0.20);
 uniform vec3 crust : source_color = vec3(0.97, 0.95, 0.90);
 
+uniform vec4 crowns[32];
+uniform int crown_count = 0;
+varying float canopy;
 varying vec2 world_xz;
 
 void vertex() {
-	world_xz = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xz;
+	vec3 surface = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	world_xz = surface.xz;
+	canopy = 0.0;
+	// Distance of the reflected view ray to the nearest crown. Do this
+	// on the water grid, then break the soft silhouette with ripples.
+	vec3 ray = reflect(-INV_VIEW_MATRIX[2].xyz, vec3(0.0,1.0,0.0));
+	for (int i = 0; i < crown_count; i++) {
+		vec3 offset = crowns[i].xyz - surface;
+		float t = max(0.0, dot(offset, ray));
+		vec3 miss = offset - t * ray;
+		float radius = max(crowns[i].w, 0.01);
+		canopy = max(canopy, 1.0 - dot(miss,miss)/(radius*radius));
+	}
 }
 
 // Uneven crests about a metre apart. Bending the phase breaks the bands
@@ -74,6 +90,30 @@ void fragment() {
 	// Algae-thick and salt-thick water hides its bed.
 	float murk = max(jade * 0.6, red * 0.8);
 	float alpha = mix(mix(mix(0.40, 0.87, depth), 0.95, murk), 0.98, max(max(froth, glint), max(edge, lip * 0.55)));
+	// Still fresh water. Overlapping wavelets pick out broken streaks of sky
+	// above the bed. Let more of the bed show through at the bank.
+	if (painted) {
+		float still = (1.0 - running) * (1.0 - murk) * (1.0 - churn);
+		float swell = crest(p * 0.44 + TIME * vec2(0.024, -0.037));
+		// Short glints collect on the high parts of broad, slowly moving swells.
+		float ripple = crest(vec2(p.x * 0.57, p.y * 2.5 + swell) + vec2(0.0,TIME*0.14));
+		float waterline = clamp(0.75 * COLOR.r + 0.13*COLOR.b + 0.1*swell, 0.0, 1.0);
+		float bands = floor(5.0 * swell + ripple) * 0.2;
+		vec3 pool = mix(vec3(0.19,0.79,0.49), vec3(0.01,0.25,0.28), waterline);
+		pool += vec3(0.014,0.045,0.031)*bands;
+		float reflection = smoothstep(0.03,0.76,canopy * (1.0 + 0.29*ripple + 0.15*swell));
+		pool = mix(pool,vec3(0.02,0.135,0.15) + vec3(0.065,0.10,0.04)*max(0.0,ripple),reflection*0.54);
+		float arc = smoothstep(0.69, 0.98, ripple);
+		float broken = smoothstep(-0.4,0.5,crest(p*1.59 - TIME*0.06));
+		float sparkle = arc * smoothstep(0.32,0.78,swell) * broken;
+		pool = mix(pool,vec3(0.96,1.0,0.88), sparkle);
+		pool += vec3(0.04,0.07,0.06) * arc;
+		// Broken highlights where short waves touch the bank.
+		float rim = 1.0 - smoothstep(0.012,0.065,COLOR.r);
+		pool = mix(pool,vec3(0.77,0.94,0.85),rim*broken*smoothstep(0.0,0.62,ripple)*0.72);
+		col = mix(col, pool, still);
+		alpha = mix(alpha, mix(0.44,0.97,smoothstep(0.08,0.82,waterline)) + 0.035*sparkle, still);
+	}
 	// Ice (COLOR.a = 1 - cm/100): thin new ice is dark and clear with white bubbles; thicker
 	// ice goes milky blue-white, crazed with cracks, and stops the water moving.
 	float ice_cm = (1.0 - COLOR.a) * 100.0;
@@ -103,6 +143,16 @@ void fragment() {
 		col = mix(col, ic, k);
 		alpha = mix(alpha, 0.97, k);
 	}
-	ALBEDO = col * light_k;
+	// Keep the original unlit colour outside the study. In the study,
+	// skylight fills the shade and the sun casts the real bank silhouette.
+	vec3 direct = painted ? vec3(0.74,0.55,0.39) : vec3(0.0);
+	EMISSION = col * light_k * (1.0 - direct);
+	ALBEDO = col * light_k * direct;
 	ALPHA = alpha;
+}
+
+void light() {
+	if (LIGHT_IS_DIRECTIONAL) {
+		DIFFUSE_LIGHT += vec3(1.26,1.18,1.02) * ATTENUATION;
+	}
 }
