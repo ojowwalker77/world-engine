@@ -179,6 +179,9 @@ impl Outcome {
     }
 }
 
+/// How much of a hunter's odds a prey running at its top speed takes away.
+const DODGE: f64 = 0.7;
+
 /// How many of the nearest others an animal looks for in one choice.
 const LOOKS: usize = 2 * NEIGHBOURS;
 
@@ -562,6 +565,11 @@ pub fn run(world: &Frozen, setup: &Setup, drivers: &[Driver], seed: u64) -> Vec<
                 .filter(|o| o.alive && o.a.species == prey.species && dist(&o.a, prey) <= HERD_M)
                 .count();
             let mut odds = fights_back(pt, prey.mass(), pack_kg);
+            // Prey already running hard when the hunter reaches it can still dodge and turn
+            // away; one caught standing or grazing cannot (Wilson et al. 2018: prey survive
+            // chases by turning at speed). Full tilt cuts the hunter's odds by DODGE.
+            let flat_out = (herd[p].body.speed / herd[p].legs.top()).clamp(0.0, 1.0);
+            odds *= 1.0 - DODGE * (flat_out * flat_out) as f64;
             if herd_stands(pt, around) {
                 odds *= 1.0 - 0.8 * pt.defence;
             }
