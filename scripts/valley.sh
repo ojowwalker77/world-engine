@@ -34,5 +34,6 @@ if [[ "${1:-}" == "--run" || "${1:-}" == "--corner" ]]; then
     shift
     exec "$godot_bin" --path godot corner/corner.tscn "$@"
   fi
-  exec "$godot_bin" --path godot
+  shift
+  exec "$godot_bin" --path godot valley/valley.tscn "$@"
 fi

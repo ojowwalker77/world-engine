@@ -6,9 +6,7 @@ config_version=5
 
 config/name="world-engine valley"
 config/description="The valley from world-engine: land, water and weather over time."
-run/main_scene="res://valley/valley.tscn"
-; Phones and tablets open the look-target corner, which has touch controls.
-run/main_scene.mobile="res://corner/corner.tscn"
+run/main_scene="res://corner/corner.tscn"
 config/features=PackedStringArray("4.6", "GL Compatibility")
 
 [display]

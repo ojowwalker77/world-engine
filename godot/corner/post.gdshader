@@ -12,6 +12,7 @@ uniform float glow = 0.18;
 uniform float saturation = 0.94;
 uniform float contrast = 1.04;
 uniform bool grade = true;
+uniform float night_adaptation = 0.0;
 // Dust hanging in the valley's air (the sim's haze, 0..1) and the colour of the ground it came
 // off. Thicker toward the far edge, where there is more air between the eye and the ground.
 uniform float dust_haze = 0.0;
@@ -75,7 +76,15 @@ void fragment() {
 		}
 		col += g / 6.0 * glow * glow_colour;
 		if (has_lut) {
-			col = graded(clamp(col, 0.0, 1.0));
+			vec3 scene = clamp(col, 0.0, 1.0);
+			col = graded(scene);
+			// Keep edges readable by skylight when the moon is below the
+			// horizon. Lift the dim midtones before they vanish into black.
+			if (night_adaptation > 0.0) {
+				float value = dot(scene, vec3(0.24, 0.62, 0.14));
+				vec3 cool = vec3(0.36, 0.51, 0.74) * value + scene * 0.27;
+				col += night_adaptation * cool * (1.0 - col);
+			}
 		} else {
 			float lum = dot(col, vec3(0.299, 0.587, 0.114));
 			col = mix(vec3(lum), col, saturation);
