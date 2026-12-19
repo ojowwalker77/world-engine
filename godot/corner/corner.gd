@@ -96,6 +96,7 @@ var land_inputs := {}
 ## Which land the sim starts from: "patch" or "rift_floor".
 var land_name := "rift_floor"
 var chan := PackedByteArray()          ## 1 where a stream bed runs, wet or dry
+var scarp_vertices := PackedFloat32Array()
 var rocky_s := PackedFloat32Array()   ## bare bedrock per sim cell (margin included); empty for specimens
 var level_s := PackedFloat32Array()   ## water over ground per sim cell, metres; empty for specimens
 var surf := PackedFloat32Array()      ## water surface per fine column, where the land's level puts one
@@ -1343,6 +1344,9 @@ func _make_fine_grid(hs: PackedFloat32Array, ws: PackedFloat32Array, cs: PackedF
 					H[j] = H[f.y * F + f.x]
 	if not level_s.is_empty():
 		feet = _ground_and_water_from_levels(raw, tier, lo, hs)
+	scarp_vertices.clear()
+	if painted and specimen == "" and relief > DRAWN_MAX and not wet.has(1) and not chan.has(1) and not rocky_s.is_empty():
+		_scarp_surface(hs, raw, noise)
 	# Distance from the bank and churn below falls, for the water's colour.
 	bank_d.resize(F * F)
 	churn.resize(F * F)
@@ -1409,6 +1413,16 @@ func _water_centre() -> Vector3:
 func _height_at(p: Vector3) -> float:
 	var x := clampi(int((p.x + L * 0.5) / C), 0, F - 1)
 	var z := clampi(int((p.z + L * 0.5) / C), 0, F - 1)
+	if not scarp_vertices.is_empty():
+		var u := clampf((p.x + L * 0.5) / C - x, 0.0, 1.0)
+		var v := clampf((p.z + L * 0.5) / C - z, 0.0, 1.0)
+		var stride := F + 1
+		var i := z * stride + x
+		# Barycentric weights on either side of the a-c diagonal.
+		var side := i + (1 if u > v else stride)
+		return (scarp_vertices[i] * (1.0 - maxf(u, v))
+			+ scarp_vertices[side] * absf(u - v)
+			+ scarp_vertices[i + stride + 1] * minf(u, v))
 	return H[z * F + x]
 
 
@@ -1736,6 +1750,84 @@ func _mat(path: String) -> ShaderMaterial:
 	return m
 
 
+# The wider map joins the four surrounding cell centres at each corner.
+# Match that surface at the perimeter, fading to the fine relief over one cell.
+func _scarp_surface(hs: PackedFloat32Array, raw: PackedFloat32Array, noise: FastNoiseLite) -> void:
+	var corners := PackedFloat32Array()
+	var m := CELLS + 1
+	corners.resize(m * m)
+	for z in m:
+		for x in m:
+			corners[z * m + x] = _bilerp(hs, x * SUB - 0.5, z * SUB - 0.5) - ground_lo
+	var stride := F + 1
+	scarp_vertices.resize(stride * stride)
+	for z in stride:
+		for x in stride:
+			var sx := mini(x / SUB, CELLS - 1)
+			var sz := mini(z / SUB, CELLS - 1)
+			var j := sz * m + sx
+			var tx := float(x - sx * SUB) / SUB
+			var tz := float(z - sz * SUB) / SUB
+			var coarse := lerpf(lerpf(corners[j], corners[j + 1], tx), lerpf(corners[j + m], corners[j + m + 1], tx), tz)
+			var edge := mini(mini(x, F - x), mini(z, F - z))
+			var blend := smoothstep(0.0, float(SUB), float(edge))
+			var i := clampi(z, 1, F - 1) * F + clampi(x, 1, F - 1)
+			var bed := (raw[i] + raw[i - 1] + raw[i - F] + raw[i - F - 1]) * 0.25
+			var exposure := smoothstep(0.25, 0.85, _bilerp(rocky_s, x - 0.5, z - 0.5))
+			var p := Vector2(x * C, z * C) + Vector2(window) * 4.0
+			# Break the exposed rock into shelves. Round their shoulders and
+			# vary the joints in world space so they stay put when panning.
+			var fracture := noise.get_noise_2d(p.x * 6.0, p.y * 6.0)
+			var height := (bed + fracture * LEDGE * 0.23) / LEDGE
+			var shelf := floorf(height) + smoothstep(0.33, 0.67, height - floorf(height))
+			var relief := lerpf(bed, shelf * LEDGE, exposure * 0.80)
+			scarp_vertices[z * stride + x] = lerpf(coarse, relief, blend)
+	# The centre lies on the diagonal shared by the two triangles. Use that
+	# same height for the roots, loose stones and ground cover.
+	for z in F:
+		for x in F:
+			var i := z * stride + x
+			H[z * F + x] = (scarp_vertices[i] + scarp_vertices[i + stride + 1]) * 0.5
+
+
+func _scarp_mesh(q: Quads) -> void:
+	var stride := F + 1
+	# Sample each shared vertex once so a bed change crosses a face smoothly.
+	var colors := PackedColorArray()
+	var normals := PackedVector3Array()
+	for z in stride:
+		for x in stride:
+			var j := z * stride + x
+			var h := scarp_vertices[j]
+			var dx := scarp_vertices[j + mini(1, F - x)] - scarp_vertices[j - mini(1, x)]
+			var dz := scarp_vertices[j + stride * mini(1, F - z)] - scarp_vertices[j - stride * mini(1, z)]
+			normals.append(Vector3(-dx, 2.0 * C, -dz).normalized())
+			var p := Vector3(x * C - L * 0.5, h, z * C - L * 0.5)
+			var band: Array = _bands(p, h, h - 0.01)[0]
+			var col: Color = band[2]
+			col.a = 0.80 if band[3] == 4 else (0.70 if band[3] == 7 else 0.75)
+			colors.append(col)
+	for z in F:
+		for x in F:
+			var i := z * stride + x
+			var k := z * F + x
+			var a := Vector3(x * C - L * 0.5, scarp_vertices[i], z * C - L * 0.5)
+			var b := Vector3(a.x + C, scarp_vertices[i + 1], a.z)
+			var c := Vector3(a.x + C, scarp_vertices[i + stride + 1], a.z + C)
+			var d := Vector3(a.x, scarp_vertices[i + stride], a.z + C)
+			var n := (d - b).cross(c - a).normalized()
+			var start := q.col.size()
+			q.add(a, b, c, d, n, colors[i], Vector2(cover[k], green[k]))
+			q.col[start + 1] = colors[i + 1]
+			q.col[start + 2] = colors[i + stride + 1]
+			q.col[start + 3] = colors[i + stride]
+			# Keep a little of each facet while rounding the shoulders.
+			q.nrm[start] = normals[i].slerp(n, 0.18)
+			q.nrm[start + 1] = normals[i + 1].slerp(n, 0.18)
+			q.nrm[start + 2] = normals[i + stride + 1].slerp(n, 0.18)
+			q.nrm[start + 3] = normals[i + stride].slerp(n, 0.18)
+
+
 func _build_ground(root: Node3D) -> void:
 	var q := Quads.new()
 	var falls_q := Quads.new()
@@ -1746,7 +1838,9 @@ func _build_ground(root: Node3D) -> void:
 	var stone_c: Array = []
 	var srng := RandomNumberGenerator.new()
 	srng.seed = seed * 31 + 7
-	for z in F:
+	if not scarp_vertices.is_empty():
+		_scarp_mesh(q)
+	for z in (F if scarp_vertices.is_empty() else 0):
 		for x in F:
 			var i := z * F + x
 			var h := H[i]
@@ -1838,6 +1932,7 @@ func _build_ground(root: Node3D) -> void:
 	var mi := MeshInstance3D.new()
 	mi.mesh = q.mesh()
 	var gm := _mat("res://corner/ground.gdshader")
+	gm.set_shader_parameter("scarp_surface", not scarp_vertices.is_empty())
 	gm.set_shader_parameter("soil_tex", ImageTexture.create_from_image(soil_img))
 	gm.set_shader_parameter("origin", Vector2(-L * 0.5 - 4.0, -L * 0.5 - 4.0))
 	gm.set_shader_parameter("span", 4.0 * (CELLS + 2))
@@ -2440,12 +2535,29 @@ func _place_stone(root: Node3D, vox: Dictionary, p: Vector3) -> void:
 	_multimesh(root, Painted.new().stone(), [xf], [_img_at(rock_img, p).lerp(Color("93887a"), 0.54)], true, PAINT_MAT)
 
 
+# Loose rock collects on a shelf, not halfway down an uninterrupted face.
+func _has_footing(x: int, z: int) -> bool:
+	if scarp_vertices.is_empty():
+		return true
+	var i := z * F + x
+	var low := minf(H[i], H[i - 1]) if x > 0 else H[i]
+	if x < F - 1:
+		low = minf(low, H[i + 1])
+	if z > 0:
+		low = minf(low, H[i - F])
+	if z < F - 1:
+		low = minf(low, H[i + F])
+	return H[i] - low < C * 0.72
+
+
 ## Boulders on bare rock, below ledges and in the water.
 func _build_boulders(root: Node3D, n: int, outcrop: PackedByteArray) -> void:
 	var spots: Array[Vector3] = []
 	for z in CELLS:
 		for x in CELLS:
 			if outcrop[(window.y + z) * n + window.x + x] == 1:
+				if not _has_footing(x * SUB + SUB / 2, z * SUB + SUB / 2):
+					continue
 				spots.append(Vector3((x + 0.5) * 4.0 - L * 0.5, 0, (z + 0.5) * 4.0 - L * 0.5))
 	var feet := 0
 	var tries := 0
@@ -2454,7 +2566,7 @@ func _build_boulders(root: Node3D, n: int, outcrop: PackedByteArray) -> void:
 		var x := rng.randi_range(2, F - 3)
 		var z := rng.randi_range(2, F - 3)
 		var i := z * F + x
-		if wet[i] == 1:
+		if wet[i] == 1 or not _has_footing(x, z):
 			continue
 		# At the foot of a ledge: a neighbour two columns away stands a ledge higher.
 		for d in [Vector2i(2, 0), Vector2i(-2, 0), Vector2i(0, 2), Vector2i(0, -2)]:
@@ -2658,7 +2770,7 @@ func _build_scatter(root: Node3D, grass: PackedFloat32Array, rock := PackedFloat
 			var i := z * F + x
 			var p := _pos(x, z)
 			var h := H[i]
-			if spring_cols.has(i):
+			if spring_cols.has(i) or not _has_footing(x, z):
 				continue
 			# Reeds: tall stems with a plume, where the sim grows them, standing in water too.
 			# The sim's reed cover is the share of its cell that reeds hold: they stand in their own
