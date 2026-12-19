@@ -299,7 +299,8 @@ fn golden_world_hash() {
 // Then fruit began to hang on the plants whose seed animals carry (hashed), and the seed
 // they swallow to lie in their dung (hashed).
 // Then fires got dice of their own (hashed), so what burns no longer reshuffles the rain.
+// Then hooves began to wear the ground they tread (hashed).
 // Then whole half years began to run wet or dry (the weather keeps each half year's wetness,
 // hashed), and the grass to carry a season's leaf (hashed per cell): grown with the water,
 // cropped, burnt, weathering away when cured.
-const GOLDEN: &str = "3a7702c16142ca2c";
+const GOLDEN: &str = "d25e47c4469ba2a6";
