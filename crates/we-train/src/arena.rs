@@ -179,10 +179,15 @@ impl Outcome {
     }
 }
 
+/// How many of the nearest others an animal looks for in one choice.
+const LOOKS: usize = 2 * NEIGHBOURS;
+
 struct One {
     kind: usize,
     a: Animal,
     body: Body,
+    /// How its body moves; its size does not change within a life.
+    legs: Locomotion,
     mind: Option<Mind>,
     alive: bool,
     drinking: bool,
@@ -301,6 +306,7 @@ pub fn run(world: &Frozen, setup: &Setup, drivers: &[Driver], seed: u64) -> Vec<
             herd.push(One {
                 kind,
                 body: Body::new(x, y, inward),
+                legs: Locomotion::sized(s, a.mass_share()),
                 a,
                 mind: match drivers[kind] {
                     Driver::Brain(w) => Some(Mind::from_core(w)),
@@ -385,7 +391,7 @@ pub fn run(world: &Frozen, setup: &Setup, drivers: &[Driver], seed: u64) -> Vec<
             let s = one.a.species;
             let t = s.traits();
             let heat = heat_load(t, temp);
-            let l = Locomotion::sized(s, one.a.mass_share());
+            let l = one.legs;
             let o_ = &mut out[one.kind];
             let (feeding, drink, lie) = match o {
                 Some(o) => {
@@ -701,7 +707,8 @@ fn encode(
         .collect();
     near.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
     let mut seen: Vec<(f32, usize)> = Vec::with_capacity(NEIGHBOURS);
-    for (d, j) in near {
+    // It looks at no more than the nearest few: what is hidden behind them goes unnoticed.
+    for (d, j) in near.into_iter().take(LOOKS) {
         if seen.len() == NEIGHBOURS {
             break;
         }
@@ -809,7 +816,7 @@ fn encode(
 
     // Body.
     let b0 = g0 + GROUND;
-    let l = Locomotion::sized(me.species, share);
+    let l = herd[k].legs;
     let b = &mut input[b0..b0 + brain::BODY];
     b[0] = me.hunger();
     b[1] = me.thirst();
