@@ -4,6 +4,24 @@ Every balance report CI makes on main (`we-headless --report --check`), newest f
 Each run's numbers are one line of `runs.jsonl`; the report itself is kept under `runs/`
 whenever its numbers differ from the last one kept. Written by `scripts/sim_history.py`.
 
+## 2026-12-19 06:43 · 7672d6e · Grass leaf grows from the water the soil takes in (#87)
+
+Seed 3, rift floor, 20 years (0.2 years a second). Checks: 10 ok, 1 known failures. Warnings: 3.
+
+Changed since the run before:
+
+- checks: fire 8.06 → 13.4, termite mounds 14.5 → 14.9, woody cover 44.9 → 39.5, plant-eaters 80.2 → 86.1, life settles 1 → 3
+- plants: acacia 32.6 → 28.6, fever_tree 7.4 → 6.5, red_oat_grass 3.1 → 4.2, guinea_grass 5.8 → 6.1, wire_grass 23.5 → 18.5, salt_grass 5 → 4.3, sedge 5 → 4.8, croton 4.2 → 2.5, toothbrush_bush 24.4 → 14.6, raisin_bush 5.7 → 4.1, aloe 0.2 → 0.1, sansevieria 0.3 → 0.1, whistling_thorn 0.2 → 0.1, commiphora 9.1 → 6.7, doum_palm 1.8 → 1.5, sycamore_fig 0.7 → 0.3, desert_date 9.8 → 7.4
+- animals: wildebeest 0.83 → 0.96, impala 0.82 → 1.06, baboon 0.5 → 0.65, crocodile 0.04 → 0.1
+- warnings 1 → 3
+
+Numbers:
+
+- checks: rain 114, drought 13.2, lightning 4.73, fire 13.4, termite mounds 14.9, woody cover 39.5, grass 0.431, plant-eaters 86.1, animal budget 0, food budget 0, life settles 3 (known)
+- plants, % of the land in the last year: grass 0.0, reed 11.0, shrub 0.0, oak 0.0, willow 0.0, acacia 28.6, fever_tree 6.5, red_oat_grass 4.2, star_grass 0.2, guinea_grass 6.1, wire_grass 18.5, salt_grass 4.3, sedge 4.8, papyrus 0.4, sodom_apple 0.0, leleshwa 0.0, croton 2.5, toothbrush_bush 14.6, raisin_bush 4.1, aloe 0.1, sansevieria 0.1, whistling_thorn 0.1, commiphora 6.7, candelabra 0.0, doum_palm 1.5, sycamore_fig 0.3, desert_date 7.4
+- animals on the land, mean: zebra 0.41, wildebeest 0.96, buffalo 0.24, gazelle 0.64, impala 1.06, giraffe 0.05, warthog 0.27, elephant 0.06, hippo 0.02, lion 0.05, leopard 0.03, cheetah 0.01, wild dog 0.0, hyena 0.14, jackal 0.13, baboon 0.65, vulture 0.0, flamingo 0.0, crocodile 0.1
+- report: [runs/2026-12-19-7672d6e](runs/2026-12-19-7672d6e/report.md), [CI run](https://github.com/ojowwalker77/world-engine/actions/runs/50455870776)
+
 ## 2026-12-19 06:15 · d9b2617 · Succulents draw a fifth of the water, and the candelabra keeps to its own climate (#86)
 
 Seed 3, rift floor, 20 years (0.2 years a second). Checks: 10 ok, 1 known failures. Warnings: 1.
