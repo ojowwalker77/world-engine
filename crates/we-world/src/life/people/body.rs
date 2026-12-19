@@ -47,6 +47,7 @@
 //! round the same on every machine.
 
 use super::build::Build;
+use super::life::{Illness, Pregnancy, vigour};
 use crate::life::animals::Sex;
 
 /// kcal per hour in one watt.
@@ -209,6 +210,12 @@ pub enum Death {
     Thirst,
     Cold,
     Heat,
+    /// An illness.
+    Sick,
+    /// Old age.
+    Age,
+    /// Giving birth.
+    Childbirth,
 }
 
 impl Death {
@@ -218,6 +225,9 @@ impl Death {
             Death::Thirst => "thirst",
             Death::Cold => "cold",
             Death::Heat => "heat",
+            Death::Sick => "sickness",
+            Death::Age => "old age",
+            Death::Childbirth => "childbirth",
         }
     }
 }
@@ -265,6 +275,21 @@ pub struct Body {
     /// What the last step burned and lost, for whatever reads it.
     pub last: Spent,
     pub dead: Option<Death>,
+    /// Age at menarche, years, once it has come.
+    pub menarche: Option<f32>,
+    /// Age at which a woman's cycles stop, years.
+    pub menopause_years: f32,
+    pub pregnancy: Option<Pregnancy>,
+    /// Days since the youngest child it nurses was born, while it nurses one.
+    pub nursing_days: Option<u32>,
+    /// Children born.
+    pub births: u8,
+    pub illness: Option<Illness>,
+    /// Share of what it is exposed to that it has fought off before and keeps out, 0..1.
+    pub immunity: f32,
+    /// Sugar its muscles and liver hold per kg of lean tissue when full, kcal (set at birth
+    /// from its endurance).
+    pub sugar_kcal_kg: f32,
 }
 
 /// What a step cost the body, as rates.
@@ -323,6 +348,30 @@ pub fn resting_kcal_day(sex: Sex, age_years: f32, kg: f32) -> f32 {
     (a * kg + b).max(1.0)
 }
 
+/// How much faster sleep pressure builds at this age than in a grown adult: babies and
+/// children need far more sleep (Hirshkowitz et al. 2015: 12-15 h at 4-11 months, 10-13 h at
+/// 3-5 years, 9-11 h at 6-13, 8-10 h at 14-17, 7-9 h grown, 7-8 h past 65).
+fn sleep_age(years: f32) -> f32 {
+    let t: [(f32, f32); 7] = [
+        (0.0, 2.6),
+        (1.0, 2.2),
+        (4.0, 1.8),
+        (9.0, 1.5),
+        (15.0, 1.25),
+        (20.0, 1.0),
+        (65.0, 0.9),
+    ];
+    if years >= t[6].0 {
+        return t[6].1;
+    }
+    for w in t.windows(2) {
+        if years <= w[1].0 {
+            return w[0].1 + (w[1].1 - w[0].1) * (years - w[0].0) / (w[1].0 - w[0].0);
+        }
+    }
+    1.0
+}
+
 /// Body clock, -1 (low, about 05:00) to 1 (high, about 17:00), as a straight-sided wave.
 fn clock(hour: f32, build: &Build) -> f32 {
     let mut h = hour - build.chronotype_h - 5.0;
@@ -354,7 +403,7 @@ impl Body {
             lean_kg,
             lean_full_kg: lean_kg,
             fat_kg,
-            glycogen: lean_kg * GLYCOGEN_KCAL_KG,
+            glycogen: lean_kg * GLYCOGEN_KCAL_KG * build.endurance,
             gut_kcal: 0.0,
             gut_l: 0.0,
             dry_l: 0.0,
@@ -364,6 +413,16 @@ impl Body {
             asleep: false,
             last: Spent::default(),
             dead: None,
+            menarche: matches!(sex, Sex::Female).then_some(15.0),
+            // Natural menopause at about 50 (Gold 2011).
+            menopause_years: 50.0,
+            pregnancy: None,
+            nursing_days: None,
+            births: 0,
+            illness: None,
+            // A grown body has met most of what goes round.
+            immunity: 0.8,
+            sugar_kcal_kg: GLYCOGEN_KCAL_KG * build.endurance,
         }
     }
 
@@ -386,14 +445,17 @@ impl Body {
         resting_kcal_day(self.sex, self.age_years(), self.kg()) * build.metabolism
     }
 
-    /// The fat a healthy body of its frame carries, kg.
-    pub fn fat_full_kg(&self) -> f32 {
-        let share = fat_share(self.sex);
-        self.lean_full_kg * share / (1.0 - share)
+    fn glycogen_max(&self) -> f32 {
+        self.lean_kg * self.sugar_kcal_kg
     }
 
-    fn glycogen_max(&self) -> f32 {
-        self.lean_kg * GLYCOGEN_KCAL_KG
+    /// Strength against a grown young adult of average make, for lifting, hauling and
+    /// fighting: its make-up, its age, the muscle it has left and what it has in it now.
+    pub fn strength(&self, build: &Build) -> f32 {
+        build.strength
+            * vigour(self.age_years(), build)
+            * (self.lean_kg / self.lean_full_kg.max(0.1)).min(1.0)
+            * self.capacity()
     }
 
     /// Most food the stomach takes at once, kcal.
@@ -456,7 +518,8 @@ impl Body {
         // Out of sugar, a body goes on at half pace on fat alone ("hitting the wall").
         let sugar = 0.5 + 0.5 * ramp(self.glycogen / self.glycogen_max().max(1.0), 0.0, 0.2);
         let awake = 1.0 - 0.5 * ramp(self.sleep, SLEEP_UPPER, SLEEP_UPPER + SLEEP_COLLAPSE);
-        cold.min(hot).min(dry).min(lean) * sugar * awake
+        let sick = 1.0 - 0.6 * self.illness.map(|i| i.severity).unwrap_or(0.0);
+        cold.min(hot).min(dry).min(lean) * sugar * awake * sick
     }
 
     /// What it feels now.
@@ -464,8 +527,8 @@ impl Body {
         let kg = self.lean_kg + self.fat_kg;
         let shiver_max = 2.5 * self.resting_kcal_day(build) * W_PER_KCAL_H / 24.0;
         let cold = (0.5 * self.last.vessels_shut + 0.5 * self.last.shiver_w / shiver_max.max(1.0))
-            .max(((SET_C - self.core_c) / 3.0).clamp(0.0, 1.0));
-        let hot = (self.last.sweat_w / 400.0).max((self.core_c - SET_C) / 2.0);
+            .max(((self.set_c() - self.core_c) / 3.0).clamp(0.0, 1.0));
+        let hot = (self.last.sweat_w / 400.0).max((self.core_c - self.set_c()) / 2.0);
         Feel {
             // An empty stomach and low sugar make it hungry within hours; fat run down below
             // its usual store keeps it hungry for weeks (the fat signal, leptin), and lost
@@ -473,7 +536,8 @@ impl Body {
             hunger: (1.0 - self.glycogen / self.glycogen_max().max(1.0) - self.gut_kcal / 800.0)
                 .max(1.0 - self.fat_kg / self.fat_full_kg().max(0.1))
                 .max(3.0 * (1.0 - self.lean_kg / self.lean_full_kg))
-                .clamp(0.0, 1.0),
+                .clamp(0.0, 1.0)
+                * (1.0 - 0.7 * self.illness.map(|i| i.severity).unwrap_or(0.0)),
             thirst: (self.dry_l / (0.02 * kg)).clamp(0.0, 1.0),
             cold: cold.clamp(0.0, 1.0),
             hot: hot.clamp(0.0, 1.0),
@@ -537,7 +601,8 @@ impl Body {
         if self.asleep {
             self.sleep -= self.sleep * dt / SLEEP_FALL_H;
         } else {
-            self.sleep += (1.0 - self.sleep) * dt * build.sleep_need / SLEEP_RISE_H;
+            self.sleep += (1.0 - self.sleep) * dt * build.sleep_need * sleep_age(self.age_years())
+                / SLEEP_RISE_H;
         }
         let act = if self.asleep || !self.conscious() {
             Act::Sleep
@@ -569,8 +634,12 @@ impl Body {
         self.dry_l -= water;
 
         // Heat.
+        // A fever burns about 13% more per °C (Du Bois 1921); a child carried or nursed costs
+        // its mother on top.
+        let set = self.set_c();
         let resting_w = self.resting_kcal_day(build) * W_PER_KCAL_H / 24.0;
-        let work_w = resting_w * act.ratio();
+        let work_w = resting_w * act.ratio() * (1.0 + 0.13 * self.fever_c())
+            + self.child_kcal_day() * W_PER_KCAL_H / 24.0;
         let made_w = work_w + digest_w + e.radiant_w;
         let area = self.skin_m2();
         let in_water = e.water_c.is_some();
@@ -627,7 +696,7 @@ impl Body {
                 (true, _) => 0.75,
                 _ => 1.0,
             };
-        let (tissue, mut shiver_w, mut sweat_w) = if self.core_c >= SET_C {
+        let (tissue, mut shiver_w, mut sweat_w) = if self.core_c >= set {
             // Warm: vessels open, sweat as the core rises.
             let sweat_max = if in_water {
                 0.0
@@ -637,7 +706,7 @@ impl Body {
             };
             // Sweat follows how far the core has risen, so hard work runs it warmer
             // (about 38-39 °C running: Nielsen 1938, Saltin and Hermansen 1966).
-            let drive = (self.core_c - SET_C) * 400.0;
+            let drive = (self.core_c - set) * 400.0;
             (TISSUE_OPEN, 0.0, drive.min(sweat_max))
         } else {
             // Cool: close the vessels as far as it takes, then shiver.
@@ -647,13 +716,22 @@ impl Body {
             } else {
                 shut
             };
-            let tissue = need_r.clamp(TISSUE_OPEN, shut);
+            // Well below what it holds (a fever's rising set point, or real cold), it shuts
+            // the vessels and shivers whatever the air.
+            let chilled = set - self.core_c > 0.3;
+            let tissue = if chilled {
+                shut
+            } else {
+                need_r.clamp(TISSUE_OPEN, shut)
+            };
             let short = fixed_w + lost_through(shut, self.core_c) - made_w;
-            let drive = (SET_C - self.core_c) * 300.0;
+            let drive = (set - self.core_c) * 300.0;
             let fuel = 0.5 + 0.5 * (self.glycogen / (0.1 * self.glycogen_max()).max(1.0)).min(1.0);
             let fade = ((self.core_c - UNCONSCIOUS_C) / 2.0).clamp(0.0, 1.0);
-            let most = 2.5 * resting_w * build.shiver * fuel * fade;
-            let shiver = if tissue >= shut || short > 0.0 {
+            let age = self.age_years();
+            let old = if age > 40.0 { vigour(age, build) } else { 1.0 };
+            let most = 2.5 * resting_w * build.shiver * fuel * fade * old;
+            let shiver = if chilled || tissue >= shut || short > 0.0 {
                 (short.max(0.0) + drive).min(most)
             } else {
                 0.0
@@ -663,7 +741,7 @@ impl Body {
         if !self.conscious() {
             shiver_w = shiver_w.min(0.0);
         }
-        if self.core_c < SET_C {
+        if self.core_c < set {
             sweat_w = 0.0;
         }
         let net_w = made_w + shiver_w - fixed_w - sweat_w - lost_through(tissue, self.core_c);

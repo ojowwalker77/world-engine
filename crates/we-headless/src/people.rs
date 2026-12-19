@@ -215,6 +215,7 @@ pub struct Bench {
     pub coldest_wind: f32,
     pub night: [(f32, f32); 3],
     pub lake: [(f32, f32); 2],
+    pub cohort: Cohort,
 }
 
 pub fn bench(sim: &mut Sim<NoGame>, land: &'static str) -> Bench {
@@ -260,8 +261,12 @@ pub fn bench(sim: &mut Sim<NoGame>, land: &'static str) -> Bench {
         coldest_wind: cold.wind_ms,
         night,
         lake,
+        cohort: cohort(COHORT, 1),
     }
 }
+
+/// Births the bench follows from birth to death.
+pub const COHORT: usize = 10_000;
 
 fn coldest_warmest(m: &[Month]) -> (Month, Month) {
     let mut c = m[0];
@@ -395,6 +400,106 @@ pub fn checks(b: &Bench) -> Vec<Check> {
                  in 15-30 min, survival 30-90 min; 4.5-10 °C, 30-60 min and 1-3 h",
         skipped: None,
     });
+    let c = &b.cohort;
+    let mut life = |name, what: &str, value: f64, low, high, unit, source| {
+        out.push(Check {
+            name,
+            what: what.to_string(),
+            value,
+            low,
+            high,
+            unit,
+            source,
+            skipped: None,
+        })
+    };
+    life(
+        "infants die",
+        "share of babies dead before their first birthday",
+        c.infant_mortality(),
+        0.14,
+        0.30,
+        "share",
+        "hunter-gatherers 0.14-0.26, mean 0.21 (Gurven and Kaplan 2007); Norway about 0.2 in \
+         the 1750s",
+    );
+    life(
+        "reach 15",
+        "share of the born who live to 15",
+        c.survive_15(),
+        0.50,
+        0.72,
+        "share",
+        "hunter-gatherers 0.57, acculturated groups 0.64 (Gurven and Kaplan 2007)",
+    );
+    life(
+        "years after 15",
+        "years still to live at 15",
+        c.e15(),
+        36.0,
+        50.0,
+        "years",
+        "hunter-gatherers about 39 (Gurven and Kaplan 2007), a fifth of adult deaths there \
+         from violence and accidents, which this bench leaves out, so it may run higher",
+    );
+    life(
+        "commonest age of death",
+        "commonest age of death past 15",
+        c.modal_adult_age(),
+        64.0,
+        78.0,
+        "years",
+        "68-78, mean 72, across hunter-gatherer groups (Gurven and Kaplan 2007)",
+    );
+    life(
+        "children per woman",
+        "children born to women who live to 45, all married at 18 and never widowed",
+        c.completed_fertility(),
+        5.0,
+        10.5,
+        "children",
+        "natural-fertility peoples 5-8 (Hadza 6.2, Ache 8.0: Marlowe 2005); married women \
+         with no birth control up to 10.9 (Hutterites; Wood 1994)",
+    );
+    life(
+        "years between births",
+        "mean time between one birth and the next",
+        c.birth_interval_years(),
+        2.5,
+        4.0,
+        "years",
+        "foragers about 3-4 years (Marlowe 2005), farmers with no birth control 2.5-3 (Wood \
+         1994)",
+    );
+    life(
+        "mothers dying",
+        "mothers dead in childbirth per 100 births",
+        c.maternal_deaths_per_100(),
+        0.5,
+        2.0,
+        "per 100 births",
+        "about 1 per 100 births before modern care (Loudon 1992; Sweden 1750-1800, Högberg \
+         and Wall 1986)",
+    );
+    life(
+        "menarche",
+        "mean age at menarche",
+        c.menarche(),
+        14.0,
+        17.0,
+        "years",
+        "Norway in the 1840s about 15.6, falling to 13 by 1950 (Brudevoll, Liestøl and Walløe \
+         1979)",
+    );
+    life(
+        "grown height",
+        "mean height of men at 20",
+        c.height_m_20 / c.men_at_20.max(1) as f64 * 100.0,
+        166.0,
+        178.0,
+        "cm",
+        "Norwegian medieval men about 172 cm (Kjellström 2005; Steckel 2004)",
+    );
     out
 }
 
@@ -458,6 +563,35 @@ pub fn write(dir: &str, b: &Bench, checks: &[Check]) -> std::io::Result<()> {
     for (c, h) in b.lake {
         let _ = writeln!(s, "- water {c:.1} °C: unconscious after {h:.1} h");
     }
+    let c = &b.cohort;
+    let _ = writeln!(
+        s,
+        "\n## A life from birth to death ({} births)\n\nKept fed, warm and rested; each body \
+         meets {CATCHES_A_YEAR} infections a year; women lie with a husband every day from 18 \
+         and nurse each child about two years and nine months. No hunger, cold, injury or \
+         violence: what is left is sickness, childbirth and age.\n",
+        c.births
+    );
+    let _ = writeln!(s, "| age | still alive |\n|---|---|");
+    for age in [1usize, 5, 15, 30, 45, 60, 70, 80, 90] {
+        let dead: u32 = c.deaths_at[..age].iter().sum();
+        let _ = writeln!(
+            s,
+            "| {age} | {:.1}% |",
+            100.0 * (c.births as f64 - dead as f64) / c.births as f64
+        );
+    }
+    let _ = writeln!(
+        s,
+        "\nLife expectancy at birth {:.1} years, at 15 {:.1} more. Deaths: {}.",
+        c.e0(),
+        c.e15(),
+        c.causes
+            .iter()
+            .map(|(k, n)| format!("{k} {:.0}%", 100.0 * *n as f64 / c.births as f64))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
     let _ = writeln!(s, "\n## Checks\n");
     for c in checks {
         let mark = if c.skipped.is_some() {
@@ -479,4 +613,179 @@ pub fn write(dir: &str, b: &Bench, checks: &[Check]) -> std::io::Result<()> {
         std::path::Path::new(dir).join("checks.json"),
         crate::health::json(checks),
     )
+}
+
+/// What a large group of lives, followed from birth to death, came to.
+pub struct Cohort {
+    pub births: usize,
+    /// Deaths by year of age.
+    pub deaths_at: Vec<u32>,
+    /// Deaths by cause.
+    pub causes: Vec<(&'static str, u32)>,
+    pub infant_deaths: u32,
+    pub alive_at_15: u32,
+    pub years_after_15: f64,
+    pub menarche_sum: f64,
+    pub menarche_n: u32,
+    /// Children born to women who lived to 45, and how many such women.
+    pub births_to_45: u32,
+    pub women_to_45: u32,
+    pub children_born: u32,
+    pub mothers_died: u32,
+    pub intervals_days: u64,
+    pub intervals: u32,
+    pub height_m_20: f64,
+    pub men_at_20: u32,
+}
+
+/// Infections that reach a body in a year, as the world will later send them through contact:
+/// a constant here, so that who falls ill comes from the body alone (children several times a
+/// year, adults a couple: Monto 2002).
+pub const CATCHES_A_YEAR: f32 = 10.0;
+
+/// Follows `n` births from birth to death, a day at a time, kept fed, warm and rested by the
+/// bench (no hunger, cold or injury: what is left is sickness, childbirth and age). Women lie
+/// with a husband every day from 18 and nurse each child for about two years and nine months
+/// (foragers wean at two to four: Marlowe 2005).
+pub fn cohort(n: usize, seed: u64) -> Cohort {
+    use we_world::life::people::{Death, LifeEvent};
+    let build = Build::default();
+    let mut c = Cohort {
+        births: n,
+        deaths_at: vec![0; 111],
+        causes: Vec::new(),
+        infant_deaths: 0,
+        alive_at_15: 0,
+        years_after_15: 0.0,
+        menarche_sum: 0.0,
+        menarche_n: 0,
+        births_to_45: 0,
+        women_to_45: 0,
+        children_born: 0,
+        mothers_died: 0,
+        intervals_days: 0,
+        intervals: 0,
+        height_m_20: 0.0,
+        men_at_20: 0,
+    };
+    let mut causes: Vec<(&'static str, u32)> = Vec::new();
+    let (mut ev, mut kids) = (Vec::new(), Vec::new());
+    for i in 0..n {
+        let mut rng = Rng::from_seed(seed.wrapping_mul(1_000_003).wrapping_add(i as u64));
+        let sex = if i % 205 < 105 {
+            Sex::Male
+        } else {
+            Sex::Female
+        };
+        let mut b = Body::born(sex, &build);
+        let mut last_birth: Option<u32> = None;
+        let mut births = 0u32;
+        while b.dead.is_none() && b.age_days < 110 * 365 {
+            b.keep_well();
+            if rng.unit_f32() < CATCHES_A_YEAR / 365.0 {
+                b.expose(&build, &mut rng);
+            }
+            if matches!(sex, Sex::Female) && b.age_years() >= 18.0 {
+                b.conceive(&build, &mut rng);
+            }
+            if b.nursing_days.is_some_and(|d| d > 1000) {
+                b.nursing_days = None;
+            }
+            if b.age_days == 15 * 365 {
+                c.alive_at_15 += 1;
+            }
+            if b.age_days == 20 * 365 && matches!(sex, Sex::Male) {
+                c.height_m_20 += b.height_m as f64;
+                c.men_at_20 += 1;
+            }
+            ev.clear();
+            kids.clear();
+            b.day(&build, &mut rng, &mut ev, &mut kids);
+            for e in &ev {
+                match e {
+                    LifeEvent::CameOfAge => {
+                        c.menarche_sum += b.age_years() as f64;
+                        c.menarche_n += 1;
+                    }
+                    LifeEvent::GaveBirth { born, .. } => {
+                        births += *born as u32;
+                        c.children_born += *born as u32;
+                        if let Some(l) = last_birth {
+                            c.intervals_days += (b.age_days - l) as u64;
+                            c.intervals += 1;
+                        }
+                        last_birth = Some(b.age_days);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if matches!(sex, Sex::Female) && b.age_years() >= 45.0 {
+            c.women_to_45 += 1;
+            c.births_to_45 += births;
+        }
+        let age = b.age_years();
+        c.deaths_at[(age as usize).min(110)] += 1;
+        if age < 1.0 {
+            c.infant_deaths += 1;
+        }
+        if age >= 15.0 {
+            c.years_after_15 += (age - 15.0) as f64;
+        }
+        let cause = b.dead.map(|d| d.key()).unwrap_or("lived past 110");
+        if b.dead == Some(Death::Childbirth) {
+            c.mothers_died += 1;
+        }
+        match causes.iter_mut().find(|(k, _)| *k == cause) {
+            Some(x) => x.1 += 1,
+            None => causes.push((cause, 1)),
+        }
+    }
+    causes.sort_by_key(|x| std::cmp::Reverse(x.1));
+    c.causes = causes;
+    c
+}
+
+impl Cohort {
+    pub fn infant_mortality(&self) -> f64 {
+        self.infant_deaths as f64 / self.births as f64
+    }
+    pub fn survive_15(&self) -> f64 {
+        self.alive_at_15 as f64 / self.births as f64
+    }
+    pub fn e15(&self) -> f64 {
+        self.years_after_15 / self.alive_at_15.max(1) as f64
+    }
+    pub fn e0(&self) -> f64 {
+        let years: f64 = self
+            .deaths_at
+            .iter()
+            .enumerate()
+            .map(|(a, &d)| (a as f64 + 0.5) * d as f64)
+            .sum();
+        years / self.births as f64
+    }
+    /// Commonest age of death past 15, from deaths in 5-year spans (the span's middle).
+    pub fn modal_adult_age(&self) -> f64 {
+        let mut best = (0u32, 0usize);
+        for start in (15..106).step_by(1) {
+            let d: u32 = self.deaths_at[start..(start + 5).min(111)].iter().sum();
+            if d > best.0 {
+                best = (d, start);
+            }
+        }
+        best.1 as f64 + 2.5
+    }
+    pub fn completed_fertility(&self) -> f64 {
+        self.births_to_45 as f64 / self.women_to_45.max(1) as f64
+    }
+    pub fn birth_interval_years(&self) -> f64 {
+        self.intervals_days as f64 / self.intervals.max(1) as f64 / 365.0
+    }
+    pub fn maternal_deaths_per_100(&self) -> f64 {
+        self.mothers_died as f64 / self.children_born.max(1) as f64 * 100.0
+    }
+    pub fn menarche(&self) -> f64 {
+        self.menarche_sum / self.menarche_n.max(1) as f64
+    }
 }
