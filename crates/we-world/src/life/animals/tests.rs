@@ -712,7 +712,7 @@ fn a_crocodile_keeps_to_deep_water_and_lives_on_its_fish() {
 #[test]
 fn a_crocodile_strikes_only_at_the_waters_edge() {
     let mut s = rift(3);
-    let cells = lake(&mut s, 4, 150, 10);
+    lake(&mut s, 4, 150, 10);
     put(&mut s, Species::Crocodile, 2, 0.0, 0.0);
     // Impala come to drink at the lake; others graze well back from it.
     put(&mut s, Species::Impala, 20, 20.0, 0.0);
@@ -730,21 +730,23 @@ fn a_crocodile_strikes_only_at_the_waters_edge() {
             } = *e
             {
                 strikes += 1;
-                // Where it struck is at the water's edge.
+                // Where it struck is at the water's edge: the lake, or the land's own water
+                // the crocodile swam along from it.
                 let (cx, cy) = ((cell as usize % n) as i32, (cell as usize / n) as i32);
-                let near = cells.iter().any(|&i| {
-                    let (x, y) = ((i % n) as i32, (i / n) as i32);
-                    (x - cx).abs() <= 1 && (y - cy).abs() <= 1
+                let land = s.world().resource::<Land>();
+                let near = (-1..=1).any(|dy| {
+                    (-1..=1).any(|dx| {
+                        let (x, y) = (cx + dx, cy + dy);
+                        x >= 0
+                            && y >= 0
+                            && (x as usize) < n
+                            && (y as usize) < n
+                            && land.water.level[y as usize * n + x as usize]
+                                .iter()
+                                .any(|&l| l > 0)
+                    })
                 });
-                let g = a
-                    .groups
-                    .iter()
-                    .find(|g| g.species == Species::Crocodile)
-                    .map(|g| (g.x, g.y));
-                assert!(
-                    near,
-                    "a strike away from the water at {cx},{cy}, croc {g:?}"
-                );
+                assert!(near, "a strike away from the water at {cx},{cy}");
             }
         }
     }
