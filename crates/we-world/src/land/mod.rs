@@ -34,6 +34,9 @@ pub enum Template {
     /// gentle ground of lava and ash beds, a brook coming in from the north, and the lake
     /// filling the lowest corner. A sandbox small enough to see all of.
     RiftShore,
+    /// The same small lake-shore shape in the north: old granite with a thin skin of slate,
+    /// scoured gentle by ice, a cool wet coastal climate with snowy winters.
+    NorthShore,
 }
 
 /// What to build. Part of the world, so part of the hash.
@@ -164,6 +167,26 @@ impl LandConfig {
             relief_m: 8,
             upstream_ha: 4000,
             ..Self::rift_floor()
+        }
+    }
+}
+
+impl LandConfig {
+    /// A sandbox on a lake shore in southern Norway (48 x 48 cells of 4 m, about 190 m
+    /// across) at 61°N, 40 km from the sea: about 12 m from the water to the highest knoll,
+    /// 1,100 mm of rain a year, a brook draining 600 ha of hills to the north.
+    pub fn north_shore() -> Self {
+        Self {
+            template: Template::NorthShore,
+            size: 48,
+            cell_m: 4,
+            latitude: 61,
+            relief_m: 12,
+            erosion_steps: 120,
+            erodibility: 1.0,
+            rain_mm: 1100,
+            coast_km: 40,
+            upstream_ha: 600,
         }
     }
 }
@@ -576,6 +599,15 @@ mod tests {
             // The brook comes in from the north.
             assert!((0..n * n).any(|i| l.water.is(i, water::kind::STREAM)));
         }
+    }
+
+    #[test]
+    fn the_north_shore_is_granite_knolls_by_a_lake() {
+        let l = Land::generate(LandConfig::north_shore(), &mut Rng::from_seed(5));
+        let n = l.size();
+        assert!(!(0..n * n).any(|i| l.has(i, flag::FAULT)));
+        assert!(l.rock.contains(&rock::Rock::Granite));
+        assert!((0..n * n).any(|i| l.water.is(i, water::kind::POND)));
     }
 
     #[test]

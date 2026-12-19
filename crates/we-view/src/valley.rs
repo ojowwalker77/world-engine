@@ -329,8 +329,8 @@ fn event_text(e: &WeatherEvent, size: u32) -> String {
 pub struct ValleyView {
     #[export]
     seed: i64,
-    /// Which land to start from: "patch" (the default stream patch), "rift_shore" (the small lake-shore
-    /// sandbox) or "rift_floor" (a stretch of
+    /// Which land to start from: "patch" (the default stream patch), "rift_shore" / "north_shore" (the
+    /// small lake-shore sandboxes) or "rift_floor" (a stretch of
     /// an East African rift floor). The inputs below change it from there.
     #[export]
     land: GString,
@@ -462,9 +462,11 @@ impl ValleyView {
     fn start_valley(&mut self) {
         self.thread = None;
         self.asked = 0;
-        let shore = self.land == "rift_shore";
+        let shore = self.land == "rift_shore" || self.land == "north_shore";
         let mut land = if self.land == "rift_floor" {
             LandConfig::rift_floor()
+        } else if self.land == "north_shore" {
+            LandConfig::north_shore()
         } else if shore {
             LandConfig::rift_shore()
         } else {
