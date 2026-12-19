@@ -25,6 +25,7 @@
 //! kept in `f32` using only `+ - * /` and `sqrt`, which round the same on every machine.
 
 pub mod body;
+pub mod brain;
 pub mod fields;
 pub mod senses;
 pub mod species;
@@ -625,7 +626,7 @@ const DAY_CURVE: [i32; 24] = [
 const YOUNG_SHARE: u32 = 25;
 
 /// Whether an animal of kind `s` can stand on cell `i` in month `m`.
-fn walkable(land: &Land, s: Species, i: usize, m: usize) -> bool {
+pub fn walkable(land: &Land, s: Species, i: usize, m: usize) -> bool {
     if s.flies() {
         return true;
     }
@@ -952,8 +953,47 @@ fn roost(land: &Land, p: &Plants, i: usize) -> bool {
 }
 
 /// Hour's temperature, °C.
-fn temp_at(weather: &Weather, hour: u32) -> f32 {
+/// Air temperature at an hour of today, °C.
+pub fn temp_at(weather: &Weather, hour: u32) -> f32 {
     (weather.temperature + DAY_CURVE[hour as usize % 24]) as f32 / 10.0
+}
+
+/// The ground on cell `i` in month `m` as a body meets it: its height and the water on it.
+pub fn ground_at(land: &Land, m: usize, i: usize) -> body::Ground {
+    body::Ground {
+        height_m: land.height_m(i) as f32,
+        depth_m: land.water.level[i][m] as f32 / 100.0,
+    }
+}
+
+/// How far over its comfort the air pushes a kind, 0..1: nothing at its `heat_c`, all at 5 °C
+/// above it.
+pub fn heat_load(t: &Traits, temp_c: f32) -> f32 {
+    ((temp_c - t.heat_c as f32) / 5.0).clamp(0.0, 1.0)
+}
+
+/// Food a body burns just staying alive, warm and digesting over `hours`, days of its needs:
+/// a little less lying down. Moving is paid on top, by the body ([`body::Effort`]).
+pub fn upkeep_days(resting: bool, hours: f32) -> f32 {
+    let keep = if resting { 0.75 } else { 0.85 };
+    keep / 24.0 * hours
+}
+
+/// Water a body loses over `hours`, days of its reserve: more the harder it works (`effort`,
+/// 0.7 lying, 1 about, 2.5 running) and the hotter it is ([`heat_load`]).
+pub fn water_loss_days(effort: f32, heat: f32, hours: f32) -> f32 {
+    (0.7 + 0.3 * effort) * (1.0 + 0.8 * heat) / 24.0 * hours
+}
+
+/// Rest owed after `hours`: lying pays it off an hour an hour; being up runs it up at the
+/// kind's rate, three times as fast when running.
+pub fn tire(t: &Traits, tired: f32, resting: bool, effort: f32, hours: f32) -> f32 {
+    if resting {
+        (tired - hours).max(0.0)
+    } else {
+        let rate = t.rest_h as f32 / (24.0 - t.rest_h as f32);
+        tired + rate * hours * if effort > 2.0 { 3.0 } else { 1.0 }
+    }
 }
 
 /// Everything one hour of animal life reads, in one place.
@@ -1332,13 +1372,7 @@ fn walk(h: &Hour, g: &Group, a: &mut Animal, members: usize) -> Effort {
     let l = Locomotion::sized(a.species, a.mass_share());
     let ok = |x: f32, y: f32| walkable(h.land, a.species, h.cell(x, y), h.month);
     // The ground under its feet: height, and water standing on it.
-    let ground = |x: f32, y: f32| {
-        let i = h.cell(x, y);
-        body::Ground {
-            height_m: h.land.height_m(i) as f32,
-            depth_m: h.land.water.level[i][h.month] as f32 / 100.0,
-        }
-    };
+    let ground = |x: f32, y: f32| ground_at(h.land, h.month, h.cell(x, y));
     let side = h.side_m() - 0.1;
     // Whether the straight way from one point to another stays on ground it can stand on.
     let clear = |from: (f32, f32), to: (f32, f32)| {
@@ -1480,17 +1514,43 @@ fn graze(
     efficiency: f32,
     touched: &mut Vec<usize>,
 ) -> f32 {
+    feed(
+        p,
+        f,
+        a,
+        h.cell(a.x, a.y),
+        h.cell_m,
+        1.0,
+        efficiency,
+        touched,
+    )
+}
+
+/// An animal feeds on cell `i` for `hours` (a share of an hour is fine) at `efficiency`
+/// (0..1: the share of the time its head is down). Returns the food it got, days of its needs.
+/// The one rule for how much a plant-eater, forager, fisher or filterer gets from a cell; the
+/// hourly step and the brain arena both use it.
+#[allow(clippy::too_many_arguments)]
+pub fn feed(
+    p: &mut Plants,
+    f: &mut Fields,
+    a: &Animal,
+    i: usize,
+    cell_m: f32,
+    hours: f32,
+    efficiency: f32,
+    touched: &mut Vec<usize>,
+) -> f32 {
     let t = a.traits();
-    let i = h.cell(a.x, a.y);
     let room = (t.store_days as f32 - a.energy).max(0.0);
     // At most a day and a half of food over its waking hours.
-    let cap = 1.5 / (24.0 - t.rest_h as f32).max(4.0);
+    let cap = 1.5 / (24.0 - t.rest_h as f32).max(4.0) * hours;
     let want_days = room.min(cap) * efficiency;
     if want_days <= 0.0 {
         return 0.0;
     }
     let daily = a.daily_kg();
-    let area = (h.cell_m * h.cell_m) as f64;
+    let area = (cell_m * cell_m) as f64;
     let plant = plant_share(t);
     let mut gained = 0.0f64;
     let all = (plant + t.forage + t.fish + t.algae).max(1e-6);
@@ -1540,7 +1600,7 @@ fn graze(
 }
 
 /// Water a bite of green food gives, days.
-fn water_from(t: &Traits, p: &Plants, i: usize, food_days: f32) -> f32 {
+pub fn water_from(t: &Traits, p: &Plants, i: usize, food_days: f32) -> f32 {
     let green = 1.0 - p.dry[i] as f32 / 255.0;
     let b = t.browse.0 as f32;
     // Leaves hold water longer than grass.
@@ -2260,7 +2320,7 @@ fn step(a: &mut Animals, h: &Hour, p: &mut Plants, rng: &mut Rng, touched: &mut 
         } else {
             1.0
         };
-        let heat = ((temp - t.heat_c as f32) / 5.0).clamp(0.0, 1.0);
+        let heat = heat_load(t, temp);
         if an.suckling() && mother_ok {
             // Milk: the mother pays for it.
             an.energy = an.energy.max(t.store_days as f32 * 0.5);
@@ -2269,21 +2329,15 @@ fn step(a: &mut Animals, h: &Hour, p: &mut Plants, rng: &mut Rng, touched: &mut 
             // Staying alive, warm and digesting is most of a day's energy; moving is the rest,
             // paid by the body for what it did (Karasov 1992: moving is typically under 15% of
             // a wild mammal's daily energy).
-            let keep = if d == Doing::Resting { 0.75 } else { 0.85 };
             let moving = if an.species.flies() {
                 (effort - 1.0).max(0.0) / 24.0
             } else {
                 moved.get(k).copied().unwrap_or(0.0)
             };
-            an.energy -= (keep / 24.0 + moving) * carrying;
-            an.water -= (0.7 + 0.3 * effort) * (1.0 + 0.8 * heat) / 24.0;
+            an.energy -= (upkeep_days(d == Doing::Resting, 1.0) + moving) * carrying;
+            an.water -= water_loss_days(effort, heat, 1.0);
         }
-        if d == Doing::Resting {
-            an.tired = (an.tired - 1.0).max(0.0);
-        } else {
-            let rate = t.rest_h as f32 / (24.0 - t.rest_h as f32);
-            an.tired += rate * if effort > 2.0 { 3.0 } else { 1.0 };
-        }
+        an.tired = tire(t, an.tired, d == Doing::Resting, effort, 1.0);
         let cell = h.cell(an.x, an.y);
         if h.weather.burn[cell] == 255 && !an.species.flies() {
             let odds = if an.grown() { 200 } else { 600 };
