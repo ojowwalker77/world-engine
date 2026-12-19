@@ -241,4 +241,6 @@ fn golden_world_hash() {
 // danger, a front that spreads cell to cell with the wind) instead of even rain and a monthly
 // sweep; plants grow only as fast as the water they get; a sward holds back bush and tree
 // seedlings; aloes grow at a succulent's slow pace.
-const GOLDEN: &str = "c46a69f359df0409";
+// Then dung, carcasses and the ash of fires began to give nutrients back to the soil (hashed),
+// and grass on rich ground to carry more leaf.
+const GOLDEN: &str = "667b25614aae72fd";

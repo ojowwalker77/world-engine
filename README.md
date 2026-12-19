@@ -274,8 +274,9 @@ cargo run --release -p we-headless -- --rift-floor --land 136 --seed 3 --years 3
 About a year a second on the 136-cell rift floor.
 
 To see what one link does, run the same seed again with it cut and compare the two reports:
-`--cut animals` (no group comes in, so nothing grazes, browses or hunts) or `--cut fire` (fire
-never spreads and no front comes in). The plants' spin-up keeps every link; the cut starts on
+`--cut animals` (no group comes in, so nothing grazes, browses or hunts), `--cut fire` (fire
+never spreads and no front comes in) or `--cut nutrients` (dung, carcasses and ash give
+nothing back to the soil). The plants' spin-up keeps every link; the cut starts on
 the first day.
 
 ```

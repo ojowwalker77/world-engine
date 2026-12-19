@@ -596,6 +596,13 @@ const FIRE_M: f32 = 60.0;
 /// Edible meat and bone as shares of a body's weight.
 const MEAT_SHARE: f32 = 0.55;
 const BONE_SHARE: f32 = 0.25;
+/// Nitrogen in what animals eat and are made of: plant dry matter, fresh meat, and the
+/// nutrients of bone (phosphorus and calcium, counted as nitrogen's worth to the soil).
+const PLANT_N: f64 = 0.012;
+const MEAT_N: f64 = 0.032;
+const BONE_N: f64 = 0.04;
+/// Share of the nitrogen eaten that goes back out as dung and urine.
+const EXCRETED: f64 = 0.8;
 /// Share of a carcass's meat that rots away each hour in the warmth.
 const ROT_PER_H: f32 = 0.012;
 /// How warm the day runs above (+) or below its mean at each hour, tenths of °C.
@@ -1912,6 +1919,7 @@ fn step(a: &mut Animals, h: &Hour, p: &mut Plants, rng: &mut Rng, touched: &mut 
         }
     }
 
+    let cell_m2 = (h.cell_m * h.cell_m) as f64;
     // Each animal: place, eat, drink, burn, tire. One struck down this hour stays where it fell,
     // so its carcass lies at the kill and not wherever its group walks on to.
     let doing: Vec<Doing> = a.groups.iter().map(|g| g.doing).collect();
@@ -1938,6 +1946,13 @@ fn step(a: &mut Animals, h: &Hour, p: &mut Plants, rng: &mut Rng, touched: &mut 
                 Doing::Drinking => an.water = t.dies_dry_days as f32,
                 _ => {}
             }
+            // Dung and urine where it stands: most of the nitrogen it eats goes back (Frank and
+            // McNaughton 1992), where it feeds, rests and drinks.
+            let n_eaten = t.plant_share() * PLANT_N + t.flesh() * MEAT_N;
+            p.enrich(
+                i,
+                an.daily_kg() * n_eaten * EXCRETED * 1000.0 / 24.0 / cell_m2,
+            );
             // Hippos in their pool and anything standing in water keep wet.
             if t.pool_cm > 0 && h.land.water.level[i][h.month] >= t.pool_cm {
                 an.water = t.dies_dry_days as f32;
@@ -2047,14 +2062,27 @@ fn step(a: &mut Animals, h: &Hour, p: &mut Plants, rng: &mut Rng, touched: &mut 
             });
         }
     }
-    // Carcasses rot.
+    // Carcasses rot, and what rots goes into the ground under them; bones left lying give
+    // theirs back as they crumble.
+    let cell_m2 = (h.cell_m * h.cell_m) as f64;
     for c in a.carcasses.iter_mut() {
         c.hours += 1;
+        let before = c.meat_kg;
         c.meat_kg -= c.meat_kg * ROT_PER_H * (1.0 + (temp - 20.0).max(0.0) / 10.0);
         if c.hours > 24 * 5 {
             c.meat_kg = 0.0;
         }
+        let rotted = (before - c.meat_kg) as f64;
+        p.enrich(h.cell(c.x, c.y), rotted * MEAT_N * 1000.0 / cell_m2);
         c.bone_kg -= c.bone_kg * 0.0005;
+    }
+    for c in &a.carcasses {
+        if !(c.meat_kg > 0.5 || (c.bone_kg > 1.0 && c.hours < 24 * 30)) {
+            p.enrich(
+                h.cell(c.x, c.y),
+                c.bone_kg as f64 * BONE_N * 1000.0 / cell_m2,
+            );
+        }
     }
     a.carcasses
         .retain(|c| c.meat_kg > 0.5 || (c.bone_kg > 1.0 && c.hours < 24 * 30));
