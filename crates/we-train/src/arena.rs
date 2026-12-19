@@ -172,7 +172,6 @@ pub fn run(world: &Frozen, setup: &Setup, driver: Driver, seed: u64) -> Outcome 
             carrying: 0,
             last_birth: u32::MAX,
             gut: Default::default(),
-            spent_m: 0.0,
         };
         let inward = (side * 0.5 - x, side * 0.5 - y);
         herd.push(One {
