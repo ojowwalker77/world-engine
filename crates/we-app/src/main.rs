@@ -1,0 +1,135 @@
+//! `world`: the north-shore sandbox in its own window, drawn straight from the sim with wgpu.
+//!
+//! ```text
+//! world                              open a window (drag to pan, scroll to zoom, Q/E to turn)
+//! world --shot out.png               draw one still off screen and quit (no window needed)
+//! world --seed 7 --days 200 --size 1280x720 --shot out.png
+//! ```
+//!
+//! A plain debug look: flat colours from the sim's numbers and one sun.
+
+mod camera;
+mod gpu;
+mod mesh;
+mod window;
+mod world;
+
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use camera::Camera;
+use world::WorldSpec;
+
+struct Args {
+    world: WorldSpec,
+    shot: Option<PathBuf>,
+    width: u32,
+    height: u32,
+    zoom: f32,
+}
+
+fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
+    let mut a = Args {
+        world: WorldSpec::default(),
+        shot: None,
+        width: 1280,
+        height: 720,
+        zoom: 1.0,
+    };
+    while let Some(arg) = it.next() {
+        let mut value = |name: &str| it.next().ok_or(format!("{name} needs a value"));
+        match arg.as_str() {
+            "--seed" => {
+                a.world.seed = value("--seed")?
+                    .parse()
+                    .map_err(|e| format!("--seed: {e}"))?
+            }
+            "--land" => {
+                a.world.land = value("--land")?
+                    .parse()
+                    .map_err(|e| format!("--land: {e}"))?
+            }
+            "--days" => {
+                a.world.days = value("--days")?
+                    .parse()
+                    .map_err(|e| format!("--days: {e}"))?
+            }
+            "--zoom" => {
+                a.zoom = value("--zoom")?
+                    .parse()
+                    .map_err(|e| format!("--zoom: {e}"))?
+            }
+            "--shot" => a.shot = Some(PathBuf::from(value("--shot")?)),
+            "--size" => {
+                let v = value("--size")?;
+                let (w, h) = v.split_once('x').ok_or("--size looks like 1280x720")?;
+                a.width = w.parse().map_err(|e| format!("--size: {e}"))?;
+                a.height = h.parse().map_err(|e| format!("--size: {e}"))?;
+            }
+            "-h" | "--help" => {
+                return Err(
+                    "world [--seed N] [--land CELLS] [--days N] [--size WxH] [--zoom X] [--shot out.png]"
+                        .into(),
+                );
+            }
+            other => return Err(format!("unknown argument {other}")),
+        }
+    }
+    Ok(a)
+}
+
+fn write_png(path: &PathBuf, width: u32, height: u32, rgba: &[u8]) -> Result<(), String> {
+    let file = std::fs::File::create(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut enc = png::Encoder::new(std::io::BufWriter::new(file), width, height);
+    enc.set_color(png::ColorType::Rgba);
+    enc.set_depth(png::BitDepth::Eight);
+    let mut w = enc.write_header().map_err(|e| e.to_string())?;
+    w.write_image_data(rgba).map_err(|e| e.to_string())
+}
+
+fn run(args: Args) -> Result<(), String> {
+    let t = std::time::Instant::now();
+    let grown = world::grow(args.world);
+    let mesh = mesh::build(&grown.scene, &grown.day);
+    eprintln!(
+        "seed {} day {} ({} triangles), grown in {:.1} s, hash {:016x}",
+        args.world.seed,
+        grown.day.day,
+        mesh.indices.len() / 3,
+        t.elapsed().as_secs_f32(),
+        grown.hash
+    );
+    // What the sim grew, in stems per hectare: the drawing places exactly these.
+    let ha = (grown.scene.size as f64 * grown.scene.cell_m as f64).powi(2) / 10_000.0;
+    let mut tally = std::collections::BTreeMap::new();
+    for s in mesh::stems(&grown.scene, &grown.day) {
+        *tally.entry(format!("{:?}", s.kind)).or_insert(0usize) += 1;
+    }
+    let per_ha: Vec<String> = tally
+        .iter()
+        .map(|(k, n)| format!("{k} {:.0}", *n as f64 / ha))
+        .collect();
+    eprintln!("stems per hectare: {}", per_ha.join(", "));
+    let (lo, hi) = mesh.bounds();
+    let mut camera = Camera::framing(lo, hi);
+    camera.half_height /= args.zoom.max(0.1);
+    match args.shot {
+        Some(path) => {
+            let rgba = gpu::still(&mesh, &camera, args.width, args.height)?;
+            write_png(&path, args.width, args.height, &rgba)?;
+            eprintln!("wrote {}", path.display());
+            Ok(())
+        }
+        None => window::run(mesh, camera, args.width, args.height),
+    }
+}
+
+fn main() -> ExitCode {
+    match parse(std::env::args().skip(1)).and_then(run) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("{e}");
+            ExitCode::FAILURE
+        }
+    }
+}

@@ -13,6 +13,7 @@ crates/
   we-headless/  zero-player runner: no game, no graphics; replay tests live here
   we-scene/     what a view draws: per-cell heights and colours, a day-by-day history to scrub
   we-sound/     which recordings play and how, mixed from the ground under them (rules in data/sounds.json)
+  we-app/       the world in its own window, drawn with wgpu (no Godot): `world`, or `world --shot out.png` for a still
   we-view/      Godot bridge (gdext): `ValleyView` and `WorldView` nodes, sim on its own thread
 godot/        Godot project: the land in 3D (valley/), the bridge in addons/world_engine/ (library in bin/)
 ```
@@ -223,11 +224,11 @@ Nothing appears in place; what is born here is born to a mother who walked in.
   live in water deep enough for them, warm enough to grow in and not too warm, no saltier than
   40 g/L, and in winter only with enough water left under the ice (running water keeps its
   fish). Each adds young only in a year it found its spawning ground (trout: stream gravel;
-  char: lake bottom deeper than the ice; perch: warm shallows; pike: flooded marsh); pike eat
-  the others. Fish swim to the next water, flee water that turns bad and come in only along
-  streams from beyond the edge; with nowhere to go they die stranded. On the north shore the
-  lake is too shallow to keep perch, pike or char through the winter, so trout in the brook
-  are all it holds. Termite colonies (tropical lands only) hold deep, drained ground that is neither sand nor heavy clay, spread from their
+  char: lake bottom deeper than the ice; perch: warm shallows; pike: weedy edges); each grows
+  toward what the water holds of its own kind, deep water keeps a cool bottom layer through the
+  summer, and pike eat the others. Fish swim to the next water, flee water that turns bad and come in only along
+  streams from beyond the edge; with nowhere to go they die stranded. A lake too shallow for
+  the winter ice keeps only the trout in its brook; a deep one holds all four. Termite colonies (tropical lands only) hold deep, drained ground that is neither sand nor heavy clay, spread from their
   neighbours' swarms, drown in floods and eat dead grass in the dry months; jackals and baboons
   dig them out. Crocodiles come only where deep water holds fish, flamingos only where salt water
   blooms. On the rift floor test map (seed 3) deep water lasts only in some wet seasons, so a

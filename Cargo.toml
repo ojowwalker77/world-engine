@@ -1,9 +1,9 @@
 [workspace]
 resolver = "3"
-members = ["crates/we-core", "crates/we-genes", "crates/we-world", "crates/we-scene", "crates/we-sound", "crates/we-headless", "crates/we-train", "crates/we-view"]
+members = ["crates/we-core", "crates/we-genes", "crates/we-world", "crates/we-scene", "crates/we-sound", "crates/we-headless", "crates/we-train", "crates/we-view", "crates/we-app"]
 # `cargo test` / `cargo build` at the root skip the Godot bridge, which is slow to compile.
 # Build it with `cargo build -p we-view`.
-default-members = ["crates/we-core", "crates/we-genes", "crates/we-world", "crates/we-scene", "crates/we-sound", "crates/we-headless", "crates/we-train"]
+default-members = ["crates/we-core", "crates/we-genes", "crates/we-world", "crates/we-scene", "crates/we-sound", "crates/we-headless", "crates/we-train", "crates/we-app"]
 
 [workspace.package]
 version = "0.1.0"

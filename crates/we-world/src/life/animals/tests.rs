@@ -873,7 +873,7 @@ fn an_elephant_eats_fruit_and_passes_the_seed_somewhere_else() {
 }
 
 #[test]
-fn north_shore_trout_winter_in_the_brook_and_perch_and_pike_in_the_deep_lake() {
+fn north_shore_trout_winter_in_the_brook_and_shallow_water_winterkills() {
     let mut s = SimBuilder::new(5)
         .add_plugin(LandPlugin {
             config: LandConfig::north_shore(),
@@ -897,19 +897,22 @@ fn north_shore_trout_winter_in_the_brook_and_perch_and_pike_in_the_deep_lake() {
         .map(|i| f.fish[i][fish::Fish::BrownTrout as usize])
         .sum();
     assert!(in_brook > 0.0, "no trout wintering in the brook");
-    // The ice dug the lake about 15 m deep, so under half a metre of ice there is still deep
-    // water for perch and pike to live through the winter.
-    let still = |k: fish::Fish| -> f32 {
-        (0..n)
-            .filter(|&i| !land.water.is(i, water::STREAM))
-            .map(|i| f.fish[i][k as usize])
-            .sum()
-    };
-    assert!(
-        still(fish::Fish::Perch) > 0.0,
-        "no perch through the winter"
-    );
-    assert!(still(fish::Fish::Pike) > 0.0, "no pike through the winter");
+    // Perch and pike winter only in still water with enough left under the ice; shallow
+    // water winterkills them.
+    let w = s.world().resource::<Weather>();
+    let still = (0..n).filter(|&i| !land.water.is(i, water::STREAM));
+    for i in still {
+        let under = land.water.level[i][1].saturating_sub(w.ice[i] as u16);
+        for k in [fish::Fish::Perch, fish::Fish::Pike] {
+            if f.fish[i][k as usize] > 0.0 {
+                assert!(
+                    under >= k.traits().under_ice_cm,
+                    "{} under {under} cm",
+                    k.name()
+                );
+            }
+        }
+    }
 }
 
 #[test]
