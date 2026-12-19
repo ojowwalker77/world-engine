@@ -122,4 +122,6 @@ fn golden_look() {
 // Then the plants' spin-up began to take the weather's own rain spells and fires, plants to
 // grow only as fast as the water they get, a sward to hold back bush and tree seedlings, and
 // aloes to grow at a succulent's slow pace.
-const GOLDEN_LOOK: &str = "0fc26886c2c58b3e";
+// Then dung, carcasses and the ash of fires began to give nutrients back to the soil, and
+// grass on rich ground to carry more leaf.
+const GOLDEN_LOOK: &str = "57ca11e3a10aa3a5";

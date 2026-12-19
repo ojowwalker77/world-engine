@@ -136,7 +136,7 @@ fn parse() -> Result<Args, String> {
             "--years" => a.years = val()?.parse().map_err(|e| format!("--years: {e}"))?,
             "-h" | "--help" => {
                 return Err("usage: we-headless [--seed N] [--ticks N] [--drifters N] \
-                            [--land N] [--valley] [--rift] [--rift-floor] [--plants YEARS] [--latitude DEG] [--upstream HA] [--map DIR] [--record FILE] [--replay FILE] [--sound DIR] [--report DIR [--years N] [--check] [--cut animals|fire]..] [--seeds A..B --survey DIR [--jobs N]] [--bodies]"
+                            [--land N] [--valley] [--rift] [--rift-floor] [--plants YEARS] [--latitude DEG] [--upstream HA] [--map DIR] [--record FILE] [--replay FILE] [--sound DIR] [--report DIR [--years N] [--check] [--cut animals|fire|nutrients]..] [--seeds A..B --survey DIR [--jobs N]] [--bodies]"
                     .into());
             }
             other => return Err(format!("unknown argument {other}")),
@@ -150,11 +150,12 @@ fn parse() -> Result<Args, String> {
 
 /// Links that `--cut` can take out of the world, to see what the world does without them: run
 /// the same seed with and without, and the difference is what that link does.
-const CUTS: [&str; 2] = ["animals", "fire"];
+const CUTS: [&str; 3] = ["animals", "fire", "nutrients"];
 
 /// Take the `cuts` out of `sim` from its first day on (the plants' spin-up keeps them).
 /// - animals: no group comes in over the edge, so nothing grazes, browses or hunts.
 /// - fire: fire never spreads, and no front comes in from beyond the map.
+/// - nutrients: dung, carcasses and ash give nothing back to the soil.
 fn cut(sim: &mut Sim<NoGame>, cuts: &[String]) {
     let w = sim.world_mut();
     for c in cuts {
@@ -167,6 +168,11 @@ fn cut(sim: &mut Sim<NoGame>, cuts: &[String]) {
             "fire" => {
                 if let Some(mut b) = w.get_resource_mut::<WeatherBias>() {
                     b.fire_spread = -1000;
+                }
+            }
+            "nutrients" => {
+                if let Some(mut p) = w.get_resource_mut::<Plants>() {
+                    p.returns = 0.0;
                 }
             }
             _ => unreachable!("checked in parse"),
