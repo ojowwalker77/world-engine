@@ -24,6 +24,7 @@ use crate::land::Land;
 use crate::land::grid::Grid;
 use crate::land::water::kind as water;
 use crate::life::plants::{self, Belt, Mouth, Plants};
+use crate::life::tally::{Tally, What};
 use crate::weather::{Calendar, Fuel, Weather};
 use std::collections::VecDeque;
 use we_core::prelude::*;
@@ -113,15 +114,15 @@ impl Species {
 }
 
 /// Dry food an animal eats a day, as a share of its weight.
-const EATS_SHARE: f64 = 0.025;
+pub const EATS_SHARE: f64 = 0.025;
 /// Hours of the day a herd spends feeding.
 const FEEDING_HOURS: f64 = 12.0;
 /// Grass to eat that makes a cell as good to graze as it gets, kg of dry matter per m² (East
 /// African savanna at the end of the rains). How much each plant offers is the plants' to say
 /// ([`Plants::food`]).
-const GRASS_KG_M2: f64 = 0.3;
+pub const GRASS_KG_M2: f64 = 0.3;
 /// Leaves within reach that make a cell as good to browse as it gets, kg per m².
-const BROWSE_KG_M2: f64 = 0.1;
+pub const BROWSE_KG_M2: f64 = 0.1;
 /// Most of what stands on a cell that a herd takes in one hour.
 const MOST_TAKEN: f64 = 0.5;
 /// Water deeper than this, cm, stops a herd.
@@ -196,6 +197,24 @@ impl HerdEvent {
         match self {
             HerdEvent::Arrived { .. } => "herd_arrived",
             HerdEvent::Left { .. } => "herd_left",
+        }
+    }
+
+    /// The event as a count for the balance report.
+    pub fn tally(&self) -> Tally {
+        match *self {
+            HerdEvent::Arrived { species, count, .. } => Tally {
+                who: species.name(),
+                what: What::Arrived,
+                cause: "",
+                n: count as u32,
+            },
+            HerdEvent::Left { species, count, .. } => Tally {
+                who: species.name(),
+                what: What::Left,
+                cause: "",
+                n: count as u32,
+            },
         }
     }
 }
@@ -288,7 +307,7 @@ fn walkable(land: &Land, i: usize, m: usize) -> bool {
 }
 
 /// Whether there is water to drink on cell `i` in month `m`.
-fn drinkable(land: &Land, i: usize, m: usize) -> bool {
+pub fn drinkable(land: &Land, i: usize, m: usize) -> bool {
     !land.is_sea(i)
         && (land.water.is(i, water::SPRING)
             || (land.water.level[i][m] > 0 && land.water.salinity[i][m] <= DRINK_SALT))
@@ -317,6 +336,15 @@ fn steps_to(land: &Land, m: usize, source: impl Fn(usize) -> bool) -> Vec<u16> {
         }
     }
     d
+}
+
+/// Food standing on cell `i` for an animal reaching `reach_m` high, kg of dry matter per m² it
+/// would eat: grass, and leaves within reach (the plants' own [`Plants::food`]).
+pub fn forage_kg_m2(p: &Plants, i: usize, reach_m: f64) -> (f64, f64) {
+    (
+        p.food(i, Mouth::Graze, reach_m).kg_m2,
+        p.food(i, Mouth::Browse, reach_m).kg_m2,
+    )
 }
 
 /// Grass a herd would eat on a cell, as a share of a full plate.

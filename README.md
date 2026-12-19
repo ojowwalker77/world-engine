@@ -171,8 +171,38 @@ cargo run --release -p we-headless -- --seed 42 --ticks 10000 --record run.welog
 cargo run --release -p we-headless -- --replay run.welog   # prints the same hash
 cargo run --release -p we-headless -- --seed 1 --ticks 24 --sound sounds  # how footsteps mix here
 cargo run --release -p we-headless -- --seed 3 --ticks 0 --map maps   # pictures
+cargo run --release -p we-headless -- --rift-floor --land 136 --years 30 --report out --check  # balance report
 cargo build -p we-view                       # the Godot extension (slow first build)
 ```
+
+### The balance report and sim health
+
+`--report DIR --years N` runs the whole world (land, weather, plants, fire, herds) for N years
+with nothing watching and writes `DIR/index.html` (charts, warnings, checks), `report.md` (the
+same in text), `data.json` (every monthly number) and plant cover maps for the first and last
+day. It records, month by month: cover of every plant kind, animals of every species on the
+land against what the country around carries, food standing and eaten, rain, temperature,
+drought, burned ground, drinkable water and every weather and herd event; and, by year, what
+came, left, was born or died and why. Kinds and species come from the traits tables, and counts
+from each event's `tally()` (`we_world::life::tally`), so new ones appear with no change here.
+
+It warns in plain words when a kind never takes hold, dies out, takes over, swings wildly or has
+not settled, when a species is never seen, crowds the land, is gone or explodes, when animals
+eat most of the food, when there is no fire on grassland, and when a month has no water to drink.
+
+`we-headless/src/health.rs` holds the run against the real world, each check with its source:
+rain against the climate, days in drought, lightning per km², share of land burned a year,
+woody cover against the rain's cap, grass per mm of rain, plant-eater weight against the rain,
+and that every animal and every tonne eaten is accounted for. `--check` fails the run on any
+check out of range that is not in `health::KNOWN` (each known failure names its fix, and a
+known one that starts to pass fails too, so the list stays honest). CI runs 20 years of the
+rift floor this way and keeps the report as an artifact.
+
+```
+cargo run --release -p we-headless -- --rift-floor --land 136 --seed 3 --years 30 --report out --check
+```
+
+About a year a second on the 136-cell rift floor.
 
 The headless runner's `--drifters` flag is plugin config, not part of the log yet; pass the same
 value when replaying. Plugin config will move into data packs.
