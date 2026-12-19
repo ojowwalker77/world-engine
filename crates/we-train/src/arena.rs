@@ -296,7 +296,8 @@ pub fn run(world: &Frozen, setup: &Setup, drivers: &[Driver], seed: u64) -> Vec<
                 dir: (1.0, 0.0),
                 speed: 0.0,
                 spent_m: 0.0,
-                energy: t.store_days as f32 * (0.4 + 0.3 * rng.unit()),
+                // Some arrive hungry, so that finding food matters even in a short life.
+                energy: t.store_days as f32 * (0.1 + 0.6 * rng.unit()),
                 water: t.dies_dry_days as f32 * (0.3 + 0.3 * rng.unit()),
                 tired: t.rest_h as f32 * 0.5 * rng.unit(),
                 carrying: 0,
@@ -417,7 +418,9 @@ pub fn run(world: &Frozen, setup: &Setup, drivers: &[Driver], seed: u64) -> Vec<
                     }
                     let slow = one.body.speed <= l.walk.1;
                     (
-                        o.feed && !o.lie && slow,
+                        // Meat is eaten lying down as well as standing; grazing and browsing
+                        // take an animal on its feet (below).
+                        o.feed && slow,
                         o.drink && one.body.speed < 0.5,
                         o.lie && one.body.speed < 0.3,
                     )
@@ -431,16 +434,20 @@ pub fn run(world: &Frozen, setup: &Setup, drivers: &[Driver], seed: u64) -> Vec<
             one.a.spent_m = one.body.spent_m;
             let i = cell(one.a.x, one.a.y);
             if feeding {
-                let mut got = feed(
-                    &mut plants,
-                    &mut fields,
-                    &mut one.a,
-                    i,
-                    cell_m,
-                    hours,
-                    1.0,
-                    &mut touched,
-                );
+                let mut got = if lie {
+                    0.0
+                } else {
+                    feed(
+                        &mut plants,
+                        &mut fields,
+                        &mut one.a,
+                        i,
+                        cell_m,
+                        hours,
+                        1.0,
+                        &mut touched,
+                    )
+                };
                 if (t.meat > 0.0 || t.carrion_h > 0)
                     && let Some(c) = carcasses.iter_mut().find(|c| {
                         c.meat_kg > 0.0
