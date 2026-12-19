@@ -14,16 +14,23 @@
 //! - **Termites** (Macrotermes) build in deep, well-drained soil that is neither sand nor heavy
 //!   clay, and never under standing water; floods drown colonies. New colonies start from the
 //!   flying swarms of neighbouring ones, or from beyond the edge. In the dry months they take
-//!   a share of the dead grass, which is food other grazers cannot use. Jackals and baboons dig
-//!   them out.
+//!   a share of the dead grass, which is food other grazers cannot use, and eat the dead wood.
+//!   Jackals and baboons dig them out.
+//! - **Termite mounds**: a big colony lives under one low, wide mound, 10-20 m across, and
+//!   forages tens of metres around it. Colonies hold their ground against each other, so the
+//!   mounds stand evenly spaced (Pringle et al. 2010, Mpala, Kenya). What the termites eat
+//!   around a mound, they carry home: its nitrogen ends up in the mound's soil, which grows
+//!   richer than the ground around it (Pringle found 70% more nitrogen on mounds), and the
+//!   plants on it greener. The mounds are where the ground best suits colonies; they last
+//!   longer than any world's run, so they are placed once, when the land is settled.
 //!
 //! Same rules as the rest: fixed order, one seeded stream, only `+ - * /`.
 
 use crate::land::Land;
 use crate::land::grid::Grid;
 use crate::land::water::kind as water;
-use crate::life::plants::{Mouth, Plants};
-use crate::weather::Weather;
+use crate::life::plants::{Mouth, PLANT_N, Plants, WOOD_N};
+use crate::weather::{DAYS_PER_YEAR, Weather};
 use we_core::prelude::*;
 
 /// Most algae a square metre of water holds, kg of dry matter: fresh water, and the richest
@@ -47,6 +54,20 @@ const FISH_SALT: u16 = 400;
 const TERMITES_GROW: f32 = 0.002;
 /// Share of the dead grass on a cell a full cover of colonies takes in a dry day.
 const TERMITES_EAT: f64 = 0.001;
+/// Share of the dead wood on a cell a full cover of colonies eats in a year. Wood near active
+/// mounds lost 26% a year in Uganda against 12.6% away from them (Lake Mburo, 2019), and
+/// termites did two thirds of the work (Bunney et al. 2024): with the rot's 4%, colonies at
+/// their best take about 17%, and at half that, as away from a mound, about 8%.
+pub const TERMITES_EAT_WOOD_PER_YEAR: f64 = 0.17;
+/// A mound's radius, m: Macrotermes mounds at Mpala are 10-20 m across (Pringle et al. 2010).
+const MOUND_RADIUS_M: f32 = 7.5;
+/// How far apart neighbouring mounds stand at least, m: colonies keep each other off, so mounds
+/// are spread more evenly than chance below 100 m (Pringle et al. 2010).
+const MOUND_SPACING_M: f32 = 60.0;
+/// How far a colony forages from its mound, m.
+const FORAGE_M: f32 = 50.0;
+/// Least the ground must suit colonies (all year) to hold a mound.
+const MOUND_GROUND: f32 = 0.5;
 
 /// The fields, one value per cell.
 #[derive(Resource, Clone, Debug, Default)]
@@ -57,6 +78,10 @@ pub struct Fields {
     pub fish: Vec<f32>,
     /// Termite colonies, 0 (none) to 1 (as many as the ground holds at its best).
     pub termites: Vec<f32>,
+    /// The cells under each termite mound (its centre first).
+    pub mounds: Vec<Vec<u32>>,
+    /// For each cell, the mound whose termites forage it ([`NO_MOUND`] if none reach).
+    pub home: Vec<u32>,
     /// Fish that died stranded today, kg.
     pub stranded_kg: f32,
 }
@@ -67,6 +92,8 @@ impl Fields {
             algae: vec![0.0; cells],
             fish: vec![0.0; cells],
             termites: vec![0.0; cells],
+            mounds: Vec::new(),
+            home: vec![NO_MOUND; cells],
             stranded_kg: 0.0,
         }
     }
@@ -90,7 +117,75 @@ impl Fields {
                 f.fish[i] = FISH_MOST * 0.3;
             }
         }
+        f.raise_mounds(land);
         f
+    }
+
+    /// Raise the termite mounds where the ground best suits colonies, each at least
+    /// [`MOUND_SPACING_M`] from the next, and mark the ground each one forages.
+    pub fn raise_mounds(&mut self, land: &Land) {
+        let n = land.size();
+        let cell_m = land.config.cell_m as f32;
+        let suits = |i: usize| {
+            (0..12)
+                .map(|m| termite_ground(land, i, m))
+                .fold(1.0, f32::min)
+        };
+        // Best ground first; among equals, in an order fixed by the cell (no dice: the mounds
+        // are as old as the land).
+        let mut spots: Vec<(f32, u64, usize)> = (0..n * n)
+            .map(|i| (suits(i), mix(i as u64), i))
+            .filter(|s| s.0 >= MOUND_GROUND)
+            .collect();
+        spots.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+        let d2 = |a: usize, b: usize| {
+            let (dx, dy) = (
+                (a % n) as f32 - (b % n) as f32,
+                (a / n) as f32 - (b / n) as f32,
+            );
+            (dx * dx + dy * dy) * cell_m * cell_m
+        };
+        let mut centres: Vec<usize> = Vec::new();
+        for (_, _, i) in spots {
+            if centres
+                .iter()
+                .all(|&c| d2(c, i) >= MOUND_SPACING_M * MOUND_SPACING_M)
+            {
+                centres.push(i);
+            }
+        }
+        self.mounds = centres
+            .iter()
+            .map(|&c| {
+                let mut cells = vec![c as u32];
+                let r = (MOUND_RADIUS_M / cell_m).ceil() as i64;
+                let (cx, cy) = ((c % n) as i64, (c / n) as i64);
+                for y in (cy - r).max(0)..=(cy + r).min(n as i64 - 1) {
+                    for x in (cx - r).max(0)..=(cx + r).min(n as i64 - 1) {
+                        let j = y as usize * n + x as usize;
+                        if j != c && d2(c, j) <= MOUND_RADIUS_M * MOUND_RADIUS_M {
+                            cells.push(j as u32);
+                        }
+                    }
+                }
+                cells
+            })
+            .collect();
+        for (i, home) in self.home.iter_mut().enumerate() {
+            *home = centres
+                .iter()
+                .enumerate()
+                .map(|(k, &c)| (d2(c, i), k))
+                .filter(|&(d, _)| d <= FORAGE_M * FORAGE_M)
+                .min_by(|a, b| a.0.total_cmp(&b.0))
+                .map_or(NO_MOUND, |(_, k)| k as u32);
+        }
+    }
+
+    /// Whether cell `i` lies under a termite mound.
+    pub fn on_mound(&self, i: usize) -> bool {
+        let h = self.home[i];
+        h != NO_MOUND && self.mounds[h as usize].contains(&(i as u32))
     }
 
     pub fn hash_into(&self, h: &mut StateHasher) {
@@ -156,6 +251,89 @@ pub fn termite_ground(land: &Land, i: usize, m: usize) -> f32 {
         ((80.0 - clay) / 30.0).max(0.0)
     };
     deep * fit * (1.0 - s.salt[i] as f32 / 255.0)
+}
+
+/// No mound forages this cell.
+pub const NO_MOUND: u32 = u32::MAX;
+
+/// A fixed shuffle of a number (splitmix64), for an order that looks random but uses no dice.
+fn mix(x: u64) -> u64 {
+    let mut z = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
+
+/// Nitrogen the termites are carrying home, g: per mound, and per cell for colonies no mound
+/// reaches (they leave it where they ate).
+pub struct Carried {
+    mound: Vec<f64>,
+}
+
+impl Carried {
+    pub fn new(f: &Fields) -> Self {
+        Self {
+            mound: vec![0.0; f.mounds.len()],
+        }
+    }
+
+    /// The termites of cell `i` ate `g_m2` grams of nitrogen per m² there.
+    fn add(&mut self, f: &Fields, p: &mut Plants, i: usize, g_m2: f64, cell_m2: f64) {
+        match f.home[i] {
+            NO_MOUND => p.enrich(i, g_m2),
+            h => self.mound[h as usize] += g_m2 * cell_m2,
+        }
+    }
+
+    /// Lay what was carried home into each mound's soil.
+    pub fn unload(self, f: &Fields, p: &mut Plants, cell_m2: f64) {
+        for (g, cells) in self.mound.into_iter().zip(&f.mounds) {
+            if g > 0.0 {
+                let g_m2 = g / (cells.len() as f64 * cell_m2);
+                for &j in cells {
+                    p.enrich(j as usize, g_m2);
+                }
+            }
+        }
+    }
+}
+
+/// Termites at `t` eat `days` days' worth of the dead wood on cell `i`, and carry what it held
+/// home.
+pub fn eat_wood(
+    f: &Fields,
+    t: f32,
+    p: &mut Plants,
+    i: usize,
+    days: u32,
+    cell_m2: f64,
+    carried: &mut Carried,
+) {
+    if t > 0.0 && p.wood[i] > 0.0 {
+        let share = TERMITES_EAT_WOOD_PER_YEAR * t as f64 * days as f64 / DAYS_PER_YEAR as f64;
+        let kg = p.take_wood(i, share, 0.0);
+        carried.add(f, p, i, kg * 1000.0 * WOOD_N, cell_m2);
+    }
+}
+
+/// A month of the termites' feeding as the settled land has it (no growth, swarms or floods):
+/// dead wood all month, dead grass when it stands dry, carried home to the mounds.
+pub fn termites_month(f: &Fields, p: &mut Plants, cell_m2: f64, days: u32) {
+    let mut carried = Carried::new(f);
+    for (i, &t) in f.termites.iter().enumerate() {
+        if t <= 0.0 {
+            continue;
+        }
+        eat_wood(f, t, p, i, days, cell_m2, &mut carried);
+        let dry = p.dry[i] as f64 / 255.0;
+        if dry > 0.5 {
+            let share = (TERMITES_EAT * t as f64 * dry * days as f64).min(1.0);
+            let kg = p.food(i, Mouth::Graze, 0.0).kg_m2 * share;
+            p.eat(i, Mouth::Graze, 0.0, share);
+            carried.add(f, p, i, kg * 1000.0 * PLANT_N, cell_m2);
+        }
+    }
+    carried.unload(f, p, cell_m2);
 }
 
 /// One day of the fields. Returns the cells whose plants the termites ate.
@@ -233,8 +411,10 @@ pub fn day(
     f.fish = next;
 
     // Termites: grow toward what the ground holds, start from neighbours' swarms, drown in
-    // floods, and eat dead grass in the dry.
+    // floods, eat dead grass in the dry and dead wood all year, and carry it home.
     let mut eaten = Vec::new();
+    let cell_m2 = (land.config.cell_m as f64).powi(2);
+    let mut carried = Carried::new(f);
     for i in 0..n * n {
         let ground = termite_ground(land, i, m);
         let t = f.termites[i];
@@ -261,12 +441,17 @@ pub fn day(
             continue;
         }
         f.termites[i] = (t + TERMITES_GROW * t * (1.0 - t / ground)).min(ground);
+        eat_wood(f, f.termites[i], p, i, 1, cell_m2, &mut carried);
         let dry = p.dry[i] as f64 / 255.0;
         if dry > 0.5 {
-            p.eat(i, Mouth::Graze, 0.0, TERMITES_EAT * t as f64 * dry);
+            let share = TERMITES_EAT * t as f64 * dry;
+            let kg = p.food(i, Mouth::Graze, 0.0).kg_m2 * share;
+            p.eat(i, Mouth::Graze, 0.0, share);
+            carried.add(f, p, i, kg * 1000.0 * PLANT_N, cell_m2);
             eaten.push(i);
         }
     }
+    carried.unload(f, p, cell_m2);
     eaten
 }
 

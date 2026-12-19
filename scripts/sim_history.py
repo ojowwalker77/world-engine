@@ -19,7 +19,7 @@ import re
 import shutil
 from pathlib import Path
 
-KEEP = ["report.md", "data.json", "checks.json"]
+KEEP = ["report.md", "data.json", "checks.json", "emergence.json"]
 
 # Old reports (before checks.json) only have their checks in report.md.
 CHECK_LINE = re.compile(
@@ -44,6 +44,15 @@ def read_checks(report: Path):
     return checks
 
 
+def read_emergence(report: Path):
+    """Things nobody wrote: each pattern's status (emerged, not_yet, cant_tell, written_in,
+    waits_for_brains). Empty for reports from before emergence.json."""
+    path = report / "emergence.json"
+    if not path.exists():
+        return {}
+    return {e["key"]: e["status"] for e in json.loads(path.read_text())}
+
+
 def summary(report: Path):
     data = json.loads((report / "data.json").read_text())
     months = data["months"]
@@ -63,6 +72,7 @@ def summary(report: Path):
         "seconds": data["seconds"],
         "warnings": len(data["warnings"]),
         "checks": read_checks(report),
+        "emergence": read_emergence(report),
         "cover": cover,
         "animals": animals,
     }

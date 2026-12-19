@@ -84,7 +84,9 @@ default, a year 12 months of 30 days. Each day: whether it rains (a two-state ch
 come in spells, with about one wet day per 9 mm of the month's rain), how much (exponential
 draw), the temperature (month mean plus a drifting anomaly), the wind (mostly from the west,
 strong in storms) and whether a storm breaks (summer heat, winter fronts, the odd dry
-thunderstorm). From those: dry spells and drought (90-day rain against normal), fire danger,
+thunderstorm). Whole half years run wet or dry as well, each drawn on 1 January and 1 July and
+carrying a little into the next, so a year's rain varies about as much as at real dry-country
+stations (20-40%; days with no memory past yesterday sum to years all alike). From those: dry spells and drought (90-day rain against normal), fire danger,
 lightning that lights dry ground, fires that spread downwind and uphill and grow back, floods
 when a heavy day lifts the streams over low ground, landslides of soaked soil on steep slopes,
 and about one felt earthquake on the fault every 50 years. Today's values and events are in the
@@ -126,7 +128,11 @@ latitude belt) and grows wherever its needs are met.
   the kinds that stand in it (sedge a few centimetres, reeds a metre, papyrus more).
 - **Light.** Three layers: canopy shades bushes, both shade the ground. Kinds in one layer share
   its room, and within a layer the taller kinds shade the shorter.
-- **Change.** Grasses cure gold in the dry season and green again with the rain. Some trees drop
+- **Change.** Grasses cure gold in the dry season and green again with the rain. The tufts live
+  on from year to year, but their leaf (`Plants::stand`) is grown anew each wet season from the
+  water the soil takes in (less the first that the bare top gives back to the air), cropped by grazers, burnt by fire and weathered away while cured, so
+  a dry year stands thin and feeds thin fires. Succulents (candelabra, aloe, bowstring hemp)
+  open their pores only at night and draw about a fifth of the water an ordinary leaf does. Some trees drop
   their leaves in the cold, others in a long drought. Fire burns each kind back by how well it
   survives, cured grass fuelling it by how much of it stands; young trees die in it until they
   outgrow the grass. Gales throw some tall trees. Trees arrive one sapling at a time.
@@ -176,6 +182,16 @@ Nothing appears in place; what is born here is born to a mother who walked in.
 - **Bodies.** Every hour burns food and water (more running, in the heat, carrying or suckling
   young) and adds sleep owed while awake. Out of food it starves, out of water it dies of
   thirst; age, fire, hunters and prey that fights back kill too. Each death leaves a carcass.
+- **Moving** (`body.rs`). Each walking animal has a body with its own heading and speed. What
+  drives it (for now the group's rules, later a learned brain) asks only for a direction and a
+  gait; the body does what a real one could: gaits change where real animals change them (walk
+  to trot at a Froude number of 0.5, trot to gallop at 1.53 × kg^0.24 m/s), speeding up is held
+  by grip and muscle power, turns by grip at speed, braking by the kind, top speeds come from
+  collared wild animals where they exist (Wilson et al. 2018), and every metre is paid for
+  (Taylor et al. 1982) out of a day's field metabolic rate (Nagy et al. 1999). Members walk the
+  way their group went to their own spot, round ground they cannot cross; a group is where its
+  members are and leaves over the edge only once they have walked there. Birds still fly
+  straight. `we-headless --bodies` prints what each body can do.
 - **Eating.** Each animal eats from the plants under its own feet: grass cropped, shoots browsed
   back (saplings set back, grown trees only by elephants), small things found in cover; green
   food gives water too. Group members spread over their own ground, so the weak go short first.
@@ -225,6 +241,12 @@ animals, `YEARS=N`).
 - **One random stream per plugin**, derived from the world seed and the plugin's name, so adding
   a plugin never shifts anyone else's dice. The generator (xoshiro256\*\*) lives in this repo so a
   crate update can never change it; a golden test pins its output.
+- **Dice.** `SimBuilder::new(seed).dice(n)` rolls other dice on the same land: the land is grown
+  from the world seed alone (`SimApp::fixed_stream`), every other stream from the seed and the
+  dice (`SimApp::stream`). Dice 0 is the world built without dice. The log keeps the dice, and a
+  replay with other dice is refused. `we-headless --dice N` runs one; `--spread DIR --runs N`
+  lives the land N times and says whether the worlds come out too alike, too far apart, or as
+  far apart as real dry savannas (`spread.rs`; nightly in CI, ten runs of twenty years).
 - **Hashes per plugin.** `sim.state_hash()` covers the whole world, `sim.plugin_hashes()` names
   the plugin that drifted. Hash in `StableId` order, never query order.
 - **No wall clock, no unseeded randomness, no `std` hasher in sim code.** Keep world state in
@@ -241,6 +263,7 @@ cargo run --release -p we-headless -- --seed 1 --ticks 24 --sound sounds  # how 
 cargo run --release -p we-headless -- --seed 3 --ticks 0 --map maps   # pictures
 cargo run --release -p we-headless -- --rift-floor --land 136 --years 30 --report out --check  # balance report
 cargo run --release -p we-headless -- --rift-floor --land 136 --seeds 1..300 --years 3 --survey seeds --jobs 3  # rank seeds
+cargo run --release -p we-headless -- --rift-floor --land 136 --seed 85 --runs 10 --years 20 --spread spread --jobs 4  # how different the worlds turn out
 cargo build -p we-view                       # the Godot extension (slow first build)
 ```
 
@@ -272,6 +295,18 @@ cargo run --release -p we-headless -- --rift-floor --land 136 --seed 3 --years 3
 ```
 
 About a year a second on the 136-cell rift floor.
+
+To see what one link does, run the same seed again with it cut and compare the two reports:
+`--cut animals` (no group comes in, so nothing grazes, browses or hunts), `--cut fire` (fire
+never spreads and no front comes in), `--cut nutrients` (dung, carcasses and ash give
+nothing back to the soil) or `--cut deadwood` (dead trees and bushes vanish instead of lying to
+rot, burn and feed termites) or `--cut seeds` (the seed animals swallow with fruit never comes
+out alive). The plants' spin-up keeps every link; the cut starts on the first
+day.
+
+```
+cargo run --release -p we-headless -- --rift-floor --land 136 --seed 85 --years 20 --report cut --cut fire
+```
 
 The headless runner's `--drifters` flag is plugin config, not part of the log yet; pass the same
 value when replaying. Plugin config will move into data packs.

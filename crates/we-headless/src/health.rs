@@ -13,20 +13,12 @@ use crate::report::Report;
 
 /// Checks known to fail today, each with what has to change. Remove a line when its fix lands;
 /// CI fails if a listed check starts to pass, so the list never goes stale.
-pub const KNOWN: &[(&str, &str)] = &[
-    (
-        "lightning",
-        "a storm sends 1 to 4 strikes whatever the size of the map; strikes should scale with \
-         area and the region's flash density",
-    ),
-    (
-        "life settles",
-        "the rift's plants wait on animals: sodom apple only takes bare, trampled ground and \
-         sycamore figs need birds, bats and monkeys to carry their seed along the river; \
-         aloe and bowstring hemp still creep out on their roots after 20 years; and zebra, \
-         giraffe and jackal are born faster than their mothers could bear",
-    ),
-];
+pub const KNOWN: &[(&str, &str)] = &[(
+    "life settles",
+    "sodom apple only takes bare, trampled ground. Wild hooves step on each bit of this land \
+         well under once a year, too little to break the sward; it waits on people and their \
+         herds (cattle tracks, paths, kraals)",
+)];
 
 /// One check.
 #[derive(Clone, Debug)]
@@ -131,18 +123,45 @@ pub fn checks(r: &Report) -> Vec<Check> {
             .then(|| format!("{map:.0} mm of rain is outside the 300 to 900 mm the range is for")),
     });
 
-    // Woody cover can't pass what the rain allows.
-    let woody = mean(r.months.iter().map(|m| m.woody_pct));
+    // Termite mounds are fertile islands: the leaves on and by them carry more protein.
+    let on = mean(r.months.iter().map(|m| m.mound.browse_protein));
+    let off = mean(r.months.iter().map(|m| m.around_mound.browse_protein));
+    out.push(Check {
+        name: "termite mounds",
+        what: "more protein in the leaves on termite mounds than around them".into(),
+        value: (on / off.max(1e-9) - 1.0) * 100.0,
+        low: 0.0,
+        high: 60.0,
+        unit: "% more",
+        source: "Pringle et al. 2010 (PLoS Biology 8:e1000377): at Mpala, Kenya, mound soils hold 70% more nitrogen and 84% more phosphorus than the soil off them, and tree leaves within 5 m of a mound 19% more nitrogen",
+        skipped: (r.mounds_ha == 0.0).then(|| "no termite mounds on this land".to_string()),
+    });
+
+    // Woody cover can't pass what the rain allows, where the rain is all the water there is.
+    let woody = mean(r.months.iter().map(|m| m.rainfed_woody_pct));
     let woody_max = (0.14 * map - 14.2).clamp(0.0, 100.0);
     out.push(Check {
         name: "woody cover",
-        what: "trees and shrubs, mean cover".into(),
+        what: format!(
+            "trees and shrubs, mean cover on rain-fed ground ({:.0}% of the land: no water on it, \
+             and the water table deeper than any tree or bush here roots)",
+            r.rainfed_pct
+        ),
         value: woody,
         low: 0.0,
         high: woody_max + 5.0,
-        unit: "% of the land",
-        source: "Sankaran et al. 2005 (Nature 438:846): below 650 mm of rain, woody cover in African savannas is at most 0.14 × rain − 14.2 %",
-        skipped: (map >= 650.0).then(|| format!("{map:.0} mm of rain: above 650 mm the rain sets no cap")),
+        unit: "% of rain-fed ground",
+        source: "Sankaran et al. 2005 (Nature 438:846): below 650 mm of rain, woody cover in African savannas is at most 0.14 × rain − 14.2 %; sites where trees reach groundwater, riparian or flooded ground were left out, since there the rain does not set the water",
+        skipped: if map >= 650.0 {
+            Some(format!("{map:.0} mm of rain: above 650 mm the rain sets no cap"))
+        } else if r.rainfed_pct < 10.0 {
+            Some(format!(
+                "only {:.0}% of the land is rain-fed: roots reach groundwater nearly everywhere",
+                r.rainfed_pct
+            ))
+        } else {
+            None
+        },
     });
 
     // Grass: the year's peak standing crop against the rain.

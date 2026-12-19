@@ -44,6 +44,8 @@ jobs:
         run: cargo run --release -p we-headless -- --rift-floor --land 136 --seed 3 --years 20 --report sim-health --check
       - name: Seed survey (three seeds, one year each, ranked)
         run: cargo run --release -p we-headless -- --rift-floor --land 136 --seeds 1..3 --years 1 --survey sim-health/seeds
+      - name: Spread (the same land with other dice, two short runs; the full ten runs are nightly)
+        run: cargo run --release -p we-headless -- --rift-floor --land 136 --seed 85 --runs 2 --years 2 --spread sim-health/spread
       - uses: actions/upload-artifact@v4
         if: always()
         with:
