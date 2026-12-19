@@ -392,6 +392,16 @@ fn main() -> ExitCode {
                 h.regional[k]
             );
         }
+        let f = &h.fields;
+        let cell_m2 = sim.world().resource::<Land>().config.cell_m.pow(2) as f32;
+        let algae: f32 = f.algae.iter().sum::<f32>() * cell_m2;
+        let mounds = f.termites.iter().filter(|&&t| t > 0.0).count();
+        println!(
+            "fields    fish {:.0} kg, algae {:.0} kg, termites on {:.1}% of cells",
+            f.fish_kg(cell_m2),
+            algae,
+            100.0 * mounds as f64 / f.termites.len().max(1) as f64
+        );
     }
     for (name, h) in sim.plugin_hashes() {
         println!("  {name:<12} {h:016x}");

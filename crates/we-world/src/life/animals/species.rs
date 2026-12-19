@@ -157,6 +157,10 @@ pub struct Traits {
     pub forage: f64,
     /// Share of its food that is meat it kills.
     pub meat: f64,
+    /// Share of its food that is fish, caught in the water it stands or lies in.
+    pub fish: f64,
+    /// Share of its food that is algae filtered from shallow water.
+    pub algae: f64,
     /// Eats meat it did not kill, and how old: hours after death it still takes it.
     pub carrion_h: u32,
     /// Cracks and eats bone.
@@ -175,6 +179,8 @@ pub struct Traits {
     pub water_from_food: f64,
     /// Needs water this deep to lie in by day, cm (0: none).
     pub pool_cm: u16,
+    /// Lives in the water and keeps to it: comes onto land only to bask, and hunts from it.
+    pub aquatic: bool,
 
     // Day.
     pub active: Active,
@@ -242,9 +248,11 @@ pub enum Species {
     Jackal,
     Baboon,
     Vulture,
+    Flamingo,
+    Crocodile,
 }
 
-pub const SPECIES: usize = 17;
+pub const SPECIES: usize = 19;
 pub const ALL_SPECIES: [Species; SPECIES] = [
     Species::Zebra,
     Species::Wildebeest,
@@ -263,6 +271,8 @@ pub const ALL_SPECIES: [Species; SPECIES] = [
     Species::Jackal,
     Species::Baboon,
     Species::Vulture,
+    Species::Flamingo,
+    Species::Crocodile,
 ];
 
 /// A plant-eater's line: what differs between them, the rest filled in.
@@ -287,6 +297,8 @@ const PLANT_EATER: Traits = Traits {
     breaks_trees: false,
     forage: 0.0,
     meat: 0.0,
+    fish: 0.0,
+    algae: 0.0,
     carrion_h: 0,
     bone: false,
     gut_days: 0.5,
@@ -295,6 +307,7 @@ const PLANT_EATER: Traits = Traits {
     dies_dry_days: 5.0,
     water_from_food: 0.1,
     pool_cm: 0,
+    aquatic: false,
     active: Active::Day,
     rest_h: 8.0,
     heat_c: 33.0,
@@ -940,12 +953,106 @@ pub const TRAITS: [Traits; SPECIES] = [
         breeds: Breeds::Elsewhere,
         ..MEAT_EATER
     },
+    // Lesser flamingo: flocks drop onto shallow soda and salt lakes to filter the blue-green
+    // algae that bloom in them, moving on when it thins; nests far off on the soda flats.
+    Traits {
+        name: "flamingo",
+        brain: Brain::Bird,
+        kg: 1.8,
+        birth_kg: 0.08,
+        shoulder_m: 0.9,
+        walk_kmh: 2.0,
+        run_kmh: 50.0,
+        run_s: 600.0,
+        group: (20, 300),
+        share: 0.0,
+        stay_days: 3.0,
+        eats_share: 0.04,
+        browse: (0.0, 0.0),
+        coarse_ok: 0.0,
+        reach_m: 0.0,
+        algae: 1.0,
+        gut_days: 0.5,
+        store_days: 10.0,
+        drink_days: 1.0,
+        dies_dry_days: 4.0,
+        water_from_food: 1.0,
+        active: Active::Any,
+        rest_h: 8.0,
+        heat_c: 45.0,
+        sight_m: 800.0,
+        night_sight: 0.3,
+        smell_m: 0.0,
+        hear_m: 400.0,
+        flight_m: 60.0,
+        grown_years: 3.0,
+        lifespan_years: 40.0,
+        gestation_days: 28.0,
+        weaning_days: 70.0,
+        interbirth_years: 1.0,
+        breeds: Breeds::Elsewhere,
+        ..PLANT_EATER
+    },
+    // Nile crocodile: lies in water a metre deep or more and basks on its bank; lives mostly on
+    // fish, and takes what comes down to drink with a lunge from the water; eats little and
+    // can go months between meals; walks overland at night between waters.
+    Traits {
+        name: "crocodile",
+        brain: Brain::Water,
+        kg: 300.0,
+        birth_kg: 0.1,
+        shoulder_m: 0.4,
+        walk_kmh: 2.0,
+        run_kmh: 14.0,
+        run_s: 10.0,
+        defence: 0.6,
+        group: (1, 2),
+        share: 0.0,
+        stay_days: 30.0,
+        eats_share: 0.006,
+        fish: 0.6,
+        meat: 0.4,
+        carrion_h: 96,
+        gut_days: 20.0,
+        store_days: 180.0,
+        drink_days: 5.0,
+        dies_dry_days: 60.0,
+        water_from_food: 1.0,
+        pool_cm: 100,
+        aquatic: true,
+        active: Active::Any,
+        rest_h: 16.0,
+        heat_c: 35.0,
+        sight_m: 300.0,
+        night_sight: 0.8,
+        smell_m: 300.0,
+        hear_m: 300.0,
+        flight_m: 0.0,
+        hunt: Hunt::Ambush,
+        prey_kg: (5.0, 500.0),
+        success: 0.15,
+        attack_m: 5.0,
+        grown_years: 12.0,
+        lifespan_years: 70.0,
+        gestation_days: 90.0,
+        litter: (25, 60),
+        weaning_days: 1.0,
+        interbirth_years: 1.0,
+        breeds: Breeds::Elsewhere,
+        ..MEAT_EATER
+    },
 ];
 
 impl Traits {
-    /// Share of its food that is plants (grass and leaves): what is not meat or small things.
+    /// Share of its food that is plants (grass and leaves): what is not meat, fish, algae or
+    /// small things.
     pub fn plant_share(&self) -> f64 {
-        (1.0 - self.forage - self.meat).max(0.0)
+        (1.0 - self.forage - self.meat - self.fish - self.algae).max(0.0)
+    }
+
+    /// Share of its food that is animals it kills or finds: meat and fish.
+    pub fn flesh(&self) -> f64 {
+        self.meat + self.fish
     }
 }
 
@@ -970,12 +1077,17 @@ impl Species {
 
     /// Whether it lives mostly on meat: a hunter that the plant-eaters fear.
     pub fn is_hunter(self) -> bool {
-        self.traits().hunt != Hunt::None && self.traits().meat >= 0.5
+        self.traits().hunt != Hunt::None && self.traits().flesh() >= 0.5
     }
 
     /// Share of its food that is plants (grass and leaves).
     pub fn plant_share(self) -> f64 {
         self.traits().plant_share()
+    }
+
+    /// A bird that comes for carcasses: soars by day, leaves at evening.
+    pub fn soars(self) -> bool {
+        self.flies() && self.traits().carrion_h > 0
     }
 
     /// Whether it flies.
@@ -1001,8 +1113,9 @@ mod tests {
             assert!(t.run_kmh >= t.walk_kmh, "{}", t.name);
             assert!(t.rest_h > 0.0 && t.rest_h < 24.0, "{}", t.name);
             assert!(t.lifespan_years > t.grown_years, "{}", t.name);
-            let food = t.browse.1.max(t.browse.0) + t.forage + t.meat;
+            let food = t.browse.1.max(t.browse.0) + t.forage + t.meat + t.fish + t.algae;
             assert!(food > 0.0 || t.browse.0 == 0.0, "{} eats nothing", t.name);
+            assert!(t.forage + t.meat + t.fish + t.algae <= 1.0, "{}", t.name);
             if t.hunt != Hunt::None {
                 assert!(t.prey_kg.0 < t.prey_kg.1 && t.success > 0.0, "{}", t.name);
             }
