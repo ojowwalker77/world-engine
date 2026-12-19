@@ -289,30 +289,34 @@ cover, sized by how much of it they cover and scorched after a fire.
 
 ```
 ./scripts/valley.sh          # build the bridge (release) and copy it into godot/addons/
-./scripts/valley.sh --run    # same, then launch the project in Godot
+./scripts/valley.sh --run    # open the whole-valley timeline for the same world
 ```
 
 Keys: Space play/pause, 1-4 speed, Q/E turn the view, mouse wheel or +/- zoom, drag to pan,
 Home recentre, End jump to the newest day. `-- --seed N` after the Godot command picks a world.
 
-### The look target: one corner at finished art
+### Seed 85 on the Rift floor
 
-`godot/corner/` takes one small corner of the patch (48 m on a side, where the brook falls
-furthest) and draws it as far toward finished art as a real-time view allows, to learn what the
-style costs. The land, brook, slope and plant cover come from the sim; the scene decides only how
-they look: ground on 0.25 m columns with its height stepped into ledges of cut stone with mossy
-lips (relief drawn at 2x so the ledges read), the brook carved in with falls and plunge pools,
-trees, bushes and boulders built from 18 cm voxels, about 64,000 instanced grass tufts plus
-flowers and pebbles, a low warm sun with soft shadows and cool shade, then the 640 x 360 render
-blown up with hard pixels, a tilt-shift blur, a glow and a golden grade.
+The project opens on the southern shore of the lake in Seed 85. The desktop and
+mobile views share the same 136 × 136 simulation. The initial camera looks across
+the shore from the 48 m patch starting at cell (67, 105). This is a camera bookmark.
+The simulation supplies the water, terrain and plant stands for the current day.
 
-```
-./scripts/valley.sh --corner          # build the bridge, then open the corner
+```sh
+./scripts/valley.sh --corner
+./scripts/valley.sh --corner -- --capture shots
+./scripts/valley.sh --corner -- --scarp --capture scarp
 ```
 
-Keys: Q/E turn, wheel or +/- zoom, drag or WASD pan, G toggle the grade and blur, F frame-rate
-readout. After `--`: `--capture DIR` saves stills and quits, `--bench SECONDS` pans the camera
-with vsync off and prints frame times, `--day N` picks the day, `--seed N` the world.
+Press V to visit the fault scarp or return to the lake, Q/E to turn, and drag or
+use WASD to pan. Zoom with the wheel or +/-. Use [ and ] to change days, T to
+step the hour, F to show detailed readings, H for settings and G for the grade.
+
+The painted view draws tapered branches, foliage, grass, stones and water in code.
+For development, pass `--classic` to compare the voxel view or `--patch` for the
+earlier stream patch. The land editor is available with `--land-tools`. After
+`--`, use `--seed N` to inspect other worlds, `--day N` to pick a day or
+`--bench SECONDS` to pan with vsync off and print frame times.
 
 The land's real inputs can be changed too, and everything else follows from the land rules:
 `--relief M` (metres of rise the land is lifted to), `--rain MM` (a year's rain from the west),

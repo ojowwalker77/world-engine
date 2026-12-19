@@ -88,12 +88,14 @@ var ready_built := false
 
 var capture_dir := ""
 var movie := false
-var seed := 3
+var seed := 85
 var debug_view := 0
 
 
 func _ready() -> void:
 	var args := OS.get_cmdline_user_args()
+	if args.has("--patch"):
+		seed = 3
 	for i in args.size():
 		match args[i]:
 			"--capture":
@@ -109,6 +111,7 @@ func _ready() -> void:
 		return
 	view = ClassDB.instantiate("ValleyView")
 	view.set("seed", seed)
+	view.set("land", "patch" if args.has("--patch") else "rift_floor")
 	add_child(view)
 	view.start_valley()
 	_build_render()
