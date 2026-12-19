@@ -237,4 +237,6 @@ fn golden_world_hash() {
 // is not on a cell and cannot take there skips its dice.
 // Then a storm's lightning began to strike in proportion to the land's area (about 0.1 strikes
 // per km² a storm day) instead of 1 to 4 strikes on any map.
-const GOLDEN: &str = "45a2a4c8575abf90";
+// Then the plants' spin-up began to burn by the weather's own rules (rain in spells, the day's
+// danger, a front that spreads cell to cell with the wind) instead of a monthly sweep.
+const GOLDEN: &str = "6a824abe51b4dc7c";

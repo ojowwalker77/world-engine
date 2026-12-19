@@ -932,6 +932,87 @@ pub fn front_odds(danger: f64, edge_fuel: f64, edge_km: f64) -> f64 {
     (FRONTS_PER_KM_DAY * edge_km * edge_fuel * edge_fuel * d * d).min(1.0)
 }
 
+/// Fire for a world grown on its climate's average year (the plants' spin-up), by the same
+/// rules as in play: each day of the month the rain comes in the same spells as the weather's,
+/// the danger is worked out from the dry days, warmth and wind as on a day in play
+/// ([`fire_danger`]), a front may run in across the upwind edge ([`front_odds`]) and, if it
+/// does, it spreads cell to cell with the wind until it dies down, as any fire does.
+pub struct SpinUpFire<'a> {
+    land: &'a Land,
+    vc: &'a ValleyClimate,
+    shape: &'a WindShape,
+    wet: bool,
+    dry_days: u32,
+}
+
+impl<'a> SpinUpFire<'a> {
+    /// Needs [`WeatherPlugin`] built.
+    pub fn new(world: &'a World) -> Self {
+        Self {
+            land: world.resource::<Land>(),
+            vc: world.resource::<ValleyClimate>(),
+            shape: world.resource::<WindShape>(),
+            wet: false,
+            dry_days: 0,
+        }
+    }
+
+    /// The month `month` (0 = January) on land with `fuel` (one value per cell, 0..=255): the
+    /// cells that burnt (255), or nothing if no fire came.
+    pub fn month(&mut self, month: usize, fuel: &[u8], rng: &mut Rng) -> Option<Vec<u8>> {
+        let land = self.land;
+        let mean = self.vc.rain[month] / 10.0;
+        let wet_days = (mean / 9.0).clamp(0.0, 26.0);
+        let p = wet_days / DAYS_PER_MONTH as f64;
+        let mut w: Option<Weather> = None;
+        for _ in 0..DAYS_PER_MONTH {
+            // Rain in spells, as in the weather's own day.
+            let p_wet = if self.wet {
+                p + 0.35 * (1.0 - p)
+            } else {
+                p * 0.65
+            };
+            self.wet = (rng.unit_f32() as f64) < p_wet;
+            let rain = if self.wet && wet_days > 0.0 {
+                (mean / wet_days * exponential(rng) * 10.0).round() as u32
+            } else {
+                0
+            };
+            self.dry_days = if rain >= 10 { 0 } else { self.dry_days + 1 };
+            let wind = (25.0 + 20.0 * exponential(rng)) as u32;
+            let temperature = self.vc.temp[month].round() as i32;
+            let danger = fire_danger(self.dry_days, temperature, wind, rain).clamp(0.0, 255.0);
+            let burning = w.as_ref().is_some_and(|w| w.burn.contains(&255));
+            if !burning && rain >= 50 {
+                continue;
+            }
+            let day = w.get_or_insert_with(|| Weather {
+                burn: vec![0; fuel.len()],
+                wind_here: vec![0; fuel.len()],
+                ..Weather::default()
+            });
+            day.rain = rain;
+            day.wind = wind;
+            day.wind_from = self.vc.prevailing;
+            day.fire_spread = danger as u32;
+            for (i, v) in day.wind_here.iter_mut().enumerate() {
+                *v = self.shape.at(i, wind, day.wind_from);
+            }
+            if !burning {
+                from_beyond(day, land, fuel, rng);
+            }
+            burn(day, land, fuel, rng);
+        }
+        let w = w?;
+        let burnt: Vec<u8> = w
+            .burn
+            .iter()
+            .map(|&b| if b > 0 { 255 } else { 0 })
+            .collect();
+        burnt.contains(&255).then_some(burnt)
+    }
+}
+
 /// Cells along the map's upwind edges: the side or two sides the wind comes from.
 fn upwind_edge(n: usize, from: u8) -> Vec<usize> {
     let mut out = Vec::new();
