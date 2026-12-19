@@ -146,6 +146,10 @@ const KILLED_BY: [&str; SPECIES] = [
     "killed by vulture",
     "killed by flamingo",
     "killed by crocodile",
+    "killed by moose",
+    "killed by roe deer",
+    "killed by mountain hare",
+    "killed by wolf",
 ];
 const FOUGHT: [&str; SPECIES] = [
     "fought zebra",
@@ -167,6 +171,10 @@ const FOUGHT: [&str; SPECIES] = [
     "fought vulture",
     "fought flamingo",
     "fought crocodile",
+    "fought moose",
+    "fought roe deer",
+    "fought mountain hare",
+    "fought wolf",
 ];
 
 /// One animal.
@@ -899,7 +907,8 @@ fn country_grazes(p: &mut Plants, regional: &[f64; SPECIES], land_ha: f64, month
 }
 
 /// How many of each kind the country around carries over an area the size of the map: the
-/// plant-eaters from the rain (Coe), the hunters from the prey (Carbone and Gittleman).
+/// plant-eaters from the rain (Coe) or, where counted, from their field numbers, the hunters
+/// from the prey (Carbone and Gittleman).
 fn regional(animals: &mut Animals, land: &Land) {
     let n = land.size() * land.size();
     let cells: Vec<usize> = (0..n).filter(|&i| !land.is_sea(i)).collect();
@@ -909,17 +918,36 @@ fn regional(animals: &mut Animals, land: &Land) {
         .sum::<f64>()
         / cells.len().max(1) as f64;
     let km = land.size() as f64 * land.config.cell_m as f64 / 1000.0;
-    let prey = herbivore_kg_km2(rain);
+    let lat = land.config.latitude;
+    let here = |s: &Species| s.traits().lives_at(lat);
+    // Prey: Coe's rain rule where its kinds live, plus the kinds counted per km².
+    let by_rain = ALL_SPECIES
+        .iter()
+        .filter(|s| {
+            here(s) && !s.is_hunter() && s.traits().per_km2 == 0.0 && s.traits().share > 0.0
+        })
+        .count()
+        > 0;
+    let counted: f64 = ALL_SPECIES
+        .iter()
+        .filter(|s| here(s) && !s.is_hunter())
+        .map(|s| s.traits().per_km2 * s.traits().kg)
+        .sum();
+    let prey = if by_rain { herbivore_kg_km2(rain) } else { 0.0 } + counted;
     animals.prey_kg_km2 = prey;
     for s in ALL_SPECIES {
         let t = s.traits();
-        if !t.belt.holds(land.config.latitude) {
+        if !here(&s) {
             continue;
         }
         let kg_km2 = if s.is_hunter() {
             prey / 10_000.0 * HUNTER_KG_PER_10T * t.share
-        } else {
+        } else if t.per_km2 > 0.0 {
+            t.per_km2 * t.kg
+        } else if by_rain {
             prey * t.share
+        } else {
+            0.0
         };
         animals.regional[s as usize] = kg_km2 / t.kg * km * km;
     }
@@ -940,9 +968,14 @@ fn water_regional(a: &mut Animals, h: &Hour) {
         }
         algae_kg += fields::bloom(a.fields.algae[i]) as f64 * area;
     }
-    a.regional[Species::Crocodile as usize] = deep_ha * CROCODILES_PER_HA;
+    // Only where they live wild: no crocodiles in a Norwegian lake, however many fish it holds.
+    let lat = h.land.config.latitude;
+    let wild = |s: Species| if s.traits().lives_at(lat) { 1.0 } else { 0.0 };
+    a.regional[Species::Crocodile as usize] =
+        deep_ha * CROCODILES_PER_HA * wild(Species::Crocodile);
     let f = Species::Flamingo.traits();
-    a.regional[Species::Flamingo as usize] = algae_kg * ALGAE_CROPPED / (f.kg * f.eats_share);
+    a.regional[Species::Flamingo as usize] =
+        algae_kg * ALGAE_CROPPED / (f.kg * f.eats_share) * wild(Species::Flamingo);
 }
 
 /// Crocodiles a hectare of deep fish water carries.
@@ -1885,6 +1918,14 @@ fn daily(a: &mut Animals, h: &Hour, rng: &mut Rng) {
         let season = match t.breeds {
             Breeds::AnyTime => true,
             Breeds::Rains => h.wet_month,
+            Breeds::Months(a, b) => {
+                let m = if h.land.config.latitude < 0 {
+                    (h.month + 6) % 12
+                } else {
+                    h.month
+                } as u8;
+                (a..=b).contains(&m)
+            }
             Breeds::Elsewhere => false,
         };
         if an.sex == Sex::Female

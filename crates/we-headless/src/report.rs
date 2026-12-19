@@ -641,9 +641,7 @@ pub fn warnings(r: &Report) -> Vec<Warning> {
         // Crocodiles and flamingos live only where the land's own water holds their food:
         // where it feeds less than their smallest group, none are expected.
         let needs_water = t.aquatic || t.algae > 0.0;
-        if t.belt.holds(r.latitude)
-            && !present
-            && (!needs_water || r.regional[s] >= t.group.0 as f64)
+        if t.lives_at(r.latitude) && !present && (!needs_water || r.regional[s] >= t.group.0 as f64)
         {
             warn(
                 name,
