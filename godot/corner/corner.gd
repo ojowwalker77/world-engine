@@ -305,6 +305,7 @@ func _ready() -> void:
 		view.set(k, land_inputs[k])
 	add_child(view)
 	view.start_valley()
+	view.want_day(day)
 	_build_render()
 	get_viewport().size_changed.connect(_fit)
 	if capture_dir == "" and bench_s <= 0.0:
@@ -321,7 +322,9 @@ func _process(delta: float) -> void:
 	if not built and specimen != "":
 		return
 	if not built:
-		if view.is_ready():
+		# Wait for the land and the day to show, without holding up the frame: the sim works
+		# them out on its own thread.
+		if view.is_ready() and (after_event != "" or view.has_day(day + 1)):
 			built = true
 			_build_corner()
 			if capture_dir != "":
@@ -1648,7 +1651,7 @@ func _recentre() -> void:
 	window = nw
 	if at_cell.x >= 0:
 		at_cell = nw
-	await _rebuild_corner(true)
+	_rebuild_corner(true)
 	focus -= moved
 	focus.y -= ground_lo - old_lo
 	_place_camera()
@@ -3441,38 +3444,40 @@ func _build_specimen() -> void:
 func _go_to_day(d: int) -> void:
 	if busy or not built or specimen != "":
 		return
-	day = maxi(0, d)
+	d = maxi(0, d)
+	view.want_day(d)
+	if not view.has_day(d + 1):
+		# The sim works days out ahead of what is shown, so this is rare (a long jump): keep
+		# showing the current day until it is ready, without holding up the frame.
+		busy = true
+		var t0 := Time.get_ticks_msec()
+		while not view.has_day(d + 1) and Time.get_ticks_msec() - t0 < 20000:
+			await get_tree().process_frame
+		busy = false
+		if not view.has_day(d + 1):
+			return
+	day = d
 	_rebuild_corner(true)
 
 
 ## Days ahead until the sim's weather says something happened (fire, flood, storm, quake...).
+## The sim looks ahead on its own thread; the frame never waits on it.
 func _next_event() -> void:
 	if busy or not built:
 		return
 	busy = true
-	hud.text = "Looking ahead for the next weather event..."
-	await get_tree().process_frame
-	var d := day + 1
 	var t0 := Time.get_ticks_msec()
-	while d < day + 720 and Time.get_ticks_msec() - t0 < 20000:
-		while view.get_days_recorded() <= d and Time.get_ticks_msec() - t0 < 20000:
-			view.request_days(mini(400, d + 1 - view.get_days_recorded()))
-			OS.delay_msec(10)
-		var info: Dictionary = view.get_day(d)
-		if (info.get("events", []) as Array).size() > 0:
-			break
-		d += 1
+	var d: int = view.next_event_day(day)
+	while (d < 0 or d >= day + 720) and view.get_days_recorded() < day + 720 and Time.get_ticks_msec() - t0 < 20000:
+		await get_tree().process_frame
+		d = view.next_event_day(day)
 	busy = false
-	_go_to_day(d)
+	_go_to_day(d if d >= 0 and d < day + 720 else day + 720)
 
 
 func _rebuild_corner(same_place: bool) -> void:
 	busy = true
 	_clear_live()
-	if hud != null:
-		hud.text = "Building day %d..." % day
-	await get_tree().process_frame
-	await get_tree().process_frame
 	if corner_root != null:
 		corner_root.queue_free()
 		corner_root = null
@@ -3688,6 +3693,7 @@ func _regrow(sliders: Dictionary) -> void:
 	built = false
 	hud.text = "Growing the land (a few seconds)..."
 	view.start_valley()
+	view.want_day(day)
 
 
 
