@@ -331,6 +331,12 @@ pub fn standing_cover(land: &Land, i: usize) -> u32 {
 /// Marker for the weather's random stream.
 pub struct WeatherStream;
 
+/// Marker for the dice that fires throw (whether a strike catches, how a fire spreads). Kept
+/// apart from the sky's dice: fires draw more or fewer dice as the fuel changes, and on one
+/// stream that would change the rain that follows.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FireStream;
+
 /// Valley means of the climate, worked out once.
 #[derive(Resource, Clone, Debug)]
 struct ValleyClimate {
@@ -507,7 +513,9 @@ impl Plugin for WeatherPlugin {
             rain_90: 1000,
             ..Default::default()
         };
+        let fire_rng = app.stream("we.weather.fire");
         app.insert_resource(Stream::<WeatherStream>::new(rng))
+            .insert_resource(Stream::<FireStream>::new(fire_rng))
             .insert_resource(vc)
             .insert_resource(shape)
             .insert_resource(fuel)
@@ -519,6 +527,9 @@ impl Plugin for WeatherPlugin {
 
     fn hash_state(&self, world: &mut World, h: &mut StateHasher) {
         for s in world.resource::<Stream<WeatherStream>>().rng.state() {
+            h.u64(s);
+        }
+        for s in world.resource::<Stream<FireStream>>().rng.state() {
             h.u64(s);
         }
         world.resource::<Weather>().hash_into(h);
@@ -535,6 +546,7 @@ fn next_day(
     fuel: Res<Fuel>,
     plants: Option<Res<Plants>>,
     mut stream: ResMut<Stream<WeatherStream>>,
+    mut fire_stream: ResMut<Stream<FireStream>>,
     mut weather: ResMut<Weather>,
     mut land: ResMut<Land>,
 ) {
@@ -542,6 +554,7 @@ fn next_day(
         return;
     }
     let rng = &mut stream.rng;
+    let fire_rng = &mut fire_stream.rng;
     let w = &mut *weather;
     let land = &mut *land;
     if tick.0 > 0 {
@@ -716,7 +729,7 @@ fn next_day(
             let cover = fuel.0[best] as u32;
             if local_rain < 50.0 && !matches!(w.burn[best], 1 | 255) && cover > 60 {
                 let odds = cover * (40 + w.fire_spread) / 255;
-                if rng.below(1500) < odds {
+                if fire_rng.below(1500) < odds {
                     w.burn[best] = 255;
                     w.events
                         .push(WeatherEvent::FireStarted { cell: best as u32 });
@@ -726,8 +739,8 @@ fn next_day(
     }
 
     snow(w, land, &vc, m);
-    from_beyond(w, land, &fuel.0, rng);
-    burn(w, land, &fuel.0, rng);
+    from_beyond(w, land, &fuel.0, fire_rng);
+    burn(w, land, &fuel.0, fire_rng);
     flood(w, land, &vc);
     dust(w, land, plants.as_deref());
     slides_and_quakes(w, land, &vc, bias.quake, rng);

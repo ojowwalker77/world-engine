@@ -1577,7 +1577,7 @@ fn graze(
 pub fn feed(
     p: &mut Plants,
     f: &mut Fields,
-    a: &Animal,
+    a: &mut Animal,
     i: usize,
     cell_m: f32,
     hours: f32,

@@ -247,4 +247,5 @@ fn golden_world_hash() {
 // fires, and gives its nutrients back to the soil.
 // Then fruit began to hang on the plants whose seed animals carry (hashed), and the seed
 // they swallow to lie in their dung (hashed).
-const GOLDEN: &str = "fa6db1df3794197a";
+// Then fires got dice of their own (hashed), so what burns no longer reshuffles the rain.
+const GOLDEN: &str = "185a089d17958916";
