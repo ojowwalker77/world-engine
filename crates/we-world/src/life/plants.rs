@@ -72,7 +72,7 @@ const WATER_FOR_FULL_GROWTH: f64 = 0.4;
 /// year to year; the leaf on them is grown anew each wet season, in proportion to the water it
 /// gets, so a dry year stands thin (Le Houérou, Bingham and Skerbek 1988: grass made in a year
 /// swings about 1.5 times as much as its rain).
-const LEAF_GROWTH: f64 = 3.0;
+const LEAF_GROWTH: f64 = 8.0;
 /// Most leaf a sward carries, as a share of its full weight: a very wet year piles up more than
 /// an ordinary one, up to this.
 const LEAF_MOST: f64 = 2.0;
@@ -80,6 +80,9 @@ const LEAF_MOST: f64 = 2.0;
 /// termites take it, it weathers down (Deshmukh 1985: dead standing grass loses most of its
 /// weight within a dry season).
 const LEAF_LOST_CURED: f64 = 1.5;
+/// Water a succulent's (CAM) green leaf draws against an ordinary leaf's: see
+/// [`Kind::draws_water`].
+const SUCCULENT_DRAW: f64 = 0.2;
 /// Share of the root zone's water that roots cannot pull out (the wilting point, about a
 /// sixth of what loams hold; Saxton and Rawls 2006).
 const LEAF_WILTS: f64 = 0.15;
@@ -1416,6 +1419,19 @@ pub const TRAITS: [Traits; KINDS] = [
 ];
 
 impl Kind {
+    /// How much water a kind's green leaf draws from the root zone against an ordinary leaf.
+    /// Succulents open their pores only at night (CAM) and lose a fraction of the water an
+    /// ordinary leaf does for the same growth: about a fifth to a tenth (Nobel 1991, New
+    /// Phytologist 119: 183-205; Borland et al. 2009, J. Experimental Botany 60: 2879-2896).
+    /// Without this a candelabra wood dries the soil like a broadleaf wood would, starves the
+    /// grass under it and so keeps fire out of its own stand.
+    pub const fn draws_water(self) -> f64 {
+        match self {
+            Kind::Candelabra | Kind::Aloe | Kind::Sansevieria => SUCCULENT_DRAW,
+            _ => 1.0,
+        }
+    }
+
     pub fn traits(self) -> &'static Traits {
         &TRAITS[self as usize]
     }
@@ -1470,7 +1486,8 @@ pub struct Plants {
     /// [`LEAF_GROWTH`]): grown with the season's water, cropped by grazers, burnt by fire,
     /// weathering away while cured.
     pub stand: Vec<f32>,
-    /// Green leaf over each cell, all layers, 0..=1000 (what draws water up), as of the last
+    /// Green leaf over each cell, all layers, weighted by how much water each kind draws
+    /// ([`Kind::draws_water`]), 0..=1000 (what draws water up), as of the last
     /// growth step.
     leaf: Vec<u16>,
     /// Sum of each cell's water share (permille) since the last growth step.
@@ -1511,6 +1528,17 @@ impl Plants {
             .map(|&k| self.get(k, i) as u32)
             .sum::<u32>()
             .min(FULL as u32) as u16
+    }
+
+    /// Grass and herbs standing on a cell, kg of dry matter per m²: every ground kind's cover
+    /// times its full weight, times the leaf the season has grown ([`Plants::stand`]).
+    pub fn grass_kg_m2(&self, i: usize) -> f64 {
+        Layer::Ground
+            .kinds()
+            .iter()
+            .map(|&k| self.get(k, i) as f64 / FULL as f64 * k.traits().kg_m2)
+            .sum::<f64>()
+            * self.stand[i] as f64
     }
 
     /// Water in the root zone as a share of what it holds, 0..=1.
@@ -2216,7 +2244,7 @@ impl Plants {
                         } else {
                             leafing[k as usize] as f64 / 255.0
                         };
-                        cov(&b, k, j) * on
+                        cov(&b, k, j) * on * k.draws_water()
                     })
                     .sum();
                 b.leaf[j] = (green.min(1.0) * 1000.0) as u16;

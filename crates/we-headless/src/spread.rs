@@ -38,8 +38,9 @@ pub struct Run {
     /// Land burned a year, percent.
     pub burned: Vec<f64>,
     /// Grass standing on rain-fed ground at its peak in each year, tonnes of dry matter per
-    /// hectare: the year's growth (peak standing crop), on ground where only the rain waters
-    /// it, which is what field studies of grass and rain weigh. Grass on ground the water
+    /// hectare, every kind weighed whether animals like it or not: the year's growth (peak
+    /// standing crop), on ground where only the rain waters it, which is what field studies of
+    /// grass and rain clip and weigh. Grass on ground the water
     /// table or a stream keeps wet grows the same in any year.
     pub grass: Vec<f64>,
     /// Woody cover at the end of each year, percent of the land; and of the rain-fed land.

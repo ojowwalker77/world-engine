@@ -131,7 +131,8 @@ latitude belt) and grows wherever its needs are met.
 - **Change.** Grasses cure gold in the dry season and green again with the rain. The tufts live
   on from year to year, but their leaf (`Plants::stand`) is grown anew each wet season from the
   water the roots can pull, cropped by grazers, burnt by fire and weathered away while cured, so
-  a dry year stands thin and feeds thin fires. Some trees drop
+  a dry year stands thin and feeds thin fires. Succulents (candelabra, aloe, bowstring hemp)
+  open their pores only at night and draw about a fifth of the water an ordinary leaf does. Some trees drop
   their leaves in the cold, others in a long drought. Fire burns each kind back by how well it
   survives, cured grass fuelling it by how much of it stands; young trees die in it until they
   outgrow the grass. Gales throw some tall trees. Trees arrive one sapling at a time.

@@ -67,8 +67,9 @@ pub struct Month {
     /// Food standing on the last day, tonnes of dry matter: grass, and leaves within reach.
     pub grass_t: f64,
     pub browse_t: f64,
-    /// Grass standing on rain-fed ground on the last day, kg of dry matter per m²: what the
-    /// rain alone grows (field studies of grass and rain weigh such ground).
+    /// Grass standing on rain-fed ground on the last day, kg of dry matter per m², every kind
+    /// weighed whether animals like it or not: what the rain alone grows (field studies of
+    /// grass and rain clip and weigh such ground).
     pub rainfed_grass_kg_m2: f64,
     /// Animals of each species on the land, mean over the month's days.
     pub animals: Vec<f64>,
@@ -307,10 +308,7 @@ pub fn run(sim: &mut Sim<NoGame>, years: u32, land_name: &str) -> (Report, Vec<u
                     * 100.0
             };
             month.woody_pct = woody(&cells);
-            month.rainfed_grass_kg_m2 = rainfed
-                .iter()
-                .map(|&i| p.food(i, Mouth::Graze, 0.0).kg_m2)
-                .sum::<f64>()
+            month.rainfed_grass_kg_m2 = rainfed.iter().map(|&i| p.grass_kg_m2(i)).sum::<f64>()
                 / rainfed.len().max(1) as f64;
             month.rainfed_woody_pct = woody(&rainfed);
             month.given_back_g =

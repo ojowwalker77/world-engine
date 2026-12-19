@@ -298,5 +298,6 @@ fn golden_world_hash() {
 // fires, and gives its nutrients back to the soil.
 // Then whole half years began to run wet or dry (the weather keeps each half year's wetness,
 // hashed), and the grass to carry a season's leaf (hashed per cell): grown with the water,
-// cropped, burnt, weathering away when cured.
-const GOLDEN: &str = "0a775a1496d747ac";
+// cropped, burnt, weathering away when cured; and succulents to draw a fifth of the water an
+// ordinary leaf does.
+const GOLDEN: &str = "ac5b061d13c1f95d";
