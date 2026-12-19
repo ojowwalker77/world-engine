@@ -19,7 +19,7 @@ pub mod prelude {
     pub use crate::command::{Body, Command, EngineCmd, GameCommand, Inbox, NoGame, Source};
     pub use crate::hash::StateHasher;
     pub use crate::log::CommandLog;
-    pub use crate::rng::{Rng, WorldSeed};
+    pub use crate::rng::{Dice, Rng, WorldSeed};
     pub use crate::sim::{IdAllocator, Phase, Plugin, Sim, SimApp, SimBuilder, StableId, Stream};
     pub use crate::stat::{Op, Stat};
     pub use crate::time::{FixedClock, Tick};
