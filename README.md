@@ -4,6 +4,23 @@ Every balance report CI makes on main (`we-headless --report --check`), newest f
 Each run's numbers are one line of `runs.jsonl`; the report itself is kept under `runs/`
 whenever its numbers differ from the last one kept. Written by `scripts/sim_history.py`.
 
+## 2026-12-19 02:09 · 7129f37 · Plants: the world opens settled under the rules it lives by; water pays for growth (#69)
+
+Seed 3, rift floor, 20 years (0.4 years a second). Checks: 9 ok, 1 known failures. Warnings: 2.
+
+Changed since the run before:
+
+- checks: rain 98.1 → 103, drought 18.4 → 12.3, lightning 1.69 → 4.39, fire 7.74 → 3.71, woody cover 66.7 → 59.7, plant-eaters 79 → 84.8
+- plants: acacia 40.3 → 25.7, fever_tree 7.8 → 8.3, red_oat_grass 7.4 → 0.9, star_grass 0.2 → 0.1, guinea_grass 1.3 → 2.9, wire_grass 22.3 → 23.4, salt_grass 5.1 → 4.2, sedge 4.8 → 4.6, croton 3.2 → 2.3, toothbrush_bush 24.2 → 22, raisin_bush 8.2 → 2.9, aloe 1.2 → 0, sansevieria 1.5 → 0.5, whistling_thorn 0.3 → 0.2, commiphora 8.8 → 0.6, candelabra 2 → 18.4, doum_palm 0.7 → 2.3, sycamore_fig 0 → 2.4, desert_date 4.5 → 8.2
+- animals: wildebeest 0.77 → 0.87, impala 1.03 → 0.97
+
+Numbers:
+
+- checks: rain 103, drought 12.3, lightning 4.39, fire 3.71, woody cover 59.7, grass 0.194, plant-eaters 84.8, animal budget 0, food budget 0, life settles 2 (known)
+- plants, % of the land in the last year: grass 0.0, reed 10.9, shrub 0.0, oak 0.0, willow 0.0, acacia 25.7, fever_tree 8.3, red_oat_grass 0.9, star_grass 0.1, guinea_grass 2.9, wire_grass 23.4, salt_grass 4.2, sedge 4.6, papyrus 0.4, sodom_apple 0.0, leleshwa 0.0, croton 2.3, toothbrush_bush 22.0, raisin_bush 2.9, aloe 0.0, sansevieria 0.5, whistling_thorn 0.2, commiphora 0.6, candelabra 18.4, doum_palm 2.3, sycamore_fig 2.4, desert_date 8.2
+- animals on the land, mean: zebra 0.38, wildebeest 0.87, buffalo 0.26, gazelle 0.55, impala 0.97, giraffe 0.04, warthog 0.23, elephant 0.05, hippo 0.05, lion 0.04, leopard 0.02, cheetah 0.01, wild dog 0.01, hyena 0.11, jackal 0.12, baboon 0.53, vulture 0.0, flamingo 0.0, crocodile 0.04
+- report: [runs/2026-12-19-7129f37](runs/2026-12-19-7129f37/report.md), [CI run](https://github.com/ojowwalker77/world-engine/actions/runs/50429821437)
+
 ## 2026-12-19 02:09 · f45895a · Animal bodies: gaits, speeding up, turning and the cost of moving, from field measurements (#68)
 
 Seed 3, rift floor, 20 years (0.5 years a second). Checks: 9 ok, 1 known failures. Warnings: 2.
