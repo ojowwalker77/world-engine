@@ -1,0 +1,68 @@
+# Sim history
+
+Every balance report CI makes on main (`we-headless --report --check`), newest first.
+Each run's numbers are one line of `runs.jsonl`; the report itself is kept under `runs/`
+whenever its numbers differ from the last one kept. Written by `scripts/sim_history.py`.
+
+## 2026-12-19 00:24 · eb7c802 · Plants: the rift floor's own grasses, bushes and trees, with food for the animals (#60)
+
+Seed 3, rift floor, 20 years (0.8 years a second). Checks: 8 ok, 2 known failures. Warnings: 7.
+
+Changed since the run before:
+
+- checks: drought 16.1 → 19.4, lightning 316 → 349, fire 2.78 → 16.6, woody cover 58.1 → 60.1, grass 0.17 → 0.245, plant-eaters 86 → 79.5, life settles 0 → 7, life settles now known
+- plants: grass 28.1 → 0, reed 11.8 → 10.9, shrub 3.7 → 0, acacia 46 → 41.2, fever_tree 11.4 → 8.1
+- new plants: red_oat_grass, star_grass, guinea_grass, wire_grass, salt_grass, sedge, papyrus, sodom_apple, leleshwa, croton, toothbrush_bush, raisin_bush, aloe, sansevieria, whistling_thorn, commiphora, candelabra, doum_palm, sycamore_fig, desert_date
+- animals: gazelle 0.54 → 0.74, baboon 0.25 → 0.49
+- warnings 0 → 7
+
+Numbers:
+
+- checks: rain 101, drought 19.4, lightning 349 (known), fire 16.6, woody cover 60.1, grass 0.245, plant-eaters 79.5, animal budget 0, food budget 0, life settles 7 (known)
+- plants, % of the land in the last year: grass 0.0, reed 10.9, shrub 0.0, oak 0.0, willow 0.0, acacia 41.2, fever_tree 8.1, red_oat_grass 11.8, star_grass 0.1, guinea_grass 1.7, wire_grass 19.3, salt_grass 5.3, sedge 4.9, papyrus 0.4, sodom_apple 0.0, leleshwa 0.0, croton 2.8, toothbrush_bush 26.7, raisin_bush 8.0, aloe 1.3, sansevieria 1.7, whistling_thorn 0.3, commiphora 3.5, candelabra 1.1, doum_palm 0.7, sycamore_fig 0.0, desert_date 4.3
+- animals on the land, mean: zebra 0.37, wildebeest 0.77, buffalo 0.28, gazelle 0.74, impala 1.0, giraffe 0.07, warthog 0.23, elephant 0.04, hippo 0.01, lion 0.03, leopard 0.02, cheetah 0.01, wild dog 0.0, hyena 0.12, jackal 0.12, baboon 0.49, vulture 0.0
+- report: [runs/2026-12-19-eb7c802](runs/2026-12-19-eb7c802/report.md)
+
+## 2026-12-19 00:11 · a399898 · Animals: every one a living body, seventeen kinds of the rift (#61)
+
+Seed 3, rift floor, 20 years (1.0 years a second). Checks: 9 ok, 1 known failures. Warnings: 0.
+
+Changed since the run before:
+
+- checks: rain 91.6 → 99.8, drought 21.4 → 16.1, lightning 326 → 316, fire 5.39 → 2.78, plant-eaters 18.8 → 86, plant-eaters now ok
+- plants: grass 33.3 → 28.1, shrub 3.2 → 3.7, acacia 45 → 46, fever_tree 10.8 → 11.4
+- animals: zebra 0.6 → 0.39, gazelle 0.99 → 0.54
+- new animals: wildebeest, buffalo, impala, giraffe, warthog, elephant, hippo, lion, leopard, cheetah, wild dog, hyena, jackal, baboon, vulture
+
+Numbers:
+
+- checks: rain 99.8, drought 16.1, lightning 316 (known), fire 2.78, woody cover 58.1, grass 0.17, plant-eaters 86, animal budget 0, food budget 0, life settles 0
+- plants, % of the land in the last year: grass 28.1, reed 11.8, shrub 3.7, oak 0.0, willow 0.0, acacia 46.0, fever_tree 11.4
+- animals on the land, mean: zebra 0.39, wildebeest 0.78, buffalo 0.24, gazelle 0.54, impala 1.02, giraffe 0.04, warthog 0.2, elephant 0.07, hippo 0.04, lion 0.04, leopard 0.02, cheetah 0.01, wild dog 0.0, hyena 0.12, jackal 0.11, baboon 0.25, vulture 0.0
+- report: [runs/2026-12-19-a399898](runs/2026-12-19-a399898/report.md)
+
+## 2026-12-18 23:58 · 838b0b8 · Sim works days out ahead; the corner never waits on it (#58)
+
+Seed 3, rift floor, 20 years (1.1 years a second). Checks: 8 ok, 2 known failures. Warnings: 0.
+
+Same numbers as the run before.
+
+Numbers:
+
+- checks: rain 91.6, drought 21.4, lightning 326 (known), fire 5.39, woody cover 57.3, grass 0.19, plant-eaters 18.8 (known), animal budget 0, food budget 0, life settles 0
+- plants, % of the land in the last year: grass 33.3, reed 11.7, shrub 3.2, oak 0.0, willow 0.0, acacia 45.0, fever_tree 10.8
+- animals on the land, mean: zebra 0.6, gazelle 0.99
+- report: [runs/2026-12-18-5c36a5e](runs/2026-12-18-5c36a5e/report.md)
+
+## 2026-12-18 23:56 · 5c36a5e · Balance report: run the world for years headless and check it against real-world ranges (#56)
+
+Seed 3, rift floor, 20 years (1.1 years a second). Checks: 8 ok, 2 known failures. Warnings: 0.
+
+First run kept.
+
+Numbers:
+
+- checks: rain 91.6, drought 21.4, lightning 326 (known), fire 5.39, woody cover 57.3, grass 0.19, plant-eaters 18.8 (known), animal budget 0, food budget 0, life settles 0
+- plants, % of the land in the last year: grass 33.3, reed 11.7, shrub 3.2, oak 0.0, willow 0.0, acacia 45.0, fever_tree 10.8
+- animals on the land, mean: zebra 0.6, gazelle 0.99
+- report: [runs/2026-12-18-5c36a5e](runs/2026-12-18-5c36a5e/report.md)
