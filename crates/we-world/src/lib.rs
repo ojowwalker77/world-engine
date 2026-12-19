@@ -4,6 +4,7 @@
 
 pub mod ash;
 pub mod cell;
+pub mod chronicle;
 pub mod drift;
 pub mod fault;
 pub mod land;
