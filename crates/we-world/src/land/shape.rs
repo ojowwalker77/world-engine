@@ -65,7 +65,7 @@ pub fn shape(cfg: &LandConfig, rng: &mut Rng) -> Shaped {
             Template::RiftFloor => 4.0,
             // On the shore the beds are the same, and a few metres of rise cut through them.
             Template::RiftShore => 10.0,
-            Template::NorthShore => 10.0,
+            Template::NorthShore | Template::Sandbox => 10.0,
         };
 
     // The rock column: limestone caprock over a shale band over sandstone over granite.
@@ -93,7 +93,7 @@ pub fn shape(cfg: &LandConfig, rng: &mut Rng) -> Shaped {
         // Lava flows with ash beds between them, laid on old granite as the rift opened:
         // an ash fall on top, then flow, ash, flow, ash, a thick flow.
         // Old granite and gneiss under a thin skin of slate (phyllite), as in southern Norway.
-        Template::NorthShore => Column {
+        Template::NorthShore | Template::Sandbox => Column {
             top,
             layers: vec![(thick(20.0, 60.0, rng), Rock::Shale)],
             basement: Rock::Granite,
@@ -122,6 +122,7 @@ pub fn shape(cfg: &LandConfig, rng: &mut Rng) -> Shaped {
         Template::RiftShore | Template::NorthShore => {
             rift_shore(g, lift_max, relief, cfg.upstream_ha > 0, &rough, rng)
         }
+        Template::Sandbox => sandbox(g, cfg.upstream_ha > 0, &rough),
     };
     let Plan {
         start,
@@ -138,7 +139,7 @@ pub fn shape(cfg: &LandConfig, rng: &mut Rng) -> Shaped {
     // carry the whole pile with them, so the scarp and the gullies cut into it show the beds.
     if matches!(
         cfg.template,
-        Template::RiftFloor | Template::RiftShore | Template::NorthShore
+        Template::RiftFloor | Template::RiftShore | Template::NorthShore | Template::Sandbox
     ) {
         for (t, s) in col.top.iter_mut().zip(&start) {
             *t += s;
@@ -161,8 +162,16 @@ pub fn shape(cfg: &LandConfig, rng: &mut Rng) -> Shaped {
         col.top[i] + carries_rock * lifted[i] + (1.0 - carries_rock) * relief * 0.85
     };
 
+    // A designed map keeps its drawn shapes; the others start a little rough.
+    let drawn = cfg.template == Template::Sandbox;
     let mut h: Vec<f64> = (0..g.len())
-        .map(|i| start[i] + uplift[i].signum() * 2.0 + rough[i] * 4.0)
+        .map(|i| {
+            if drawn {
+                start[i]
+            } else {
+                start[i] + uplift[i].signum() * 2.0 + rough[i] * 4.0
+            }
+        })
         .collect();
     let mut lifted = vec![0.0; g.len()];
     let mut sediment = vec![0.0; g.len()];
@@ -228,7 +237,7 @@ pub fn shape(cfg: &LandConfig, rng: &mut Rng) -> Shaped {
         scour(g, &mut h, &mut sediment, &outlets);
     }
     floodplain(g, &h, &outlets, &catch, &mut sediment, cell);
-    if cfg.template == Template::NorthShore {
+    if matches!(cfg.template, Template::NorthShore | Template::Sandbox) {
         // The ice dropped its load unevenly: thick banks of till here, thin cover there.
         let patch = fbm(g.n, rng, &[(g.n / 6, 0.7), (g.n / 12, 0.3)]);
         till(&h, &mut sediment, relief, &patch);
@@ -614,6 +623,131 @@ fn rift_shore(
         if y == n - 1 && (xf - sill_x).abs() < 1.0 {
             plan.outlets.push(i);
             plan.base.push(relief * 0.35);
+        }
+    }
+    plan
+}
+
+/// Where the designed sandbox's lake spills out, metres: the lake's level.
+const SANDBOX_LAKE_M: f64 = 2.0;
+
+/// A rounded knoll: `h` metres at (cx, cy), falling smoothly to nothing `rx` and `ry` away
+/// (map units 0..1).
+fn knoll(u: f64, v: f64, (cx, cy): (f64, f64), (rx, ry): (f64, f64), h: f64) -> f64 {
+    let d = ((u - cx) / rx).hypot((v - cy) / ry);
+    if d >= 1.0 {
+        0.0
+    } else {
+        let t = 1.0 - d;
+        h * t * t * (3.0 - 2.0 * t)
+    }
+}
+
+/// Distance from (u, v) to the polyline `path` (map units).
+fn to_path(u: f64, v: f64, path: &[(f64, f64)]) -> f64 {
+    let mut best = f64::INFINITY;
+    for w in path.windows(2) {
+        let ((ax, ay), (bx, by)) = (w[0], w[1]);
+        let (dx, dy) = (bx - ax, by - ay);
+        let t = (((u - ax) * dx + (v - ay) * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
+        best = best.min((u - ax - t * dx).hypot(v - ay - t * dy));
+    }
+    best
+}
+
+/// Blend `h` toward `to` by weight `w` (0..1).
+fn toward(h: f64, to: f64, w: f64) -> f64 {
+    h + (to - h) * w.clamp(0.0, 1.0)
+}
+
+/// The designed sandbox: see [`Template::Sandbox`]. North is up (v = 0), east right (u = 1).
+/// Heights are drawn from a few shapes; the erosion steps then cut the brook's bed and the
+/// gullies, and fill the hollows a little, as for any other land.
+#[allow(clippy::needless_range_loop)]
+fn sandbox(g: Grid, upstream: bool, rough: &[f64]) -> Plan {
+    let n = g.n;
+    let nf = (n - 1) as f64;
+    let lake = SANDBOX_LAKE_M;
+    // The brook: in at the north edge, down a ravine between the knolls, across the meadow,
+    // into the lake's north-west bay.
+    let brook = [
+        (0.30, 0.0),
+        (0.31, 0.12),
+        (0.35, 0.26),
+        (0.38, 0.40),
+        (0.44, 0.52),
+        (0.52, 0.60),
+        (0.58, 0.66),
+    ];
+    // The outlet: out of the lake's east end over a rock lip to the map's east edge.
+    let outlet_path = [(0.86, 0.74), (0.94, 0.77), (1.0, 0.78)];
+    let mut plan = Plan {
+        start: vec![0.0; g.len()],
+        uplift: vec![0.0; g.len()],
+        fault: vec![false; g.len()],
+        volcanic: vec![false; g.len()],
+        sea: vec![false; g.len()],
+        outlets: Vec::new(),
+        base: Vec::new(),
+        carries_rock: 1.0,
+        inlet: upstream.then(|| (0.30 * nf).round() as usize),
+    };
+    for i in 0..g.len() {
+        let (x, y) = g.xy(i);
+        let (u, v) = (x as f64 / nf, y as f64 / nf);
+        // The lake: an oval in the south-east, deepest in its middle.
+        let dl = ((u - 0.68) / 0.25).hypot((v - 0.72) / 0.18);
+        // The west shore shelves gently (the beach); the rest drops faster.
+        let beachy = knoll(u, v, (0.44, 0.78), (0.12, 0.10), 1.0);
+        let mut h = if dl < 1.0 {
+            let deep = 7.0 * (1.0 - beachy * 0.8);
+            lake - 0.3 - deep * (1.0 - dl * dl)
+        } else {
+            // Ground rises away from the lake, slowly at the beach.
+            let rise = (dl - 1.0).min(2.5) / 2.5;
+            lake + 0.4 + (9.0 - 7.5 * beachy) * rise * rise.sqrt()
+        };
+        // The meadow: a broad, nearly flat terrace where the brook comes out of the ravine,
+        // just above the lake: its ground stays wet, too wet for trees.
+        let meadow = knoll(u, v, (0.42, 0.53), (0.16, 0.11), 1.0);
+        h = toward(h, lake + 0.6 - 0.8 * (u - 0.42), meadow * 1.6);
+        // The settlement shelf: a dry bench above the meadow's west side, sunny and flat.
+        let shelf = knoll(u, v, (0.24, 0.50), (0.09, 0.08), 1.0);
+        h = toward(h, lake + 3.5, shelf * 1.8);
+        // The bog: a broad flat in the south-west tilting a little toward the lake, too flat
+        // to drain well.
+        let bog = knoll(u, v, (0.20, 0.78), (0.15, 0.11), 1.0);
+        h = toward(h, lake + 0.4 + 1.0 * (0.30 - u).max(0.0), bog * 1.8);
+        // Granite knolls, scraped round by the ice. The big one in the north-west has a crag
+        // on its south-east face; a long ridge holds the east side; a low rocky point
+        // stands out into the lake from the south shore.
+        h += knoll(u, v, (0.12, 0.20), (0.20, 0.20), 18.0);
+        h += knoll(u, v, (0.58, 0.14), (0.16, 0.13), 14.0);
+        h += knoll(u, v, (0.90, 0.36), (0.14, 0.30), 15.0);
+        h += knoll(u, v, (0.66, 0.97), (0.10, 0.10), 6.0);
+        // The crag: a step down the north-west knoll's south-east face.
+        let crag = knoll(u, v, (0.22, 0.27), (0.10, 0.06), 1.0);
+        h += 6.0 * crag * crag;
+        // The island.
+        let isle = knoll(u, v, (0.80, 0.70), (0.045, 0.04), 1.0);
+        if isle > 0.0 {
+            h = h.max(lake - 3.0 + 5.5 * isle.sqrt());
+        }
+        // The brook's ravine and bed: deep between the knolls, shallow over the meadow.
+        let db = to_path(u, v, &brook);
+        let cut = if v < 0.32 { 3.0 } else { 1.0 };
+        h -= cut * (-(db / 0.03).powi(2)).exp();
+        // The outlet channel over the rock lip.
+        let dout = to_path(u, v, &outlet_path);
+        h = toward(h, lake - 0.2, (-(dout / 0.025).powi(2)).exp() * 1.5);
+        // A tarn: a small rock basin the ice left on top of the north-west knoll.
+        h -= 2.5 * knoll(u, v, (0.10, 0.16), (0.06, 0.05), 1.0);
+        // Small unevenness, so water on the flats finds its own way.
+        h += 1.0 * (rough[i] - 0.5);
+        plan.start[i] = h;
+        if x == n - 1 && (v - 0.78).abs() < 0.6 / nf {
+            plan.outlets.push(i);
+            plan.base.push(lake - 0.3);
         }
     }
     plan

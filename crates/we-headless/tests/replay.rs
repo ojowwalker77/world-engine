@@ -306,4 +306,5 @@ fn golden_world_hash() {
 // Then the grass leaf began to grow from the water each cell's soil takes in (hashed per cell).
 // Then the northern kinds came (Scots pine, Norway spruce, birch, heather, bilberry, moss):
 // six more kinds of cover per cell (hashed), able to seed in wherever it is cool enough.
-const GOLDEN: &str = "57b0b8d069fdf7d1";
+// Then gentle lake shores got a soil of their own: sand.
+const GOLDEN: &str = "edcb84c7c50839c1";
