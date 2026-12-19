@@ -167,6 +167,7 @@ fn elephants_break_grown_trees_gazelles_only_reach_saplings() {
             y,
             dir: (1.0, 0.0),
             speed: 0.0,
+            spent_m: 0.0,
             energy: 1.0,
             water: 5.0,
             tired: 0.0,
