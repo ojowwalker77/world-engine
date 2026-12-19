@@ -22,7 +22,7 @@ use std::sync::Arc;
 use we_world::land::soil::SoilKind;
 use we_world::land::water::kind;
 use we_world::land::{Land, Rock};
-use we_world::life::herds::{HerdEvent, Herds, Spot};
+use we_world::life::animals::{AnimalEvent, Animals, CarcassSpot, Spot};
 use we_world::life::plants::{FULL, Kind, Plants};
 use we_world::weather::{DAYS_PER_MONTH, DAYS_PER_YEAR, Weather, WeatherEvent, WindShape};
 
@@ -525,10 +525,12 @@ pub struct Day {
     pub events: Vec<WeatherEvent>,
     /// The plants that day, if the world has them.
     pub plants: Option<Arc<PlantFrame>>,
-    /// Where each herd on the land was at each hour of the day.
-    pub herds: Vec<Spot>,
-    /// Herds that walked in or out that day.
-    pub herd_events: Vec<HerdEvent>,
+    /// Where each animal on the land was at each hour of the day.
+    pub animals: Vec<Spot>,
+    /// Each carcass at each hour of the day.
+    pub carcasses: Vec<CarcassSpot>,
+    /// What happened to the animals that day: arrivals, departures, births, deaths, hunts.
+    pub animal_events: Vec<AnimalEvent>,
 }
 
 /// Every day the sim has run, in order, so a view can show any of them.
@@ -580,23 +582,27 @@ impl History {
             cloud_base: w.cloud_base,
             events: w.events.clone(),
             plants,
-            herds: Vec::new(),
-            herd_events: Vec::new(),
+            animals: Vec::new(),
+            carcasses: Vec::new(),
+            animal_events: Vec::new(),
         });
     }
 
-    /// Add the herds to the days just recorded. A day is recorded as it begins, so its herds
-    /// so far are only its first hour; the whole of it goes on with the next day's record, onto
-    /// the day before. Views copying days out should copy the last one again.
-    pub fn record_herds(&mut self, h: &Herds) {
+    /// Add the animals to the days just recorded. A day is recorded as it begins, so its
+    /// animals so far are only its first hour; the whole of it goes on with the next day's
+    /// record, onto the day before. Views copying days out should copy the last one again.
+    pub fn record_animals(&mut self, a: &Animals) {
         let n = self.days.len();
         if n >= 2 {
-            self.days[n - 2].herds = h.yesterday_spots.clone();
-            self.days[n - 2].herd_events = h.yesterday_events.clone();
+            let d = &mut self.days[n - 2];
+            d.animals = a.yesterday_spots.clone();
+            d.carcasses = a.yesterday_carcass_spots.clone();
+            d.animal_events = a.yesterday_events.clone();
         }
         if let Some(d) = self.days.last_mut() {
-            d.herds = h.spots.clone();
-            d.herd_events = h.events.clone();
+            d.animals = a.spots.clone();
+            d.carcasses = a.carcass_spots.clone();
+            d.animal_events = a.events.clone();
         }
     }
 

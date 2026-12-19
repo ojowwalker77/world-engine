@@ -1,9 +1,9 @@
 //! Counts for the balance report: who, what happened to them, why, and how many.
 //!
-//! Each kind of life turns its own events into tallies (for herds, [`HerdEvent::tally`]), so a
+//! Each kind of life turns its own events into tallies (for animals, [`AnimalEvent::tally`]), so a
 //! runner can add them up by species and cause without knowing the species.
 //!
-//! [`HerdEvent::tally`]: crate::life::herds::HerdEvent::tally
+//! [`AnimalEvent::tally`]: crate::life::animals::AnimalEvent::tally
 
 /// What happened.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
