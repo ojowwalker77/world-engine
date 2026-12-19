@@ -124,4 +124,6 @@ fn golden_look() {
 // aloes to grow at a succulent's slow pace.
 // Then dung, carcasses and the ash of fires began to give nutrients back to the soil, and
 // grass on rich ground to carry more leaf.
-const GOLDEN_LOOK: &str = "57ca11e3a10aa3a5";
+// Then dead trees and bushes began to lie as dead wood that rots, feeds termites and fires,
+// and gives its nutrients back to the soil.
+const GOLDEN_LOOK: &str = "a35086875395182a";

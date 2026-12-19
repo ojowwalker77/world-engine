@@ -23,7 +23,7 @@ use crate::land::Land;
 use crate::land::grid::Grid;
 use crate::land::water::kind as water;
 use crate::life::plants::{Mouth, Plants};
-use crate::weather::Weather;
+use crate::weather::{DAYS_PER_YEAR, Weather};
 use we_core::prelude::*;
 
 /// Most algae a square metre of water holds, kg of dry matter: fresh water, and the richest
@@ -47,6 +47,11 @@ const FISH_SALT: u16 = 400;
 const TERMITES_GROW: f32 = 0.002;
 /// Share of the dead grass on a cell a full cover of colonies takes in a dry day.
 const TERMITES_EAT: f64 = 0.001;
+/// Share of the dead wood on a cell a full cover of colonies eats in a year. Wood near active
+/// mounds lost 26% a year in Uganda against 12.6% away from them (Lake Mburo, 2019), and
+/// termites did two thirds of the work (Bunney et al. 2024): with the rot's 4%, colonies at
+/// their best take about 17%, and at half that, as away from a mound, about 8%.
+pub const TERMITES_EAT_WOOD_PER_YEAR: f64 = 0.17;
 
 /// The fields, one value per cell.
 #[derive(Resource, Clone, Debug, Default)]
@@ -158,6 +163,15 @@ pub fn termite_ground(land: &Land, i: usize, m: usize) -> f32 {
     deep * fit * (1.0 - s.salt[i] as f32 / 255.0)
 }
 
+/// Termites at `t` eat `days` days' worth of the dead wood on cell `i`; what it held they give
+/// back to the soil.
+pub fn eat_wood(t: f32, p: &mut Plants, i: usize, days: u32) {
+    if t > 0.0 && p.wood[i] > 0.0 {
+        let share = TERMITES_EAT_WOOD_PER_YEAR * t as f64 * days as f64 / DAYS_PER_YEAR as f64;
+        p.take_wood(i, share, 1.0);
+    }
+}
+
 /// One day of the fields. Returns the cells whose plants the termites ate.
 pub fn day(
     f: &mut Fields,
@@ -261,6 +275,7 @@ pub fn day(
             continue;
         }
         f.termites[i] = (t + TERMITES_GROW * t * (1.0 - t / ground)).min(ground);
+        eat_wood(f.termites[i], p, i, 1);
         let dry = p.dry[i] as f64 / 255.0;
         if dry > 0.5 {
             p.eat(i, Mouth::Graze, 0.0, TERMITES_EAT * t as f64 * dry);

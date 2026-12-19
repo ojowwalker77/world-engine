@@ -50,6 +50,21 @@ const RICH_LOST_PER_YEAR: f64 = 0.4;
 /// (fire sends most of the nitrogen up as smoke; the phosphorus and the bases stay).
 const PLANT_N: f64 = 0.012;
 const ASH_KEEPS: f64 = 0.2;
+/// Nitrogen in dead wood, share of its dry mass (wood is poor: 0.3-0.5%).
+const WOOD_N: f64 = 0.004;
+/// Share of the dead wood lying in the open that rots a year where no termites reach it, on
+/// ground that stays half wet. In an African savanna wood lost 12.6% a year away from termite
+/// mounds (Lake Mburo, Uganda, 2019), and termites did two thirds of the work on dry wood
+/// (Bunney et al. 2024): about 4% a year is the fungi and bacteria alone.
+pub const WOOD_ROTS_PER_YEAR: f64 = 0.042;
+/// Share of the dead wood lying on a cell that a fire burns.
+const FIRE_TAKES_WOOD: f64 = 0.5;
+/// Share of a plant's wood that falls as it dies back from its tips.
+const TWIGS: f64 = 0.2;
+/// Dead wood that adds to a fire's fuel as much as it can, kg per m², and how much that is
+/// against a full sward: logs burn hot and long but carry a fire front poorly.
+const WOOD_FUEL_KG_M2: f64 = 2.0;
+const WOOD_FUEL: f64 = 0.15;
 /// Water in the root zone (share of what it holds) at which any plant grows at its full pace.
 const WATER_FOR_FULL_GROWTH: f64 = 0.4;
 /// Share of bush and tree seedlings a full, dry sward keeps from taking.
@@ -70,6 +85,7 @@ struct Band<'a> {
     age: Vec<&'a mut [u32]>,
     dry: &'a mut [u8],
     leaf: &'a mut [u16],
+    wood: &'a mut [f32],
 }
 
 impl Band<'_> {
@@ -264,6 +280,17 @@ impl Layer {
             Layer::Ground => 50.0,
             Layer::Shrub => 400.0,
             Layer::Canopy => f64::INFINITY,
+        }
+    }
+
+    /// Wood a full cover of the layer stands in its stems and branches, kg of dry matter per m²
+    /// of ground: dry savanna woodland holds some 20-80 t/ha under a closed crown, a thicket of
+    /// bushes a fraction of that; grasses and herbs none.
+    pub fn wood_kg_m2(self) -> f64 {
+        match self {
+            Layer::Ground => 0.0,
+            Layer::Shrub => 2.0,
+            Layer::Canopy => 8.0,
         }
     }
 }
@@ -1395,6 +1422,15 @@ impl Kind {
         let share = a / (a + t.half_grown_years);
         (t.tall_m * share, t.wide_m * share)
     }
+
+    /// Wood a full cover of this kind's plants holds at a mean age, kg of dry matter per m²:
+    /// its layer's wood when grown, less as the square of its height while it is young (a
+    /// sapling is twigs).
+    pub fn wood_kg_m2(self, age_years: f64) -> f64 {
+        let t = self.traits();
+        let share = self.size_at(age_years).0 / t.tall_m;
+        t.layer.wood_kg_m2() * share * share
+    }
 }
 
 /// The plants on the land, per cell.
@@ -1431,6 +1467,13 @@ pub struct Plants {
     /// Share of what is given back that reaches the soil (a game may push it; 1 is the world's
     /// own).
     pub returns: f32,
+    /// Dead wood lying on each cell, kg of dry matter per m²: trees and bushes that died of age,
+    /// drought or crowding, crowns a fire killed, trunks a gale threw. It rots, termites eat
+    /// it, fires burn it, and what it holds goes back to the soil.
+    pub wood: Vec<f32>,
+    /// Share of a dead tree or bush that is left lying (a game may push it; 1 is the world's
+    /// own, 0 a world where the dead vanish).
+    pub wood_falls: f32,
 }
 
 impl Plants {
@@ -1490,6 +1533,9 @@ impl Plants {
         for v in &self.rich {
             h.u32(v.to_bits());
         }
+        for v in &self.wood {
+            h.u32(v.to_bits());
+        }
         h.u32(self.days);
     }
 
@@ -1504,6 +1550,23 @@ impl Plants {
     /// What the nutrients given back add to cell `i`'s soil, fertility points (0..=255 scale).
     pub fn rich_points(&self, i: usize) -> f64 {
         (self.rich[i] as f64 * POINTS_PER_G_N).min(RICH_POINTS_MOST)
+    }
+
+    /// Take up to `share` of the dead wood lying on cell `i` (eaten, burnt, carried off) and
+    /// return how much went, kg per m². `back` is the share of its nitrogen given to the soil.
+    pub fn take_wood(&mut self, i: usize, share: f64, back: f64) -> f64 {
+        let w = &mut self.wood[i];
+        let kg = *w as f64 * share.clamp(0.0, 1.0);
+        *w = (*w as f64 - kg).max(0.0) as f32;
+        self.enrich(i, kg * 1000.0 * WOOD_N * back);
+        kg
+    }
+
+    /// Lay `cover` (in [`FULL`] units) of a kind's plants on cell `i` down dead, at their
+    /// age there.
+    fn fell(&mut self, i: usize, k: Kind, cover: f64) {
+        let kg = k.wood_kg_m2(self.age_years(k, i));
+        self.wood[i] += (cover / FULL as f64 * kg * self.wood_falls as f64) as f32;
     }
 }
 
@@ -1753,6 +1816,8 @@ impl Plants {
             water_sum: vec![0; n],
             rich: vec![0.0; n],
             returns: 1.0,
+            wood: vec![0.0; n],
+            wood_falls: 1.0,
         }
     }
 
@@ -1841,6 +1906,14 @@ impl Plants {
         for r in self.rich.iter_mut() {
             *r *= keep;
         }
+        // Dead wood rots, faster on wet ground; what it held goes to the soil.
+        let year = day.days as f64 / DAYS_PER_YEAR as f64;
+        for i in 0..self.wood.len() {
+            if self.wood[i] > 0.0 {
+                let wet = (0.5 + self.wetness(i)).min(1.5);
+                self.take_wood(i, WOOD_ROTS_PER_YEAR * wet * year, 1.0);
+            }
+        }
         let mut changed = false;
         if let Some(burn) = burnt {
             changed |= self.burn(burn);
@@ -1865,6 +1938,9 @@ impl Plants {
                 continue;
             }
             any = true;
+            // The dead wood lying there burns in part; the stems this fire kills stand for the
+            // next one.
+            self.take_wood(i, FIRE_TAKES_WOOD, ASH_KEEPS);
             for k in ALL {
                 let t = k.traits();
                 // Saplings still in the grass's reach die back; grown trees live through it.
@@ -1876,10 +1952,12 @@ impl Plants {
                 let c = &mut self.cover[k as usize][i];
                 let before = *c as f64;
                 *c = (before * t.survives_fire * grown) as u16;
-                // What burnt leaves its ash.
-                let burnt_kg = (before - *c as f64) / FULL as f64 * t.kg_m2 * t.burns;
+                let killed = before - *c as f64;
+                // What burnt leaves its ash; the killed stems stand dead.
+                let burnt_kg = killed / FULL as f64 * t.kg_m2 * t.burns;
                 self.rich[i] +=
                     (burnt_kg * 1000.0 * PLANT_N * ASH_KEEPS * self.returns as f64) as f32;
+                self.fell(i, k, killed);
                 // Trees live through it in their bark; the rest come back from the roots.
                 if k.traits().layer != Layer::Canopy {
                     self.age[k as usize][i] = 0;
@@ -1902,8 +1980,11 @@ impl Plants {
             if rng.below(40_000) < odds {
                 for k in ALL.iter().filter(|k| k.traits().layer == Layer::Canopy) {
                     let k = *k;
+                    let before = self.cover[k as usize][i];
                     let c = &mut self.cover[k as usize][i];
                     *c = (*c as u32 * 3 / 10) as u16;
+                    let thrown = (before - *c) as f64;
+                    self.fell(i, k, thrown);
                     // The tall old ones go down; the younger stand.
                     let a = &mut self.age[k as usize][i];
                     *a = *a * 6 / 10;
@@ -1929,6 +2010,7 @@ impl Plants {
         let full = FULL as f64;
         let leafing = self.leafing;
         let back: Vec<f64> = (0..n).map(|i| self.rich_points(i)).collect();
+        let falls = self.wood_falls as f64;
         let base = rng.next_u64();
         let cov = |b: &Band, k: Kind, j: usize| b.cover[k as usize][j] as f64 / full;
         self.bands().into_par_iter().for_each(|mut b| {
@@ -2021,6 +2103,11 @@ impl Plants {
                         t.die_back * (1.0 - smooth(0.0, 0.25, home * lit))
                     };
                     let die = c * (1.0 / t.lifespan + failing + 3.0 * buried);
+                    // The dead stems and trunks lie where they fell. A plant failing where it
+                    // stands dies back from its tips first: only its twigs fall at once.
+                    let age = b.age[k as usize][j] as f64 / DAYS_PER_YEAR as f64;
+                    let whole = c * (1.0 / t.lifespan + 3.0 * buried) + TWIGS * c * failing;
+                    b.wood[j] += (whole * dt / full * k.wood_kg_m2(age) * falls) as f32;
                     let mut dc = (grow - die) * dt;
                     // New plants from seed.
                     let rain = if s.wild[k as usize] { SEED_RAIN } else { 0.0 };
@@ -2102,14 +2189,16 @@ impl Plants {
             .chunks_mut(BAND)
             .zip(self.dry.chunks_mut(BAND))
             .zip(self.leaf.chunks_mut(BAND))
+            .zip(self.wood.chunks_mut(BAND))
             .enumerate()
-            .map(|(k, ((water_sum, dry), leaf))| Band {
+            .map(|(k, (((water_sum, dry), leaf), wood))| Band {
                 start: k * BAND,
                 water_sum,
                 cover: cover.iter_mut().map(|c| c.next().unwrap()).collect(),
                 age: age.iter_mut().map(|c| c.next().unwrap()).collect(),
                 dry,
                 leaf,
+                wood,
             })
             .collect()
     }
@@ -2172,6 +2261,8 @@ impl Plants {
                     damp
                 };
         }
+        // Dead wood lying about makes a fire burn hotter where it gets in.
+        f += WOOD_FUEL * damp * (self.wood[i] as f64 / WOOD_FUEL_KG_M2).min(1.0);
         (f * 255.0).clamp(0.0, 255.0) as u8
     }
 }
@@ -2279,7 +2370,16 @@ impl Plants {
             // The share of this kind's cover that was within reach and to its taste.
             let open = t.forage.taste * self.within_reach(k, i, reach_m);
             let c = &mut self.cover[k as usize][i];
-            *c -= (*c as f64 * share * open * (1.0 - t.forage.bite_ok)).round() as u16;
+            let broken = (*c as f64 * share * open * (1.0 - t.forage.bite_ok)).round();
+            *c -= broken as u16;
+            // What is broken lies as dead wood: a whole tree where the animal reaches its crown
+            // (an elephant pushing it over), only the low branches where it does not.
+            if broken > 0.0 && t.layer != Layer::Ground {
+                let grown = k.size_at(self.age_years(k, i)).0 / t.tall_m;
+                let reached = grown.min(reach_m / t.tall_m);
+                let kg = t.layer.wood_kg_m2() * reached * reached;
+                self.wood[i] += (broken / FULL as f64 * kg * self.wood_falls as f64) as f32;
+            }
         }
     }
 
@@ -2746,6 +2846,64 @@ mod tests {
         assert!(
             left < start * 0.2,
             "{left:.0} of {start:.0} still there after five years"
+        );
+    }
+
+    #[test]
+    fn dead_wood_feeds_fire_rots_slowly_and_gives_back_to_the_soil() {
+        // A sapling is twigs; a grown tree is trunk.
+        let (young, old) = (Kind::Acacia.wood_kg_m2(1.0), Kind::Acacia.wood_kg_m2(60.0));
+        assert!(
+            young < old * 0.1,
+            "sapling {young:.2} against grown {old:.2} kg/m²"
+        );
+        assert_eq!(Kind::RedOatGrass.wood_kg_m2(5.0), 0.0);
+
+        // Two copies of one world; in one, a patch of grown trees has just been thrown down.
+        let mut felled = rift(3, 30);
+        let mut bare = rift(3, 30);
+        let n = felled.world().resource::<Land>().size();
+        let patch: Vec<usize> = (n / 2 - 6..n / 2 + 6)
+            .flat_map(|y| (n / 2 - 6..n / 2 + 6).map(move |x| y * n + x))
+            .collect();
+        let wood = |s: &Sim<NoGame>| -> f64 {
+            let p = s.world().resource::<Plants>();
+            patch.iter().map(|&i| p.wood[i] as f64).sum()
+        };
+        let rich = |s: &Sim<NoGame>| -> f64 {
+            let p = s.world().resource::<Plants>();
+            patch.iter().map(|&i| p.rich[i] as f64).sum()
+        };
+        let before = wood(&bare);
+        let (fuel_bare, fuel_felled) = {
+            let mut p = felled.world_mut().resource_mut::<Plants>();
+            let f0: u32 = patch.iter().map(|&i| p.fuel(i) as u32).sum();
+            for &i in &patch {
+                p.wood[i] += 3.0;
+            }
+            (f0, patch.iter().map(|&i| p.fuel(i) as u32).sum::<u32>())
+        };
+        assert!(
+            fuel_felled > fuel_bare,
+            "fuel {fuel_felled} against {fuel_bare}"
+        );
+        let start = wood(&felled);
+        for _ in 0..DAYS_PER_YEAR {
+            felled.step();
+            bare.step();
+        }
+        // Fungi alone, with no termites, take only a few percent a year (fires may take more).
+        let gone = 1.0 - (wood(&felled) - wood(&bare)) / (start - before);
+        assert!(
+            (0.01..0.6).contains(&gone),
+            "{:.0}% gone in a year",
+            gone * 100.0
+        );
+        assert!(
+            rich(&felled) > rich(&bare),
+            "rotting wood gave {:.1} against {:.1} g N",
+            rich(&felled),
+            rich(&bare)
         );
     }
 

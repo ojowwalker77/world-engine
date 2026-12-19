@@ -243,4 +243,6 @@ fn golden_world_hash() {
 // seedlings; aloes grow at a succulent's slow pace.
 // Then dung, carcasses and the ash of fires began to give nutrients back to the soil (hashed),
 // and grass on rich ground to carry more leaf.
-const GOLDEN: &str = "667b25614aae72fd";
+// Then dead trees and bushes began to lie as dead wood (hashed) that rots, feeds termites and
+// fires, and gives its nutrients back to the soil.
+const GOLDEN: &str = "2452b43310bb9fe1";
