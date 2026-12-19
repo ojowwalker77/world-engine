@@ -197,11 +197,15 @@ pub fn build(scene: &Scene, day: &Day, seed: u64) -> View {
 
     let cm = CHUNK_METRES as f64;
     let chunks_per_side = (span / cm).ceil().max(1.0) as i32;
+    // The renderer always holds a full window of chunks. The land sits in its middle; the rest
+    // is a bare plinth a little below the land's lowest point, so the land reads as one block.
+    let win = we_iso::WINDOW_CHUNKS as i32;
+    let o = -(win - chunks_per_side).max(0) / 2;
+    let plinth = scene.height.iter().copied().fold(f32::MAX, f32::min) - 4.0;
     let t = CHUNK_TEXELS as usize;
 
     // Plants first: each chunk also needs its neighbours'.
-    let mut placed: Vec<Vec<Placed>> =
-        vec![Vec::new(); (chunks_per_side * chunks_per_side) as usize];
+    let mut placed: Vec<Vec<Placed>> = vec![Vec::new(); (win * win) as usize];
     let mut looks: Vec<Look> = Vec::new();
     let mut turfs: Vec<u8> = Vec::new();
     let chunk_of = |x: f32, z: f32| -> Option<usize> {
@@ -210,7 +214,7 @@ pub fn build(scene: &Scene, day: &Day, seed: u64) -> View {
             (z as f64 / cm).floor() as i32,
         );
         (i >= 0 && j >= 0 && i < chunks_per_side && j < chunks_per_side)
-            .then(|| (j * chunks_per_side + i) as usize)
+            .then(|| ((j - o) * win + (i - o)) as usize)
     };
     let cell_area = cell * cell;
     for r in 0..n {
@@ -323,14 +327,22 @@ pub fn build(scene: &Scene, day: &Day, seed: u64) -> View {
     turfs.sort();
 
     let mut chunks = Vec::new();
-    for cj in 0..chunks_per_side {
-        for ci in 0..chunks_per_side {
+    for cj in o..o + win {
+        for ci in o..o + win {
             let mut heights = vec![0f32; t * t * 2];
             let mut soil = vec![0u8; 2 * t * t * 4];
             for ty in 0..t {
                 for tx in 0..t {
                     let x = ci as f64 * cm + (tx as f64 + 0.5) * cm / t as f64;
                     let z = cj as f64 * cm + (ty as f64 + 0.5) * cm / t as f64;
+                    let edge = cell / 2.0;
+                    if x < -edge || z < -edge || x > span + edge || z > span + edge {
+                        heights[(ty * t + tx) * 2] = plinth;
+                        heights[(ty * t + tx) * 2 + 1] = plinth - 20.0;
+                        // All bare earth.
+                        soil[(t * t + ty * t + tx) * 4] = 255;
+                        continue;
+                    }
                     let g = ground_at(x, z);
                     let w = water_at(x, z);
                     heights[(ty * t + tx) * 2] = g as f32;
@@ -388,10 +400,7 @@ pub fn build(scene: &Scene, day: &Day, seed: u64) -> View {
     }
     let mid = span / 2.0;
     View {
-        origin: (
-            -(we_iso::WINDOW_CHUNKS as i32 - chunks_per_side) / 2,
-            -(we_iso::WINDOW_CHUNKS as i32 - chunks_per_side) / 2,
-        ),
+        origin: (o, o),
         chunks,
         placed,
         looks,
