@@ -1,11 +1,12 @@
-//! The ground an arena runs on: a real world grown by the normal sim, then held still at one
-//! day while brains are tried on it.
+//! The ground an arena runs on: a real world grown by the normal sim, then held at one day's
+//! weather while brains are tried on it. Plants still grow back, day by day, by the world's
+//! own rule.
 
 use we_core::prelude::*;
 use we_world::land::{Land, LandConfig, LandPlugin};
 use we_world::life::animals::fields::Fields;
 use we_world::life::animals::{Animals, AnimalsPlugin, drinkable};
-use we_world::life::plants::{Plants, PlantsConfig, PlantsPlugin};
+use we_world::life::plants::{Growth, Plants, PlantsConfig, PlantsPlugin};
 use we_world::weather::{Calendar, DAYS_PER_MONTH, Weather, WeatherPlugin};
 
 /// Which world to grow.
@@ -43,6 +44,8 @@ pub struct Frozen {
     pub month: usize,
     /// Per cell: the nearest cell with water to drink, or `usize::MAX` if none.
     pub nearest_water: Vec<usize>,
+    /// How plants grow back day by day on this land.
+    pub growth: Growth,
 }
 
 /// The month with the least rain over the land.
@@ -89,6 +92,7 @@ pub fn grow(g: &Ground) -> Frozen {
     let fields = sim.world().resource::<Animals>().fields.clone();
     let m = weather.month as usize;
     let nearest_water = nearest(&land, |i| drinkable(&land, i, m));
+    let growth = Growth::new(&land);
     Frozen {
         land,
         weather,
@@ -96,6 +100,7 @@ pub fn grow(g: &Ground) -> Frozen {
         fields,
         month: m,
         nearest_water,
+        growth,
     }
 }
 

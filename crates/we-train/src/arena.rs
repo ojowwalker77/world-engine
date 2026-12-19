@@ -240,6 +240,7 @@ fn closest(before: &[(f32, f32)], herd: &[One], a: usize, b: usize) -> f32 {
 pub fn run(world: &Frozen, setup: &Setup, drivers: &[Driver], seed: u64) -> Vec<Outcome> {
     assert_eq!(drivers.len(), setup.kinds.len(), "one driver per kind");
     let mut rng = Rng::new(seed);
+    let mut grow_rng = we_core::prelude::Rng::from_seed(seed);
     let land = &world.land;
     let n = land.size();
     let cell_m = land.config.cell_m as f32;
@@ -396,7 +397,8 @@ pub fn run(world: &Frozen, setup: &Setup, drivers: &[Driver], seed: u64) -> Vec<
                         && one.body.x < side
                         && one.body.y < side;
                     if !inside || !walkable(land, s, cell(one.body.x, one.body.y), month) {
-                        // Ground it cannot stand on stops it where it was.
+                        // Ground it cannot stand on stops it where it was, and a step not taken
+                        // costs nothing more than standing.
                         one.body = Body {
                             speed: 0.0,
                             ..before
@@ -404,9 +406,8 @@ pub fn run(world: &Frozen, setup: &Setup, drivers: &[Driver], seed: u64) -> Vec<
                     } else {
                         let (dx, dy) = (one.body.x - before.x, one.body.y - before.y);
                         o_.metres += (dx * dx + dy * dy).sqrt() as f64;
+                        one.a.energy -= (e.joules - l.stand_w_kg * l.kg * dt).max(0.0) / l.day_j;
                     }
-                    let moved = (e.joules - l.stand_w_kg * l.kg * dt).max(0.0) / l.day_j;
-                    one.a.energy -= moved;
                     let slow = one.body.speed <= l.walk.1;
                     (
                         o.feed && !o.lie && slow,
@@ -597,6 +598,10 @@ pub fn run(world: &Frozen, setup: &Setup, drivers: &[Driver], seed: u64) -> Vec<
                     }
                 }
             }
+        }
+        // A new day: the plants grow (and are eaten) by the world's own daily rule.
+        if ((clock_s + dt) / 86_400.0) as u32 > (clock_s / 86_400.0) as u32 {
+            world.growth.day(&mut plants, &world.weather, &mut grow_rng);
         }
         clock_s += dt;
     }
