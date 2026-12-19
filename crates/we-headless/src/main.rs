@@ -22,6 +22,10 @@
 //! warnings, checks against real-world ranges) into DIR; `--check` makes a failed check fail
 //! the run. See `report.rs` and `health.rs`.
 //!
+//! `--chronicle DIR --years N` lives the land for N years and writes its chronicle: the things
+//! that stood out, each with what led to it (`chronicle.txt`), and every entry
+//! (`chronicle.jsonl`); see `we_world::chronicle`.
+//!
 //! `--seeds A..B --survey DIR` grows every seed from A to B with the same inputs, runs each for
 //! `--years N`, measures what the sim made and ranks the seeds (`--jobs N` at a time, default 2);
 //! see `seeds.rs`.
@@ -44,6 +48,7 @@ use we_world::life::animals::{self, AnimalBias, Animals, AnimalsPlugin};
 use we_world::life::plants::{self, Plants, PlantsConfig, PlantsPlugin};
 use we_world::weather::{Weather, WeatherBias, WeatherPlugin};
 
+mod chronicle;
 mod emergence;
 mod health;
 mod map;
@@ -74,6 +79,7 @@ struct Args {
     replay: Option<String>,
     sound: Option<String>,
     report: Option<String>,
+    chronicle: Option<String>,
     years: u32,
     cut: Vec<String>,
     check: bool,
@@ -107,6 +113,7 @@ fn parse() -> Result<Args, String> {
         replay: None,
         sound: None,
         report: None,
+        chronicle: None,
         years: 30,
         cut: Vec::new(),
         check: false,
@@ -145,6 +152,7 @@ fn parse() -> Result<Args, String> {
             "--replay" => a.replay = Some(val()?),
             "--sound" => a.sound = Some(val()?),
             "--report" => a.report = Some(val()?),
+            "--chronicle" => a.chronicle = Some(val()?),
             "--check" => a.check = true,
             "--bodies" => {
                 print!("{}", we_world::life::animals::body::table());
@@ -180,7 +188,7 @@ fn parse() -> Result<Args, String> {
             "--years" => a.years = val()?.parse().map_err(|e| format!("--years: {e}"))?,
             "-h" | "--help" => {
                 return Err("usage: we-headless [--seed N] [--ticks N] [--drifters N] \
-                            [--land N] [--valley] [--rift] [--rift-floor] [--rift-shore] [--north-shore] [--plants YEARS] [--latitude DEG] [--upstream HA] [--map DIR] [--windows DIR [--window-m M] [--mark X,Y]] [--record FILE] [--replay FILE] [--sound DIR] [--report DIR [--years N] [--check] [--cut animals|fire|nutrients|deadwood|seeds]..] [--seeds A..B --survey DIR [--jobs N]] [--dice N] [--spread DIR [--runs N] [--years N] [--jobs N]] [--bodies]"
+                            [--land N] [--valley] [--rift] [--rift-floor] [--rift-shore] [--north-shore] [--plants YEARS] [--latitude DEG] [--upstream HA] [--map DIR] [--windows DIR [--window-m M] [--mark X,Y]] [--record FILE] [--replay FILE] [--sound DIR] [--report DIR [--years N] [--check] [--cut animals|fire|nutrients|deadwood|seeds]..] [--chronicle DIR [--years N]] [--seeds A..B --survey DIR [--jobs N]] [--dice N] [--spread DIR [--runs N] [--years N] [--jobs N]] [--bodies]"
                     .into());
             }
             other => return Err(format!("unknown argument {other}")),
@@ -305,6 +313,26 @@ fn main() -> ExitCode {
     }
     if let Some(dir) = &args.spread {
         return spread(dir, &args);
+    }
+    if let Some(dir) = &args.chronicle {
+        if args.land == 0 {
+            eprintln!("--chronicle needs a land (--land N)");
+            return ExitCode::from(2);
+        }
+        let mut sim = build(args.seed, &args);
+        let title = format!(
+            "Chronicle of the {}, seed {}, dice {}",
+            land_name(&args),
+            args.seed,
+            args.dice
+        );
+        return match chronicle::run(&mut sim, args.years, dir, &title) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("{dir}: {e}");
+                ExitCode::FAILURE
+            }
+        };
     }
 
     let started = Instant::now();
