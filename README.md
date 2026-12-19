@@ -4,6 +4,19 @@ Every balance report CI makes on main (`we-headless --report --check`), newest f
 Each run's numbers are one line of `runs.jsonl`; the report itself is kept under `runs/`
 whenever its numbers differ from the last one kept. Written by `scripts/sim_history.py`.
 
+## 2026-12-19 04:02 · 653aae7 · Brains: a small net per animal, trained by evolution in a headless arena (#75)
+
+Seed 3, rift floor, 20 years (0.3 years a second). Checks: 10 ok, 1 known failures. Warnings: 1.
+
+Same numbers as the run before.
+
+Numbers:
+
+- checks: rain 102, drought 12.9, lightning 5.24, fire 2.39, termite mounds 15.8, woody cover 59.4, grass 0.166, plant-eaters 87.6, animal budget 0, food budget 0, life settles 1 (known)
+- plants, % of the land in the last year: grass 0.0, reed 6.1, shrub 0.0, oak 0.0, willow 0.0, acacia 29.0, fever_tree 8.7, red_oat_grass 0.7, star_grass 0.2, guinea_grass 3.1, wire_grass 22.9, salt_grass 4.3, sedge 4.7, papyrus 0.1, sodom_apple 0.0, leleshwa 0.0, croton 2.4, toothbrush_bush 26.4, raisin_bush 3.3, aloe 0.4, sansevieria 0.5, whistling_thorn 0.2, commiphora 0.7, candelabra 17.8, doum_palm 2.2, sycamore_fig 1.6, desert_date 8.6
+- animals on the land, mean: zebra 0.39, wildebeest 0.88, buffalo 0.29, gazelle 0.57, impala 0.89, giraffe 0.04, warthog 0.21, elephant 0.07, hippo 0.01, lion 0.04, leopard 0.03, cheetah 0.0, wild dog 0.01, hyena 0.12, jackal 0.12, baboon 0.73, vulture 0.0, flamingo 0.0, crocodile 0.02
+- report: [runs/2026-12-19-02badbe](runs/2026-12-19-02badbe/report.md), [CI run](https://github.com/ojowwalker77/world-engine/actions/runs/50441013396)
+
 ## 2026-12-19 03:46 · 02badbe · Bodies pay for the ground: climbing and wading (#76)
 
 Seed 3, rift floor, 20 years (0.2 years a second). Checks: 10 ok, 1 known failures. Warnings: 1.
