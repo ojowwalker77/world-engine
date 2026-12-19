@@ -4,6 +4,19 @@ Every balance report CI makes on main (`we-headless --report --check`), newest f
 Each run's numbers are one line of `runs.jsonl`; the report itself is kept under `runs/`
 whenever its numbers differ from the last one kept. Written by `scripts/sim_history.py`.
 
+## 2026-12-19 00:48 · 3ecd5b8 · Keep every main run's balance report in a sim-history branch (#63)
+
+Seed 3, rift floor, 20 years (0.9 years a second). Checks: 8 ok, 2 known failures. Warnings: 7.
+
+Same numbers as the run before.
+
+Numbers:
+
+- checks: rain 101, drought 19.4, lightning 349 (known), fire 16.6, woody cover 60.1, grass 0.245, plant-eaters 79.5, animal budget 0, food budget 0, life settles 7 (known)
+- plants, % of the land in the last year: grass 0.0, reed 10.9, shrub 0.0, oak 0.0, willow 0.0, acacia 41.2, fever_tree 8.1, red_oat_grass 11.8, star_grass 0.1, guinea_grass 1.7, wire_grass 19.3, salt_grass 5.3, sedge 4.9, papyrus 0.4, sodom_apple 0.0, leleshwa 0.0, croton 2.8, toothbrush_bush 26.7, raisin_bush 8.0, aloe 1.3, sansevieria 1.7, whistling_thorn 0.3, commiphora 3.5, candelabra 1.1, doum_palm 0.7, sycamore_fig 0.0, desert_date 4.3
+- animals on the land, mean: zebra 0.37, wildebeest 0.77, buffalo 0.28, gazelle 0.74, impala 1.0, giraffe 0.07, warthog 0.23, elephant 0.04, hippo 0.01, lion 0.03, leopard 0.02, cheetah 0.01, wild dog 0.0, hyena 0.12, jackal 0.12, baboon 0.49, vulture 0.0
+- report: [runs/2026-12-19-eb7c802](runs/2026-12-19-eb7c802/report.md), [CI run](https://github.com/ojowwalker77/world-engine/actions/runs/50420744055)
+
 ## 2026-12-19 00:24 · eb7c802 · Plants: the rift floor's own grasses, bushes and trees, with food for the animals (#60)
 
 Seed 3, rift floor, 20 years (0.8 years a second). Checks: 8 ok, 2 known failures. Warnings: 7.
