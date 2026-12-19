@@ -48,6 +48,8 @@ jobs:
         run: cargo run --release -p we-headless -- --rift-floor --land 136 --seed 85 --runs 2 --years 2 --spread sim-health/spread
       - name: Chronicle (ten years of the north shore, what stood out and why)
         run: cargo run --release -p we-headless -- --north-shore --land 48 --seed 5 --years 10 --chronicle sim-health/chronicle
+      - name: Gene pool (11 founders over 10 generations, 400 runs each)
+        run: cargo run --release -p we-genes -- --report sim-health/genes
       - uses: actions/upload-artifact@v4
         if: always()
         with:

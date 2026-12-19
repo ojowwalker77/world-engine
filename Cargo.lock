@@ -1185,6 +1185,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "we-genes"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "we-core",
+]
+
+[[package]]
 name = "we-headless"
 version = "0.1.0"
 dependencies = [
