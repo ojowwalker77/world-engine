@@ -1544,6 +1544,20 @@ fn swallow(a: &mut Animal, fruit: [f32; CARRIED.len()]) {
     }
 }
 
+/// Ground an animal of `kg` presses per metre it walks, m²: four feet a stride. A foot of a
+/// 450 kg cow presses about 0.01 m², scaled by mass to the three-quarter power; a stride is
+/// about 1.2 m for her, scaled by mass to the quarter power (legs grow slower than the body).
+fn hoofprints_m2(kg: f64) -> f64 {
+    let s = kg / 450.0;
+    let foot = 0.01 * s.sqrt() * s.sqrt().sqrt();
+    let stride = 1.2 * s.sqrt().sqrt();
+    4.0 * foot / stride
+}
+
+/// Metres an animal shifts about in an hour even when it does not travel: turning, stepping
+/// between bites.
+const SHUFFLE_M: f64 = 50.0;
+
 /// Hours food takes through an elephant's gut (Campos-Arceiz et al. 2008 measured about 33 in
 /// Asian elephants); smaller animals pass it faster, by mass to the quarter power.
 const ELEPHANT_GUT_H: f64 = 33.0;
@@ -2299,6 +2313,7 @@ fn step(a: &mut Animals, h: &Hour, p: &mut Plants, rng: &mut Rng, touched: &mut 
                 continue;
             }
             let an = &mut a.list[k];
+            let from = (an.x, an.y);
             let e = walk(h, &g, an, count);
             if !an.species.flies() {
                 let l = Locomotion::sized(an.species, an.mass_share());
@@ -2327,6 +2342,12 @@ fn step(a: &mut Animals, h: &Hour, p: &mut Plants, rng: &mut Rng, touched: &mut 
             );
             // And the seed of the fruit it ate a day or so ago.
             pass_seed(an, p, i);
+            // Its hooves on the ground, over the way it walked this hour.
+            if !an.species.flies() && !h.land.is_sea(i) {
+                let (dx, dy) = (an.x - from.0, an.y - from.1);
+                let walked = (dx * dx + dy * dy).sqrt() as f64;
+                p.tread(i, walked.max(SHUFFLE_M) * hoofprints_m2(an.mass()), cell_m2);
+            }
             // Hippos in their pool and anything standing in water keep wet.
             if t.pool_cm > 0 && h.land.water.level[i][h.month] >= t.pool_cm {
                 an.water = t.dies_dry_days as f32;

@@ -299,4 +299,5 @@ fn golden_world_hash() {
 // Then fruit began to hang on the plants whose seed animals carry (hashed), and the seed
 // they swallow to lie in their dung (hashed).
 // Then fires got dice of their own (hashed), so what burns no longer reshuffles the rain.
-const GOLDEN: &str = "185a089d17958916";
+// Then hooves began to wear the ground they tread (hashed).
+const GOLDEN: &str = "484c8433f6fae038";

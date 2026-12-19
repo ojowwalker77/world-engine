@@ -73,6 +73,18 @@ pub const CARRIED: [(Kind, f64); 5] = [
     (Kind::SycamoreFig, 0.3),
     (Kind::RaisinBush, 0.4),
 ];
+/// Times a year each bit of ground is stepped on at which trampling takes half its most from
+/// the low plants. Trampling trials on grassland (Cole and Bayfield 1993) find tough grasses
+/// stand some hundreds of passes a year before half their cover goes. Where herds crowd to
+/// drink, the ground goes bare: the trampled ring around water that range ecologists call the
+/// piosphere (Lange 1969).
+const TRODDEN_HALF: f64 = 300.0;
+/// Most of the ground layer and young bushes trampling takes in a year, share of their cover.
+const TRAMPLE_MOST: f64 = 3.0;
+/// Share of the steps remembered that is forgotten in a year: the ground keeps the last three
+/// months or so of hooves, and mends.
+pub const TRODDEN_FADES_PER_YEAR: f64 = 4.0;
+
 /// Where a kind sits in [`CARRIED`], if animals carry its seed.
 pub fn carried_slot(k: Kind) -> Option<usize> {
     CARRIED.iter().position(|&(c, _)| c == k)
@@ -1509,6 +1521,9 @@ pub struct Plants {
     /// Share of the seed animals swallow that comes out alive (a game may push it; 1 is the
     /// world's own, 0 a world where every seed eaten is lost).
     pub seed_lives: f32,
+    /// Steps on each bit of ground on each cell, over about the last three months (times
+    /// [`TRODDEN_FADES_PER_YEAR`], how many a year).
+    pub trodden: Vec<f32>,
 }
 
 impl Plants {
@@ -1574,6 +1589,9 @@ impl Plants {
         for v in self.dropped.iter().chain(&self.fruit).flatten() {
             h.u32(v.to_bits());
         }
+        for v in &self.trodden {
+            h.u32(v.to_bits());
+        }
         h.u32(self.days);
     }
 
@@ -1598,6 +1616,11 @@ impl Plants {
         *w = (*w as f64 - kg).max(0.0) as f32;
         self.enrich(i, kg * 1000.0 * WOOD_N * back);
         kg
+    }
+
+    /// Hooves pressed `m2` of ground on cell `i`, of `cell_m2`.
+    pub fn tread(&mut self, i: usize, m2: f64, cell_m2: f64) {
+        self.trodden[i] += (m2 / cell_m2) as f32;
     }
 
     /// Lay `cover` (in [`FULL`] units) of a kind's plants on cell `i` down dead, at their
@@ -1859,6 +1882,7 @@ impl Plants {
             dropped: vec![vec![0.0; n]; CARRIED.len()],
             fruit: vec![vec![0.0; n]; CARRIED.len()],
             seed_lives: 1.0,
+            trodden: vec![0.0; n],
         }
     }
 
@@ -1955,6 +1979,10 @@ impl Plants {
         // Fruit sets as the plants bear, and what nothing eats falls (its seed is in the kind's
         // own spread).
         let year = day.days as f64 / DAYS_PER_YEAR as f64;
+        let mends = (1.0 - TRODDEN_FADES_PER_YEAR * year) as f32;
+        for v in self.trodden.iter_mut() {
+            *v *= mends;
+        }
         let falls = (FRUIT_FALLS_PER_YEAR * year) as f32;
         for (c, &(k, share)) in CARRIED.iter().enumerate() {
             let set = (share * year / FULL as f64) as f32;
@@ -2068,6 +2096,8 @@ impl Plants {
         let leafing = self.leafing;
         let back: Vec<f64> = (0..n).map(|i| self.rich_points(i)).collect();
         let falls = self.wood_falls as f64;
+        let hooves = std::mem::take(&mut self.trodden);
+        let trodden = &hooves;
         let in_dung = std::mem::take(&mut self.dropped);
         let dropped = &in_dung;
         let base = rng.next_u64();
@@ -2161,11 +2191,24 @@ impl Plants {
                     } else {
                         t.die_back * (1.0 - smooth(0.0, 0.25, home * lit))
                     };
-                    let die = c * (1.0 / t.lifespan + failing + 3.0 * buried);
+                    // Hooves break what grows low: hard by water where herds crowd to drink,
+                    // hardly at all out on the range. What keeps its growing points under the
+                    // bite stands treading best.
+                    let trampled = match t.layer {
+                        Layer::Canopy => 0.0,
+                        l => {
+                            let load = trodden[i] as f64 * TRODDEN_FADES_PER_YEAR;
+                            let low = if l == Layer::Ground { 1.0 } else { 0.5 };
+                            TRAMPLE_MOST * low * load / (load + TRODDEN_HALF)
+                                * (1.0 - 0.5 * t.forage.bite_ok)
+                        }
+                    };
+                    let die = c * (1.0 / t.lifespan + failing + 3.0 * buried + trampled);
                     // The dead stems and trunks lie where they fell. A plant failing where it
                     // stands dies back from its tips first: only its twigs fall at once.
                     let age = b.age[k as usize][j] as f64 / DAYS_PER_YEAR as f64;
-                    let whole = c * (1.0 / t.lifespan + 3.0 * buried) + TWIGS * c * failing;
+                    let whole =
+                        c * (1.0 / t.lifespan + 3.0 * buried + trampled) + TWIGS * c * failing;
                     b.wood[j] += (whole * dt / full * k.wood_kg_m2(age) * falls) as f32;
                     let mut dc = (grow - die) * dt;
                     // New plants from seed.
@@ -2241,6 +2284,7 @@ impl Plants {
             }
         });
         self.dropped = in_dung;
+        self.trodden = hooves;
     }
 
     /// The per-cell fields cut into [`BAND`]-cell bands, to work on side by side.
@@ -2983,6 +3027,45 @@ mod tests {
             "rotting wood gave {:.1} against {:.1} g N",
             rich(&felled),
             rich(&bare)
+        );
+    }
+
+    #[test]
+    fn ground_trodden_hundreds_of_times_a_year_goes_bare_and_mends() {
+        let mut trodden = rift(3, 30);
+        let mut quiet = rift(3, 30);
+        let n = trodden.world().resource::<Land>().size();
+        let patch: Vec<usize> = (n / 2 - 4..n / 2 + 4)
+            .flat_map(|y| (n / 2 - 4..n / 2 + 4).map(move |x| y * n + x))
+            .collect();
+        let ground = |s: &Sim<NoGame>| -> f64 {
+            let p = s.world().resource::<Plants>();
+            patch
+                .iter()
+                .map(|&i| p.layer(Layer::Ground, i) as f64)
+                .sum()
+        };
+        // A year of a herd crowding in to drink: each bit of ground stepped on 2,000 times.
+        for _ in 0..DAYS_PER_YEAR {
+            {
+                let mut p = trodden.world_mut().resource_mut::<Plants>();
+                for &i in &patch {
+                    p.tread(i, 2000.0 / DAYS_PER_YEAR as f64, 1.0);
+                }
+            }
+            trodden.step();
+            quiet.step();
+        }
+        let (bare, b) = (ground(&trodden), ground(&quiet));
+        assert!(bare < b * 0.5, "trodden {bare:.0} against {b:.0}");
+        // Left alone, the ground mends and the grass creeps back.
+        for _ in 0..DAYS_PER_YEAR * 3 {
+            trodden.step();
+        }
+        let back = ground(&trodden);
+        assert!(
+            back > bare * 1.2,
+            "still bare after three years: {back:.0}, was {bare:.0}"
         );
     }
 
