@@ -4,6 +4,24 @@ Every balance report CI makes on main (`we-headless --report --check`), newest f
 Each run's numbers are one line of `runs.jsonl`; the report itself is kept under `runs/`
 whenever its numbers differ from the last one kept. Written by `scripts/sim_history.py`.
 
+## 2026-12-19 01:10 · 46a0d89 · Lightning strikes in proportion to the land's area (#59)
+
+Seed 3, rift floor, 20 years (0.4 years a second). Checks: 9 ok, 1 known failures. Warnings: 3.
+
+Changed since the run before:
+
+- checks: rain 93.3 → 99.3, drought 20.4 → 17.8, lightning 313 → 1.52, lightning now ok, fire 11.2 → 7.38, woody cover 62.5 → 66.8, plant-eaters 89.9 → 81.8, life settles 5 → 3
+- plants: fever_tree 8.2 → 8, red_oat_grass 7 → 7.4, guinea_grass 1.2 → 1.5, wire_grass 23 → 23.5, salt_grass 5 → 5.2, sedge 4.9 → 4.8, croton 2.8 → 3.7, toothbrush_bush 26.8 → 24.7, raisin_bush 8 → 9.1, aloe 1.1 → 1.3, sansevieria 1.6 → 1.7, commiphora 4.8 → 9.6, candelabra 2.2 → 2.3, doum_palm 0.8 → 0.7, desert_date 4.6 → 4.5
+- animals: gazelle 0.72 → 0.58
+- warnings 5 → 3
+
+Numbers:
+
+- checks: rain 99.3, drought 17.8, lightning 1.52, fire 7.38, woody cover 66.8, grass 0.228, plant-eaters 81.8, animal budget 0, food budget 0, life settles 3 (known)
+- plants, % of the land in the last year: grass 0.0, reed 10.9, shrub 0.0, oak 0.0, willow 0.0, acacia 41.0, fever_tree 8.0, red_oat_grass 7.4, star_grass 0.2, guinea_grass 1.5, wire_grass 23.5, salt_grass 5.2, sedge 4.8, papyrus 0.4, sodom_apple 0.0, leleshwa 0.0, croton 3.7, toothbrush_bush 24.7, raisin_bush 9.1, aloe 1.3, sansevieria 1.7, whistling_thorn 0.4, commiphora 9.6, candelabra 2.3, doum_palm 0.7, sycamore_fig 0.0, desert_date 4.5
+- animals on the land, mean: zebra 0.38, wildebeest 0.82, buffalo 0.32, gazelle 0.58, impala 1.04, giraffe 0.04, warthog 0.25, elephant 0.04, hippo 0.02, lion 0.05, leopard 0.03, cheetah 0.01, wild dog 0.0, hyena 0.11, jackal 0.14, baboon 0.53, vulture 0.0, flamingo 0.0, crocodile 0.06
+- report: [runs/2026-12-19-46a0d89](runs/2026-12-19-46a0d89/report.md), [CI run](https://github.com/ojowwalker77/world-engine/actions/runs/50423396625)
+
 ## 2026-12-19 01:05 · 89df50f · Candidate seeds: the top five of a 150-seed survey, and how to open them (#65)
 
 Seed 3, rift floor, 20 years (0.4 years a second). Checks: 8 ok, 2 known failures. Warnings: 5.
