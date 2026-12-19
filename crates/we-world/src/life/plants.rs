@@ -2737,6 +2737,33 @@ impl Plugin for PlantsPlugin {
     }
 }
 
+/// Plants living on their own, outside a running world (a training arena): what the land
+/// offers each cell, worked out once, and the world's own day of growth.
+#[derive(Clone, Debug)]
+pub struct Growth {
+    site: Site,
+}
+
+impl Growth {
+    pub fn new(land: &Land) -> Growth {
+        Growth { site: site(land) }
+    }
+
+    /// One day under `weather` (its warmth, rain, wind and the water the soil takes in), as
+    /// [`PlantsPlugin`] lives it, without fire. Returns whether anything grew.
+    pub fn day(&self, plants: &mut Plants, weather: &Weather, rng: &mut Rng) -> bool {
+        let day = Day {
+            days: 1,
+            grow_every: STEP_DAYS,
+            month: weather.month as usize,
+            temperature: weather.temperature as f64,
+            rain: weather.rain as f64,
+            gale: if weather.storm { weather.wind } else { 0 } / 10,
+        };
+        plants.live_day(&self.site, day, None, Some(&weather.water_in), None, rng)
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn live(
     tick: Res<Tick>,

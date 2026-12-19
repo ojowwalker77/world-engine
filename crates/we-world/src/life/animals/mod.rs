@@ -625,7 +625,7 @@ const AQUATIC_CARRION_M: f32 = 30.0;
 /// Fire this close, m, sends a group running.
 const FIRE_M: f32 = 60.0;
 /// Edible meat and bone as shares of a body's weight.
-const MEAT_SHARE: f32 = 0.55;
+pub const MEAT_SHARE: f32 = 0.55;
 const BONE_SHARE: f32 = 0.25;
 /// Nitrogen in what animals eat and are made of: plant dry matter, fresh meat, and the
 /// nutrients of bone (phosphorus and calcium, counted as nitrogen's worth to the soil).
@@ -985,6 +985,28 @@ fn roost(land: &Land, p: &Plants, i: usize) -> bool {
 /// Air temperature at an hour of today, °C.
 pub fn temp_at(weather: &Weather, hour: u32) -> f32 {
     (weather.temperature + DAY_CURVE[hour as usize % 24]) as f32 / 10.0
+}
+
+/// What a prey's own strength leaves of a hunt's odds, 0.05..1: big prey against a light pack
+/// fights back.
+pub fn fights_back(prey: &Traits, prey_kg: f64, hunters_kg: f64) -> f64 {
+    let size = (prey_kg / hunters_kg.max(1.0)).min(1.5);
+    (1.0 - prey.defence * size).max(0.05)
+}
+
+/// Whether a herd of `herd` stands together against hunters (buffalo, elephants, hippos).
+pub fn herd_stands(prey: &Traits, herd: usize) -> bool {
+    prey.defence >= 0.9 || (prey.defence >= 0.5 && herd >= 6)
+}
+
+/// Meat an animal would eat from a carcass over `hours`, kg: as much as its gut holds and its
+/// stores have room for, a gutful an hour.
+pub fn meal_kg(an: &Animal, hours: f32) -> f32 {
+    let t = an.traits();
+    let room = (t.store_days as f32 - an.energy)
+        .max(0.0)
+        .min(t.gut_days as f32);
+    room * an.daily_kg() as f32 * hours
 }
 
 /// The ground on cell `i` in month `m` as a body meets it: its height and the water on it.
@@ -2930,13 +2952,11 @@ fn strike(
         }
     }
     // Big prey fights back; a herd that stands together guards its young.
-    let size = (target.mass() / pack_kg).min(1.5);
     odds.push(
         "fights back",
-        Op::Times((1.0 - pt.defence * size).max(0.05)),
+        Op::Times(fights_back(pt, target.mass(), pack_kg)),
     );
-    let stands = pt.defence >= 0.9 || (pt.defence >= 0.5 && herd.len() >= 6);
-    if stands {
+    if herd_stands(pt, herd.len()) {
         odds.push("herd stands", Op::Times(1.0 - 0.8 * pt.defence));
     } else if !target.grown() && target.mother != u32::MAX {
         odds.push("mother guards", Op::Times(0.7));
@@ -3037,10 +3057,7 @@ fn feast(a: &mut Animals, members: &[Vec<usize>]) {
             for e in eaters {
                 let an = &mut a.list[e];
                 let t = an.traits();
-                let room = (t.store_days as f32 - an.energy)
-                    .max(0.0)
-                    .min(t.gut_days as f32);
-                let want_kg = room * an.daily_kg() as f32;
+                let want_kg = meal_kg(an, 1.0);
                 let c = &mut a.carcasses[ci];
                 let take = want_kg.min(c.meat_kg);
                 c.meat_kg -= take;
