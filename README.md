@@ -452,3 +452,7 @@ builds optimise dependencies so the sim runs at usable speed without `--release`
 
 Speed check (release, 10,000 walkers, one thread): about 6,400 ticks per second on a cloud x86
 box.
+
+## License
+
+MIT, see `LICENSE`.
