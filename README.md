@@ -4,6 +4,19 @@ Every balance report CI makes on main (`we-headless --report --check`), newest f
 Each run's numbers are one line of `runs.jsonl`; the report itself is kept under `runs/`
 whenever its numbers differ from the last one kept. Written by `scripts/sim_history.py`.
 
+## 2026-12-19 14:58 · 6afad16 · Score 100 m windows of the land by how many different things are in them (#93)
+
+Seed 3, rift floor, 20 years (0.3 years a second). Checks: 10 ok, 1 known failures. Warnings: 3.
+
+Same numbers as the run before.
+
+Numbers:
+
+- checks: rain 114, drought 13.2, lightning 4.73, fire 13.4, termite mounds 14.9, woody cover 39.5, grass 0.431, plant-eaters 86.1, animal budget 0, food budget 0, life settles 3 (known)
+- plants, % of the land in the last year: grass 0.0, reed 11.0, shrub 0.0, oak 0.0, willow 0.0, acacia 28.6, fever_tree 6.5, red_oat_grass 4.2, star_grass 0.2, guinea_grass 6.1, wire_grass 18.5, salt_grass 4.3, sedge 4.8, papyrus 0.4, sodom_apple 0.0, leleshwa 0.0, croton 2.5, toothbrush_bush 14.6, raisin_bush 4.1, aloe 0.1, sansevieria 0.1, whistling_thorn 0.1, commiphora 6.7, candelabra 0.0, doum_palm 1.5, sycamore_fig 0.3, desert_date 7.4
+- animals on the land, mean: zebra 0.41, wildebeest 0.96, buffalo 0.24, gazelle 0.64, impala 1.06, giraffe 0.05, warthog 0.27, elephant 0.06, hippo 0.02, lion 0.05, leopard 0.03, cheetah 0.01, wild dog 0.0, hyena 0.14, jackal 0.13, baboon 0.65, vulture 0.0, flamingo 0.0, crocodile 0.1
+- report: [runs/2026-12-19-7672d6e](runs/2026-12-19-7672d6e/report.md), [CI run](https://github.com/ojowwalker77/world-engine/actions/runs/50501890437)
+
 ## 2026-12-19 10:58 · 65ffb6a · Open Seed 85 on the southern shore of the Rift lake (#66)
 
 Seed 3, rift floor, 20 years (0.4 years a second). Checks: 10 ok, 1 known failures. Warnings: 3.
