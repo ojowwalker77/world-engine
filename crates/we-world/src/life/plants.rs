@@ -1101,9 +1101,9 @@ pub const TRAITS: [Traits; KINDS] = [
     Traits {
         name: "aloe",
         layer: Layer::Ground,
-        growth: 0.3,
+        growth: 0.5,
         reach: 2,
-        sprout: 0.4,
+        sprout: 0.6,
         roots_cm: 30.0,
         wilts_at: 0.01,
         thrives_at: 0.12,

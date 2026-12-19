@@ -16,9 +16,8 @@ use crate::report::Report;
 pub const KNOWN: &[(&str, &str)] = &[(
     "life settles",
     "the rift's plants wait on animals: sodom apple only takes bare, trampled ground and \
-         sycamore figs need birds, bats and monkeys to carry their seed along the river; \
-         aloe and bowstring hemp still creep out on their roots after 20 years; and zebra, \
-         giraffe and jackal are born faster than their mothers could bear",
+         sycamore figs need birds, bats and monkeys to carry their seed along the river \
+         (trampling and seed carrying are next)",
 )];
 
 /// One check.
