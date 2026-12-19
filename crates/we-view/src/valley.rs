@@ -329,7 +329,8 @@ fn event_text(e: &WeatherEvent, size: u32) -> String {
 pub struct ValleyView {
     #[export]
     seed: i64,
-    /// Which land to start from: "patch" (the default stream patch) or "rift_floor" (a stretch of
+    /// Which land to start from: "patch" (the default stream patch), "rift_shore" (the small lake-shore
+    /// sandbox) or "rift_floor" (a stretch of
     /// an East African rift floor). The inputs below change it from there.
     #[export]
     land: GString,
@@ -461,8 +462,11 @@ impl ValleyView {
     fn start_valley(&mut self) {
         self.thread = None;
         self.asked = 0;
+        let shore = self.land == "rift_shore";
         let mut land = if self.land == "rift_floor" {
             LandConfig::rift_floor()
+        } else if shore {
+            LandConfig::rift_shore()
         } else {
             LandConfig::patch()
         };
@@ -483,7 +487,12 @@ impl ValleyView {
         }
         // The inputs describe half a kilometre of the country; the play map is a larger
         // stretch of it, as steep.
-        let land = land.grown_to(PLAY_CELLS);
+        // The shore sandbox is drawn at its own small size.
+        let land = if shore {
+            land
+        } else {
+            land.grown_to(PLAY_CELLS)
+        };
         let bias = WeatherBias {
             ash_fall: self.ash_push.clamp(0, i32::MAX as i64) as i32,
             quake: self.quake_push.clamp(0, i32::MAX as i64) as i32,

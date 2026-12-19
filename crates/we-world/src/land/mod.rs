@@ -30,6 +30,10 @@ pub enum Template {
     /// Half a kilometre of an East African rift valley's floor at the foot of its fault scarp:
     /// lava and ash beds, a seasonal river, and a lake or salt pan where the floor is lowest.
     RiftFloor,
+    /// A small stretch of the same rift floor out on the lake shore, far from the scarp:
+    /// gentle ground of lava and ash beds, a brook coming in from the north, and the lake
+    /// filling the lowest corner. A sandbox small enough to see all of.
+    RiftShore,
 }
 
 /// What to build. Part of the world, so part of the hash.
@@ -145,6 +149,21 @@ impl LandConfig {
             coast_km: 900,
             upstream_ha: 6000,
             ..Self::patch()
+        }
+    }
+}
+
+impl LandConfig {
+    /// A sandbox on the rift lake's shore (48 x 48 cells of 4 m, about 190 m across), out on
+    /// the floor away from the fault: about 8 m from the water to the highest ground, the same
+    /// climate as the rift floor, and a brook draining 400 ha of floor to the north.
+    pub fn rift_shore() -> Self {
+        Self {
+            template: Template::RiftShore,
+            size: 48,
+            relief_m: 8,
+            upstream_ha: 4000,
+            ..Self::rift_floor()
         }
     }
 }
@@ -538,6 +557,25 @@ mod tests {
         assert!(west > east, "{west} {east}");
         // Water gathers in the low ground at the foot of the scarp.
         assert!((0..n * n).any(|i| l.water.is(i, water::kind::POND)));
+    }
+
+    #[test]
+    fn the_rift_shore_is_gentle_ground_with_no_fault() {
+        for seed in 1..4 {
+            let l = Land::generate(LandConfig::rift_shore(), &mut Rng::from_seed(seed));
+            let n = l.size();
+            assert_eq!(n, 48);
+            assert!(!(0..n * n).any(|i| l.has(i, flag::FAULT)));
+            let h: Vec<f64> = (0..n * n).map(|i| l.height_m(i)).collect();
+            let lo = h.iter().copied().fold(f64::MAX, f64::min);
+            let hi = h.iter().copied().fold(f64::MIN, f64::max);
+            assert!(hi - lo < 15.0, "seed {seed}: {lo:.1} to {hi:.1} m");
+            // Nowhere a cliff: no step between neighbours steeper than about 1 in 1.
+            let steep = (0..n * n).filter(|&i| l.slope(i) > 1.0).count();
+            assert_eq!(steep, 0, "seed {seed}");
+            // The brook comes in from the north.
+            assert!((0..n * n).any(|i| l.water.is(i, water::kind::STREAM)));
+        }
     }
 
     #[test]

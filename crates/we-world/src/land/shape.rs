@@ -63,6 +63,8 @@ pub fn shape(cfg: &LandConfig, rng: &mut Rng) -> Shaped {
             Template::RiftCoast => 1.0,
             // A rift's lavas and ashes are thin beds: a 40 m scarp shows several of them.
             Template::RiftFloor => 4.0,
+            // On the shore the beds are the same, and a few metres of rise cut through them.
+            Template::RiftShore => 10.0,
         };
 
     // The rock column: limestone caprock over a shale band over sandstone over granite.
@@ -89,7 +91,7 @@ pub fn shape(cfg: &LandConfig, rng: &mut Rng) -> Shaped {
         },
         // Lava flows with ash beds between them, laid on old granite as the rift opened:
         // an ash fall on top, then flow, ash, flow, ash, a thick flow.
-        Template::RiftFloor => Column {
+        Template::RiftFloor | Template::RiftShore => Column {
             top,
             layers: vec![
                 (thick(30.0, 40.0, rng), Rock::Tuff),
@@ -110,6 +112,7 @@ pub fn shape(cfg: &LandConfig, rng: &mut Rng) -> Shaped {
         Template::Valley => valley(g, lift_max, relief, cfg.upstream_ha > 0, &rough, rng),
         Template::RiftCoast => rift_coast(g, lift_max, &rough, rng),
         Template::RiftFloor => rift_floor(g, lift_max, relief, cfg.upstream_ha > 0, &rough, rng),
+        Template::RiftShore => rift_shore(g, lift_max, relief, cfg.upstream_ha > 0, &rough, rng),
     };
     let Plan {
         start,
@@ -124,7 +127,7 @@ pub fn shape(cfg: &LandConfig, rng: &mut Rng) -> Shaped {
     } = plan;
     // A rift's lavas were laid down before the fault broke them: the shoulder and the floor
     // carry the whole pile with them, so the scarp and the gullies cut into it show the beds.
-    if cfg.template == Template::RiftFloor {
+    if matches!(cfg.template, Template::RiftFloor | Template::RiftShore) {
         for (t, s) in col.top.iter_mut().zip(&start) {
             *t += s;
         }
@@ -461,6 +464,59 @@ fn rift_floor(
             plan.outlets.push(i);
             // The sill: a little above the floor's lowest ground.
             plan.base.push(relief * 0.04);
+        }
+    }
+    plan
+}
+
+/// A small stretch of the rift floor out on the lake shore, far from the fault: the floor
+/// still tilts down toward the lake, which fills one low corner, with low swells of the lava
+/// and ash beds between. A brook comes in from the north and runs down to the lake; water
+/// leaves over a low sill on the south edge. No fault crosses it.
+#[allow(clippy::needless_range_loop)]
+fn rift_shore(
+    g: Grid,
+    lift_max: f64,
+    relief: f64,
+    upstream: bool,
+    rough: &[f64],
+    rng: &mut Rng,
+) -> Plan {
+    let n = g.n;
+    let nf = n as f64;
+    // Low swells of the beds, a few cells to a third of the map across.
+    let swell = fbm(n, rng, &[(n / 3, 0.6), (n / 7, 0.4)]);
+    // Which way the lake lies: the south-west or the south-east corner.
+    let west = rng.unit_f32() < 0.5;
+    let inlet_x = nf * (0.35 + 0.3 * rng.unit_f32() as f64);
+    let lake_x = if west { 0.0 } else { nf - 1.0 };
+    let lake_y = nf - 1.0;
+    let mut plan = Plan {
+        start: vec![0.0; g.len()],
+        uplift: vec![0.0; g.len()],
+        fault: vec![false; g.len()],
+        volcanic: vec![false; g.len()],
+        sea: vec![false; g.len()],
+        outlets: Vec::new(),
+        base: Vec::new(),
+        carries_rock: 1.0,
+        inlet: upstream.then(|| inlet_x.round() as usize),
+    };
+    for i in 0..g.len() {
+        let (x, y) = g.xy(i);
+        let (xf, yf) = (x as f64, y as f64);
+        // Distance from the lake's corner, 0 there and 1 across the map.
+        let d = ((xf - lake_x).hypot(yf - lake_y) / (nf * 1.2)).min(1.0);
+        let r = 0.85 + 0.3 * rough[i];
+        let form = (0.9 * d.sqrt() + 0.3 * swell[i]) * r;
+        plan.start[i] = relief * form;
+        // The floor still sinks a little, fastest by the lake, so its hollow stays open.
+        plan.uplift[i] = lift_max * 0.3 * (d - 0.4);
+        // The sill: on the south edge, a third of the way from the lake corner.
+        let sill_x = if west { nf * 0.35 } else { nf * 0.65 };
+        if y == n - 1 && (xf - sill_x).abs() < 1.0 {
+            plan.outlets.push(i);
+            plan.base.push(relief * 0.35);
         }
     }
     plan
