@@ -571,6 +571,12 @@ fn main() -> ExitCode {
             algae,
             100.0 * mounds as f64 / f.termites.len().max(1) as f64
         );
+        for k in we_world::life::animals::fish::ALL_FISH {
+            let kg = f.kind_kg(k, cell_m2);
+            if kg > 0.0 {
+                println!("  {:<12} {kg:.1} kg", k.name());
+            }
+        }
     }
     for (name, h) in sim.plugin_hashes() {
         println!("  {name:<12} {h:016x}");

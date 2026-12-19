@@ -6,7 +6,7 @@
 //! times the lightning, half the rain, a kind gone), not one that differs from a single field
 //! site.
 
-use we_world::life::animals;
+use we_world::life::animals::{self, fish};
 use we_world::life::tally::What;
 
 use crate::report::Report;
@@ -205,6 +205,35 @@ pub fn checks(r: &Report) -> Vec<Check> {
         skipped: (!any_wild).then(|| "no plant-eater lives wild at this latitude".to_string()),
     });
 
+    // Fish: what the land's water holds at the year's high, per hectare of water.
+    let highs: Vec<f64> = r
+        .months
+        .chunks(12)
+        .map(|c| {
+            c.iter()
+                .map(|m| m.fish_kg.iter().sum::<f64>() / m.water_ha.max(1e-9))
+                .fold(0.0, f64::max)
+        })
+        .collect();
+    let water = mean(r.months.iter().map(|m| m.water_ha));
+    let fish_here = fish::ALL_FISH.iter().any(|k| k.lives_at(r.latitude));
+    out.push(Check {
+        name: "fish",
+        what: "fish at the year's high, per hectare of water".into(),
+        value: mean(highs.into_iter()),
+        low: 2.0,
+        high: 600.0,
+        unit: "kg per ha of water",
+        source: "cold, clear Norwegian brooks and lakes hold a few to some tens of kg a hectare (trout-and-char lakes in central Norway yield 3-4 kg/ha a year, EIFAC Tech. Pap. 29, 1977; brook trout 5-15 g/m², Elliott 1994); a productive tropical tilapia pond about 300",
+        skipped: if !fish_here {
+            Some("no fish kind lives wild at this latitude".into())
+        } else if water <= 0.0 {
+            Some("no water on the land".into())
+        } else {
+            None
+        },
+    });
+
     // Every animal is accounted for.
     let mut lost = 0.0;
     for (i, name) in r.species.iter().enumerate() {
@@ -320,6 +349,7 @@ mod tests {
             "woody cover",
             "grass",
             "plant-eaters",
+            "fish",
             "animal budget",
             "food budget",
             "life settles",
