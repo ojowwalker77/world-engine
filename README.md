@@ -235,6 +235,12 @@ animals, `YEARS=N`).
 - **One random stream per plugin**, derived from the world seed and the plugin's name, so adding
   a plugin never shifts anyone else's dice. The generator (xoshiro256\*\*) lives in this repo so a
   crate update can never change it; a golden test pins its output.
+- **Dice.** `SimBuilder::new(seed).dice(n)` rolls other dice on the same land: the land is grown
+  from the world seed alone (`SimApp::fixed_stream`), every other stream from the seed and the
+  dice (`SimApp::stream`). Dice 0 is the world built without dice. The log keeps the dice, and a
+  replay with other dice is refused. `we-headless --dice N` runs one; `--spread DIR --runs N`
+  lives the land N times and says whether the worlds come out too alike, too far apart, or as
+  far apart as real dry savannas (`spread.rs`; nightly in CI, ten runs of twenty years).
 - **Hashes per plugin.** `sim.state_hash()` covers the whole world, `sim.plugin_hashes()` names
   the plugin that drifted. Hash in `StableId` order, never query order.
 - **No wall clock, no unseeded randomness, no `std` hasher in sim code.** Keep world state in
@@ -251,6 +257,7 @@ cargo run --release -p we-headless -- --seed 1 --ticks 24 --sound sounds  # how 
 cargo run --release -p we-headless -- --seed 3 --ticks 0 --map maps   # pictures
 cargo run --release -p we-headless -- --rift-floor --land 136 --years 30 --report out --check  # balance report
 cargo run --release -p we-headless -- --rift-floor --land 136 --seeds 1..300 --years 3 --survey seeds --jobs 3  # rank seeds
+cargo run --release -p we-headless -- --rift-floor --land 136 --seed 85 --runs 10 --years 20 --spread spread --jobs 4  # how different the worlds turn out
 cargo build -p we-view                       # the Godot extension (slow first build)
 ```
 

@@ -1,0 +1,30 @@
+name: Spread
+
+# How different the worlds turn out: the rift floor's land seed 85 lived ten times with other
+# dice for twenty years each, and how far apart the runs end up (see crates/we-headless/src/spread.rs).
+# About seven minutes on four cores, so it runs nightly and by hand, not on every pull request.
+
+on:
+  schedule:
+    - cron: "17 6 * * *"
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  spread:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Ten runs of twenty years on land seed 85
+        run: |
+          cargo run --release -p we-headless -- --rift-floor --land 136 --seed 85 \
+            --runs 10 --years 20 --spread spread --jobs 4
+          cat spread/spread.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: spread
+          path: spread/

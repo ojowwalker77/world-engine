@@ -7,7 +7,7 @@ use std::marker::PhantomData;
 use crate::command::{Body, Command, EngineCmd, GameCommand, Inbox, Source};
 use crate::hash::StateHasher;
 use crate::log::{CommandLog, LOG_FORMAT, LogHeader};
-use crate::rng::{Rng, WorldSeed};
+use crate::rng::{Dice, Rng, WorldSeed};
 use crate::time::Tick;
 
 /// The fixed, named phases of every tick, in this order. Nobody reorders them; a game's systems
@@ -111,8 +111,20 @@ impl SimApp {
         *self.world.resource::<WorldSeed>()
     }
 
-    /// The random stream for plugin `name`, derived from the world seed.
+    /// The dice this world was built with (see [`Dice`]).
+    pub fn dice(&self) -> Dice {
+        *self.world.resource::<Dice>()
+    }
+
+    /// The random stream for plugin `name`, for chance that plays out over time (weather,
+    /// plants, animals): derived from the world seed and the dice.
     pub fn stream(&self, name: &str) -> Rng {
+        self.dice().mix(self.seed()).stream(name)
+    }
+
+    /// The random stream for plugin `name` that the dice never move: for what is set once when
+    /// the world is made (the land). Same world seed, same land, whatever the dice.
+    pub fn fixed_stream(&self, name: &str) -> Rng {
         self.seed().stream(name)
     }
 
@@ -145,6 +157,7 @@ impl SimBuilder {
     pub fn new(seed: u64) -> Self {
         let mut world = World::new();
         world.insert_resource(WorldSeed(seed));
+        world.insert_resource(Dice::default());
         world.insert_resource(Tick(0));
         world.insert_resource(IdAllocator::default());
 
@@ -179,6 +192,17 @@ impl SimBuilder {
         }
     }
 
+    /// Roll other dice on the same land: the weather, plants and animals take another course,
+    /// the land stays as the world seed made it. Call before adding plugins.
+    pub fn dice(mut self, dice: u64) -> Self {
+        assert!(
+            self.app.plugins.is_empty(),
+            "set the dice before adding plugins"
+        );
+        self.app.world.insert_resource(Dice(dice));
+        self
+    }
+
     pub fn add_plugin(mut self, plugin: impl Plugin) -> Self {
         let name = plugin.name();
         assert!(
@@ -204,6 +228,7 @@ impl SimBuilder {
             format: LOG_FORMAT,
             engine_version: env!("CARGO_PKG_VERSION").to_string(),
             seed: world.resource::<WorldSeed>().0,
+            dice: world.resource::<Dice>().0,
             plugins: plugins.iter().map(|p| p.name().to_string()).collect(),
         };
         Sim {
@@ -240,6 +265,7 @@ pub struct Sim<G: GameCommand> {
 pub enum ReplayError {
     PluginsDiffer { log: Vec<String>, sim: Vec<String> },
     SeedDiffers { log: u64, sim: u64 },
+    DiceDiffer { log: u64, sim: u64 },
     NotAtStart,
     Unsorted { index: usize },
 }
@@ -259,6 +285,11 @@ impl<G: GameCommand> Sim<G> {
 
     pub fn seed(&self) -> u64 {
         self.world.resource::<WorldSeed>().0
+    }
+
+    /// The dice the world was built with; 0 when none were rolled (see [`Dice`]).
+    pub fn dice(&self) -> u64 {
+        self.world.resource::<Dice>().0
     }
 
     /// Queue a command for the start of the next tick. The engine stamps the tick.
@@ -344,6 +375,10 @@ impl<G: GameCommand> Sim<G> {
     pub fn state_hash(&mut self) -> u64 {
         let mut h = StateHasher::new();
         h.u64(self.seed());
+        // Only when rolled, so a world without dice hashes as it did before dice existed.
+        if self.dice() != 0 {
+            h.u64(self.dice());
+        }
         h.u64(self.tick().0);
         h.u64(self.world.resource::<IdAllocator>().peek());
         for (_, ph) in self.plugin_hashes() {
@@ -361,6 +396,12 @@ impl<G: GameCommand> Sim<G> {
             return Err(ReplayError::SeedDiffers {
                 log: log.header.seed,
                 sim: self.seed(),
+            });
+        }
+        if log.header.dice != self.dice() {
+            return Err(ReplayError::DiceDiffer {
+                log: log.header.dice,
+                sim: self.dice(),
             });
         }
         if log.header.plugins != self.plugin_names() {
