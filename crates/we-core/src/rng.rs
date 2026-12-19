@@ -31,6 +31,25 @@ impl WorldSeed {
     }
 }
 
+/// The dice: which way chance falls in a world whose land is already set. The land (rock,
+/// relief, streams, climate, soil) is grown from the world seed alone; every other stream (the
+/// weather, the plants, the animals) is drawn from the world seed and the dice together. Dice 0
+/// is the world seed's own dice, so a world built without dice is the one built before they
+/// existed. The same land seed with other dice is the same valley living another history.
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Dice(pub u64);
+
+impl Dice {
+    /// The seed the chance streams are drawn from: the world seed, moved by the dice.
+    pub fn mix(self, world: WorldSeed) -> WorldSeed {
+        if self.0 == 0 {
+            return world;
+        }
+        let mut sm = self.0;
+        WorldSeed(world.0 ^ splitmix64(&mut sm))
+    }
+}
+
 /// xoshiro256** generator. Small, fast, and its state is plain data so it saves and hashes.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Rng {
@@ -136,6 +155,15 @@ mod tests {
         6990951692964543102,
         12544586762248559009,
     ];
+
+    #[test]
+    fn dice_zero_is_the_world_seed_and_other_dice_differ() {
+        let seed = WorldSeed(85);
+        assert_eq!(Dice(0).mix(seed), seed);
+        assert_ne!(Dice(1).mix(seed), seed);
+        assert_ne!(Dice(1).mix(seed), Dice(2).mix(seed));
+        assert_eq!(Dice(7).mix(seed), Dice(7).mix(seed));
+    }
 
     #[test]
     fn streams_are_independent_of_each_other() {

@@ -6,13 +6,15 @@ use crate::command::{Command, GameCommand};
 
 const MAGIC: &[u8; 6] = b"WELOG\0";
 /// Bump when the on-disk layout changes.
-pub const LOG_FORMAT: u32 = 1;
+pub const LOG_FORMAT: u32 = 2;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LogHeader {
     pub format: u32,
     pub engine_version: String,
     pub seed: u64,
+    /// The dice the world was rolled with (see [`crate::rng::Dice`]); 0 for none.
+    pub dice: u64,
     /// Plugin names in build order. A replay must load the same plugins in the same order.
     pub plugins: Vec<String>,
 }
