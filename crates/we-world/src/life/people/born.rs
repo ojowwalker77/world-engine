@@ -3,7 +3,8 @@
 //!
 //! Each trait is a multiple of the usual, as each `Build` field is, so most pass straight
 //! through. Shivering is muscle work driven by the cold, so it follows cold tolerance and
-//! strength together. The body clock comes as hours from the usual.
+//! strength together. A child who will grow tall grows fast. A long life is slow ageing. The
+//! body clock comes as hours from the usual.
 
 use we_genes::traits::{Trait, Traits};
 
@@ -22,6 +23,12 @@ pub fn build_of(t: &Traits) -> Build {
         fat_store: t.body(Trait::FatStore),
         sleep_need: t.body(Trait::SleepNeed),
         chronotype_h: t.clock_h,
+        growth: t.body(Trait::Stature),
+        ageing: 1.0 / t.body(Trait::Lifespan),
+        immunity: t.body(Trait::FeverResistance),
+        fertility: t.body(Trait::Fertility),
+        strength: t.body(Trait::Strength),
+        endurance: t.body(Trait::Endurance),
         ..Build::default()
     }
 }
@@ -64,6 +71,8 @@ mod tests {
             sd(|x| x.size)
         );
         assert!((sd(|x| x.metabolism) - 0.08).abs() < 0.015);
+        assert!((mean(|x| x.ageing) - 1.0).abs() < 0.05);
+        assert!((sd(|x| x.strength) - 0.2).abs() < 0.03);
         assert!(mean(|x| x.chronotype_h).abs() < 0.1);
         assert!((0.8..1.2).contains(&sd(|x| x.chronotype_h)));
     }
