@@ -6,7 +6,7 @@
 //! times the lightning, half the rain, a kind gone), not one that differs from a single field
 //! site.
 
-use we_world::life::herds;
+use we_world::life::animals;
 use we_world::life::plants::{self, Layer};
 use we_world::life::tally::What;
 
@@ -14,19 +14,11 @@ use crate::report::Report;
 
 /// Checks known to fail today, each with what has to change. Remove a line when its fix lands;
 /// CI fails if a listed check starts to pass, so the list never goes stale.
-pub const KNOWN: &[(&str, &str)] = &[
-    (
-        "lightning",
-        "a storm sends 1 to 4 strikes whatever the size of the map; strikes should scale with \
+pub const KNOWN: &[(&str, &str)] = &[(
+    "lightning",
+    "a storm sends 1 to 4 strikes whatever the size of the map; strikes should scale with \
          area and the region's flash density",
-    ),
-    (
-        "plant-eaters",
-        "only zebra and Grant's gazelle live here so far, a fifth of the plant-eater weight \
-         the rain carries (their shares in the species table add up to 0.2); the rest of the \
-         grazers and browsers are missing",
-    ),
-];
+)];
 
 /// One check.
 #[derive(Clone, Debug)]
@@ -172,14 +164,15 @@ pub fn checks(r: &Report) -> Vec<Check> {
     });
 
     // Plant-eaters on the land against what the country carries.
-    let expected = herds::herbivore_kg_km2(map);
+    let expected = animals::herbivore_kg_km2(map);
     let kg = mean(r.months.iter().map(|m| {
-        herds::ALL_SPECIES
+        animals::ALL_SPECIES
             .iter()
+            .filter(|s| s.plant_share() >= 0.5)
             .map(|s| m.animals[*s as usize] * s.traits().kg)
             .sum::<f64>()
     })) / km2.max(1e-9);
-    let any_wild = herds::ALL_SPECIES
+    let any_wild = animals::ALL_SPECIES
         .iter()
         .any(|s| s.traits().belt.holds(r.latitude));
     out.push(Check {
