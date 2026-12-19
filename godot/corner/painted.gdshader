@@ -13,7 +13,10 @@ void vertex() {
 void fragment() {
 	vec3 p = floor(local_pos * 28.0) / 28.0;
 	float stroke = sin(p.x * 31.0 + p.z * 43.0 + 2.5*sin(p.y * 5.0));
-	ALBEDO = COLOR.rgb * (0.96 + 0.08 * step(0.1, stroke));
+	// Short, overlapping flecks catch the lit side of the leaf masses.
+	float fleck = sin(p.z * 28.0 - p.x * 13.0 + p.y * 43.0) + stroke;
+	float brush = smoothstep(0.55, 1.7, fleck);
+	ALBEDO = COLOR.rgb * mix(0.94 + 0.12 * step(0.1, stroke), 0.92 + 0.31 * brush, foliage);
 	NORMAL = normalize(outward);
 	ROUGHNESS = 1.0;
 }
@@ -22,7 +25,7 @@ void light() {
 	float sun = mix(w, floor(w*6.0+0.5)/6.0, 0.45) * ATTENUATION;
 	// Sky-facing leaves transmit sunlight from behind the crown.
 	float up = (mat3(INV_VIEW_MATRIX) * NORMAL).y;
-	float through = foliage * smoothstep(-0.1,0.85,up) * (0.53 + 0.47 * ATTENUATION);
-	DIFFUSE_LIGHT += (vec3(1.15,1.14,1.03)*sun + vec3(0.08,0.055,0.04)
-		+ vec3(0.58,0.64,0.31)*through) * LIGHT_COLOR / PI;
+	float through = foliage * smoothstep(-0.1,0.85,up) * (0.21 + 0.79 * ATTENUATION);
+	DIFFUSE_LIGHT += (vec3(1.08,1.06,1.0)*sun + vec3(0.08,0.055,0.04)
+		+ vec3(0.43,0.39,0.17)*through) * LIGHT_COLOR / PI;
 }

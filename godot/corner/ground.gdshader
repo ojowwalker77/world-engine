@@ -4,6 +4,7 @@ shader_type spatial;
 uniform bool painted = false;
 uniform bool scarp_surface = false;
 render_mode cull_back, specular_disabled;
+#define PAINTED_TURF
 #include "res://corner/look.gdshaderinc"
 #include "res://corner/pixel.gdshaderinc"
 
@@ -253,8 +254,8 @@ vec3 grass_top(vec3 c) {
 	base = mix(base, gold, smoothstep(0.55, 0.8, patch) * 0.55);
 	base = mix(base, deep_grass, smoothstep(0.42, 0.2, patch) * 0.5 + c.b * 0.35);
 	// The same clumps the blades standing here are drawn with (corner/tuft.gdshader).
-	if (painted) base = mix(base, mix(vec3(0.82,0.64,0.28),vec3(0.52,0.63,0.26),c.g),0.52);
-	vec3 col = base * grass_clump(wp.xz, painted ? 1.1 : 0.45);
+	if (painted) base = mix(base, mix(vec3(0.85,0.65,0.26),vec3(0.57,0.63,0.23),c.g),0.52);
+	vec3 col = base * (painted ? mix(0.86, 1.09, patch) : grass_clump(wp.xz, 0.45));
 	col *= n < 0.33 ? 1.0 - speck : (n < 0.8 ? 1.0 : 1.0 + speck * 0.85);
 	// Bare ground where the grass is thin: the sim's soil, or its rock where soil is thin,
 	// in the grain of its soil kind.

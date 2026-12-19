@@ -201,6 +201,7 @@ var live_flash: OmniLight3D
 var live_flood: Node3D             ## today's flood water, risen from below its level
 var live_flood_rise := 0.0         ## how far it rises, metres as drawn
 var live_flood_at := Vector3.ZERO  ## the middle of the flooded ground
+var lake_material: ShaderMaterial
 var live_plants: Array = []        ## [plant node, spring stiffness] for every tree and bush drawn
 var fps_label: Label
 var ui_scale := 1.0                  ## screen points to pixels, for the text and controls
@@ -597,12 +598,12 @@ func _relight() -> void:
 	var dir: Vector3 = light.key_dir
 	sun.basis = Basis.looking_at(-dir, Vector3.UP if absf(dir.y) < 0.999 else Vector3.FORWARD)
 	sun.light_color = light.key_colour
-	sun.light_energy = light.key_energy * (1.16 if painted else 1.0)
+	sun.light_energy = light.key_energy * (1.10 if painted else 1.0)
 	sun.visible = light.key_energy > 0.005
-	sun.shadow_blur = light.shadow_blur
-	sun.shadow_opacity = light.shadow_opacity * (0.90 if painted else 1.0)
+	sun.shadow_blur = light.shadow_blur * (1.6 if painted else 1.0)
+	sun.shadow_opacity = light.shadow_opacity * (0.83 if painted else 1.0)
 	env.ambient_light_color = light.sky_colour
-	env.ambient_light_energy = light.sky_energy
+	env.ambient_light_energy = light.sky_energy * (1.15 if painted else 1.0)
 	env.background_color = light.horizon
 	var g: Dictionary = light.grade
 	post.set_shader_parameter("lut", SkyLight.lut(g))
@@ -889,6 +890,8 @@ func _build_corner() -> void:
 	rng.seed = seed * 7919 + window.x * 131 + window.y
 	if not soil_only:
 		_build_trees(root, n, stands)
+		if painted and wet.has(1):
+			_reflect_trees()
 	_build_boulders(root, n, outcrop)
 	_build_springs(root, n, springs)
 	if not bare:
@@ -961,7 +964,11 @@ func _build_corner() -> void:
 		# the quarter turn no hill hides.
 		focus = focus * 0.35 + Vector3(0, _height_at(Vector3.ZERO), 0) * 0.65
 		if _mvp_land(n) and window == LAKE_WINDOW:
-			yaw_deg = 225.0
+			yaw_deg = 260.0 if painted else 225.0
+			if painted:
+				# Keep some meadow in front of the lake as the water recedes.
+				var water := _water_centre()
+				focus -= Vector3(water.x, 0, water.z) * 0.19
 		yaw_deg = _clear_yaw(yaw_deg)
 	_frame_block()
 	# Open on the corner whole, over the water if there is some (on a lone block, its widest
@@ -1828,9 +1835,30 @@ func _scarp_mesh(q: Quads) -> void:
 			q.nrm[start + 3] = normals[i + stride].slerp(n, 0.18)
 
 
+# Dry turf shares its corners. Keep the original column edges wherever
+# the four samples include a channel, an open bank or a ledge.
+func _turf_corners() -> PackedFloat32Array:
+	var corners := PackedFloat32Array()
+	if not painted or specimen != "" or not scarp_vertices.is_empty():
+		return corners
+	corners.resize((F + 1) * (F + 1))
+	corners.fill(NAN)
+	for z in range(1, F):
+		for x in range(1, F):
+			var i := z * F + x
+			if wet[i] | wet[i-1] | wet[i-F] | wet[i-F-1] | chan[i] | chan[i-1] | chan[i-F] | chan[i-F-1]:
+				continue
+			var lo := minf(minf(H[i], H[i-1]), minf(H[i-F], H[i-F-1]))
+			var hi := maxf(maxf(H[i], H[i-1]), maxf(H[i-F], H[i-F-1]))
+			if hi - lo < 0.3:
+				corners[z * (F + 1) + x] = (H[i] + H[i-1] + H[i-F] + H[i-F-1]) * 0.25
+	return corners
+
+
 func _build_ground(root: Node3D) -> void:
 	var q := Quads.new()
 	var falls_q := Quads.new()
+	var turf := _turf_corners()
 	var base := -LEDGE * 2.0 if not flat_plinth else -0.6
 	var dirs := [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]
 	var hc := C * 0.5
@@ -1857,6 +1885,14 @@ func _build_ground(root: Node3D) -> void:
 			var damp := maxf(near_water, marsh[i])
 			q.add(Vector3(p.x - hc, h, p.z - hc), Vector3(p.x + hc, h, p.z - hc), Vector3(p.x + hc, h, p.z + hc), Vector3(p.x - hc, h, p.z + hc),
 				Vector3.UP, Color(cover[i], green[i], damp, top_kind))
+			if not turf.is_empty() and top_kind == 0.0:
+				var j := z * (F + 1) + x
+				var start := q.v.size() - 4
+				var corner := 0
+				for idx in [j, j + 1, j + F + 2, j + F + 1]:
+					if not is_nan(turf[idx]):
+						q.v[start + corner].y = turf[idx]
+					corner += 1
 			for d in dirs:
 				var nx: int = x + d.x
 				var nz: int = z + d.y
@@ -1883,7 +1919,27 @@ func _build_ground(root: Node3D) -> void:
 				# A low step in soft ground (where no stones stand out) is the grass's own turf
 				# edge, not a rock face: it takes the top's cover, greenness and damp.
 				if (not edge or outside) and top_kind == 0.0 and h - hn <= 0.6:
-					q.add(a, b, Vector3(b.x, hn, b.z), Vector3(a.x, hn, a.z), nrm, Color(cover[i], green[i], damp, 0.15), Vector2(h, hn))
+					var lower_a := Vector3(a.x, hn, a.z)
+					var lower_b := Vector3(b.x, hn, b.z)
+					if not turf.is_empty() and not edge:
+						var ax: int = x + (1 + d.x + d.y) / 2
+						var az: int = z + (1 + d.y - d.x) / 2
+						var ta := turf[az * (F + 1) + ax]
+						var tb := turf[(az + d.x) * (F + 1) + ax - d.y]
+						if not is_nan(ta) and not is_nan(tb):
+							continue
+						if not is_nan(ta):
+							a.y = ta
+							lower_a.y = ta
+						if not is_nan(tb):
+							b.y = tb
+							lower_b.y = tb
+					# Use the non-degenerate triangle to choose the winding at a shared tip.
+					var face := Color(cover[i], green[i], damp, 0.15)
+					if b == lower_b:
+						q.add(lower_a, a, b, lower_b, nrm, face, Vector2(h, hn))
+					else:
+						q.add(a, b, lower_b, lower_a, nrm, face, Vector2(h, hn))
 				else:
 					for band in _bands(p, h, hn):
 						var bc: Color = band[2]
@@ -1991,6 +2047,38 @@ func _shore_distance(x: int, z: int) -> float:
 	return (bank_d[i] + bank_d[i - 1] + bank_d[i - F] + bank_d[i - F - 1]) * 0.25
 
 
+# Use the nearest stands as a low-cost reflection of the canopy. The
+# orthographic camera supplies the reflected ray when the player turns.
+func _reflect_trees() -> void:
+	var candidates := []
+	for pair in live_plants:
+		var plant: MeshInstance3D = pair[0]
+		var bounds := plant.mesh.get_aabb()
+		var radius := maxf(bounds.size.x, bounds.size.z) * 0.44
+		var centre := plant.transform * Vector3(bounds.get_center().x, bounds.end.y * 0.79, bounds.get_center().z)
+		var reach := bounds.size.y * 1.6 + radius
+		for j in range(1, 5):
+			var distance := reach * j * 0.25
+			var near_water := false
+			for k in 8:
+				var angle := TAU * k / 8
+				var sample := centre + Vector3(cos(angle), 0, sin(angle)) * distance
+				if absf(sample.x) < L * 0.5 and absf(sample.z) < L * 0.5 and _wet_at(sample):
+					near_water = true
+					break
+			if near_water:
+				candidates.append([distance / reach, Vector4(centre.x, centre.y, centre.z, radius)])
+				break
+	candidates.sort_custom(func(a, b): return a[0] < b[0])
+	var crowns := PackedVector4Array()
+	crowns.resize(32)
+	var count := mini(candidates.size(), crowns.size())
+	for i in count:
+		crowns[i] = candidates[i][1]
+	lake_material.set_shader_parameter("crowns", crowns)
+	lake_material.set_shader_parameter("crown_count", count)
+
+
 func _build_water(root: Node3D, hs := PackedFloat32Array(), speeds := PackedFloat32Array(),
 		depths := PackedFloat32Array()) -> void:
 	var field := _current_field(hs, speeds)
@@ -2048,6 +2136,7 @@ func _build_water(root: Node3D, hs := PackedFloat32Array(), speeds := PackedFloa
 	var mi := MeshInstance3D.new()
 	mi.mesh = q.mesh()
 	mi.material_override = _mat("res://corner/water.gdshader")
+	lake_material = mi.material_override
 	if brine_img != null:
 		# The salt the sim worked out for this water, per cell: fresh, jade soda water, red brine.
 		var wm: ShaderMaterial = mi.material_override
@@ -2531,8 +2620,12 @@ func _place_stone(root: Node3D, vox: Dictionary, p: Vector3) -> void:
 	for k in vox:
 		bounds = bounds.expand(Vector3(k) * VOX)
 	var scale := bounds.size * 0.5 + Vector3.ONE * VOX * 0.5
-	var xf := Transform3D(Basis(Vector3.UP, p.x + p.z) * Basis.from_scale(scale), p + bounds.get_center())
-	_multimesh(root, Painted.new().stone(), [xf], [_img_at(rock_img, p).lerp(Color("93887a"), 0.54)], true, PAINT_MAT)
+	var centre := p + bounds.get_center()
+	if _wet_at(p):
+		# Seat the stone in the lake bed and darken its wet surface.
+		centre.y -= scale.y * 0.46
+	var xf := Transform3D(Basis(Vector3.UP, p.x + p.z) * Basis.from_scale(scale), centre)
+	_multimesh(root, Painted.new().stone(), [xf], [_img_at(rock_img, p).lerp(Color("52645a") if _wet_at(p) else Color("93887a"), 0.64)], true, PAINT_MAT)
 
 
 # Loose rock collects on a shelf, not halfway down an uninterrupted face.
@@ -2823,7 +2916,7 @@ func _build_scatter(root: Node3D, grass: PackedFloat32Array, rock := PackedFloat
 				var c: Color = STONES[rng.randi() % 3]
 				if painted:
 					var t: Transform3D = pebble_xf[-1]
-					t.basis = Basis(Vector3.UP, 6.28 * s * 10.0) * t.basis.scaled(Vector3(3.6, 3.5, 3.0))
+					t.basis = Basis(Vector3.UP, 6.28 * s * 10.0) * t.basis.scaled(Vector3(2.5, 2.1, 2.3))
 					pebble_xf[-1] = t
 					c = c.lerp(_img_at(rock_img, p), 0.24)
 				pebble_c.append(c)
@@ -2857,7 +2950,7 @@ func _build_scatter(root: Node3D, grass: PackedFloat32Array, rock := PackedFloat
 				if bc > 0:
 					blade = blade.lerp(CHAR, 0.92 if bc == 255 else 0.92 * (1.0 - bc / 240.0))
 				for _k in per:
-					var w := rng.randf_range(0.07, 0.1)
+					var w := rng.randf_range(0.07, 0.1) * (1.6 if painted else 1.0)
 					var tall := height * rng.randf_range(0.93, 1.07)
 					var q := p + Vector3(rng.randf_range(-0.12, 0.12), h + tall * 0.5, rng.randf_range(-0.12, 0.12))
 					tuft_xf.append(Transform3D(Basis.from_scale(Vector3(w, tall, w)), q))
@@ -2874,10 +2967,18 @@ func _build_scatter(root: Node3D, grass: PackedFloat32Array, rock := PackedFloat
 				var fy := rng.randf_range(0.14, 0.26)
 				if painted:
 					fy += 0.28 * cv * exposed
-					s *= 1.25
+					s *= 1.42
 				flower_xf.append(Transform3D(Basis.from_scale(Vector3(s, s, s)), p + Vector3(rng.randf_range(-0.1, 0.1), h + fy, rng.randf_range(-0.1, 0.1))))
 				flower_s.append(Color(fy, fy, 0.8, 1.0))
 				flower_c.append(petals[kind] * (0.9 + 0.2 * rng.randf()))
+				if painted and drift > 0.34 and room > 0.5:
+					# A smaller flower on the same tuft, leaning out of its shade.
+					var head: Transform3D = flower_xf[-1]
+					head.basis = head.basis.scaled(Vector3.ONE * 0.67)
+					head.origin += Vector3(cos(i), -0.32, sin(i)) * s * 1.25
+					flower_xf.append(head)
+					flower_s.append(Color(fy - s * 0.4, fy, 0.8, 1.0))
+					flower_c.append(petals[kind].lerp(Color("fff6d4"), 0.40))
 	var reed_shader := "res://corner/tuft.gdshader" if painted else "res://corner/voxel.gdshader"
 	var blades: Mesh = Painted.new().blades() if painted else box
 	_multimesh(root, blades, tuft_xf, tuft_c, false, "res://corner/tuft.gdshader", tuft_s)
@@ -4197,7 +4298,7 @@ func _ground_and_water_from_levels(raw: PackedFloat32Array, tier: PackedInt32Arr
 		for x in F:
 			var i := z * F + x
 			var rock := _bilerp(rocky_s, x, z) > 0.5
-			H[i] = tier[i] * LEDGE if rock else snappedf(raw[i], STEP)
+			H[i] = tier[i] * LEDGE if rock else snappedf(raw[i], 0.055 if painted else STEP)
 			# The water surface: a blend of the neighbouring water cells' surfaces only.
 			var fx := (x + 0.5) / SUB + 1.0 - 0.5
 			var fz := (z + 0.5) / SUB + 1.0 - 0.5

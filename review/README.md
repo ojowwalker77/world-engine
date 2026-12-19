@@ -1,6 +1,6 @@
 # Seed 85 · Rift floor
 
-The lake and the fault scarp are on the same 136 × 136 map on day 540. Both columns use the same simulation inputs and camera positions. The number and arrangement of individual plants can vary because the renderers sample each stand differently.
+The lake and the fault scarp are on the same 136 × 136 map on day 540. The comparison tables use the same simulation inputs and camera positions in each row. The number and arrangement of individual plants can vary because the renderers sample each stand differently.
 
 | Camera | Classic | Painted |
 | --- | --- | --- |
@@ -8,9 +8,24 @@ The lake and the fault scarp are on the same 136 × 136 map on day 540. Both col
 | Looking through the fever trees | ![Classic grove](grove-before.png) | ![Painted grove](grove-after.png) |
 | Western scarp | ![Classic scarp](scarp-before.png) | ![Painted scarp](scarp-after.png) |
 
-Run `./scripts/valley.sh --corner` for the opening shoreline. Turn the camera one quarter for the grove. Press V to visit the scarp and again to return. For the classic comparison run `./scripts/valley.sh --corner -- --classic`.
+Run `./scripts/valley.sh --corner` for the opening shoreline. Press V to visit the scarp and again to return. For the classic comparison run `./scripts/valley.sh --corner -- --classic`.
 
 The opening camera frames the southern shore at cell (67, 105). The simulation determines the lake boundary. The scarp camera finds the steepest patch along the fault. At wide angles the transition to the coarse terrain is still visible.
+
+## Southern shore · painted terrain
+
+![Shore comparison](shore/comparison.jpg)
+
+The new opening view faces 260° and looks slightly farther inland. The two pairs below keep the earlier camera for comparison. The same stands supply the species, crown width, height and seasonal leaf cover. The renderer estimates reflections from the bounds of up to 32 nearby plants.
+
+![Opening view](shore/opening.png)
+
+| View | Earlier painted shore | Updated painted shore |
+| --- | --- | --- |
+| Lake at 225° | ![Earlier shore](shore/lake-before.png) | ![Current shore](lake-after.png) |
+| Grove at 315° | ![Earlier grove](shore/grove-before.png) | ![Current grove](grove-after.png) |
+
+[Six camera angles from an earlier pass](shore/angles.jpg) · [Closer view](shore/detail.png) · [Quarter turn from the opening](shore/turn.png)
 
 ## Western scarp · painted terrain
 

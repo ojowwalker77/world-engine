@@ -62,7 +62,7 @@ func _wood(path: Array, radii: Array, sides: int) -> void:
 			var ridge := 0.5 + 0.5 * cos(i * 2.6)
 			var bark := Color("342532").lerp(Color("a86b3d"), ridge)
 			if pale_bark:
-				bark = Color("645234").lerp(Color("d3bf75"), ridge)
+				bark = Color("503729").lerp(Color("b59658"), ridge)
 			_point(path[j] + n * radii[j] * (0.87 + 0.21 * ridge), n, bark)
 			if j > 0:
 				var a := base + j * sides + i
@@ -78,22 +78,24 @@ func _spray(c: Vector3, extent: Vector3, tint: Color, detail: int) -> void:
 		var y := j * 0.5 - 1.0
 		for i in sides:
 			var n := _radial(TAU * i / sides + 0.37 * j) * sqrt(1.0 - y*y) + Vector3.UP * y
-			var col := Color("163c34").lerp(tint, clampf(0.29 + y * 0.51, 0, 1))
-			_point(c + n * extent * rng.randf_range(0.64, 1.01), n, col, true)
+			var col := Color("163c34").lerp(tint, clampf(0.18 + y * 0.48, 0, 1))
+			_point(c + n * extent * rng.randf_range(0.54, 0.87), n, col, true)
 			if j > 0:
 				var a := start + j * sides + i
 				var b := start + j * sides + (i + 1) % sides
 				_quad(a - sides, b - sides, b, a)
 	for i in detail:
-		var y := rng.randf_range(-0.65, 1.0)
+		# Space sprays around the crown with a golden-angle spiral. A little
+		# jitter keeps neighbouring fans from lining up in rows.
+		var y := lerpf(-0.78, 1.0, (i + rng.randf()) / detail)
 		var d := _radial(i * 2.4)
 		var n := d * sqrt(1.0 - y*y) + Vector3.UP * y
-		var p := c + n * extent * rng.randf_range(0.90, 1.26)
-		var w := extent.x * rng.randf_range(0.11, 0.23)
+		var p := c + n * extent * rng.randf_range(0.77, 1.12)
+		var w := extent.x * rng.randf_range(0.14, 0.25)
 		var side := d.cross(Vector3.UP) * w
 		var tip := (d + Vector3.UP * rng.randf_range(-0.46, 0.62)) * w
-		var col := Color("164838").lerp(tint, clampf(0.56 + y * 0.67, 0, 1))
-		var normal := (n + Vector3.UP * 0.55).normalized()
+		var col := Color("164838").lerp(tint, clampf(0.48 + y * 0.72, 0, 1))
+		var normal := (n + Vector3.UP * 0.32).normalized()
 		var k := points.size()
 		_point(p - tip, normal, col * 0.74, true)
 		_point(p + side, normal, col, true)
@@ -111,45 +113,69 @@ func plant(kind: String, size: Vector2, leaf: Vector2, key: int, bush := false) 
 	pale_bark = fever
 	var tint := Color("ffda39") if not willow else Color("91bd54")
 	if thorn:
-		tint = Color("c6be52")
+		tint = Color("9caa37")
 	elif fever:
-		tint = Color("cfda68")
+		tint = Color("bfbd37")
 	elif bush:
 		tint = Color("9eb45a")
 	if leaf.y > 0.5:
 		tint = Color("e38632")
 	var lean := _radial(rng.randf() * TAU) * r
 	if fever:
-		lean *= 0.33
-	var fork := lean * 0.33 + Vector3.UP * h * (0.16 if bush else (0.56 if fever else 0.34))
-	var girth := h * (0.026 if fever else 0.045)
+		lean *= 0.68
+	var fork_height := 0.16 if bush else (0.39 if fever else 0.34)
 	if not bush:
-		var bend := lean.cross(Vector3.UP) * 0.14
+		fork_height += rng.randf_range(-0.04, 0.08)
+	var fork := lean * 0.33 + Vector3.UP * h * fork_height
+	var girth := h * (0.033 if fever else 0.045)
+	var shoulder := fork
+	if not bush:
+		var bend := lean.cross(Vector3.UP) * rng.randf_range(0.10, 0.29)
+		shoulder = Vector3.UP*h*(fork_height*0.72) + lean*0.18 + bend
 		_wood([Vector3.DOWN * 0.08, Vector3.UP*h*0.09 + lean*0.06,
 			Vector3.UP*h*0.19 + lean*0.11 + bend*0.63,
-			Vector3.UP*h*0.29 + lean*0.18 + bend, fork],
+			shoulder, fork],
 			[girth*1.8, girth, girth*0.91, girth*0.78, girth*0.7], 11)
 		for i in 6:
 			var d := _radial(i * 1.047 + rng.randf() * 0.45) * girth
-			_wood([Vector3.UP*girth*2.2, d*1.4+Vector3.UP*girth*0.46, d*3.8-Vector3.UP*0.07],
-				[girth*0.61, girth*0.48, girth*0.06], 6)
+			var root := d * (3.8 + 1.35 * sin(i * 4.1 + lean.x))
+			var knuckle := root * 0.60 + d.cross(Vector3.UP) * 0.57
+			_wood([Vector3.UP*girth*2.2, d*1.4+Vector3.UP*girth*0.46,
+				knuckle+Vector3.UP*girth*0.21, root-Vector3.UP*0.09],
+				[girth*0.71, girth*0.51, girth*0.24, girth*0.06], 6)
 	# Stretch the crown along its lean. Vary the height of each fork with
 	# its reach so the longest limbs sweep out below the crown.
 	var arms := 4 if bush else 7
 	var phase := rng.randf() * TAU
+	var leader := fork
+	if not bush:
+		leader += Vector3.UP * h * 0.15 + _radial(phase) * r * 0.27
+		_wood([fork, fork.lerp(leader, 0.48) + lean*0.12, leader],
+			[girth*0.72, girth*0.58, girth*0.39], 9)
 	for i in arms:
 		var d := _radial(phase + i * 2.4 + rng.randf_range(-0.25, 0.25))
 		var side := d.cross(Vector3.UP)
 		var reach := sqrt(float(i) / arms) * rng.randf_range(0.78, 1.03)
-		var top := 0.88 - reach * 0.10 + rng.randf_range(-0.04, 0.04)
+		var top := 0.88 - reach * 0.16 + rng.randf_range(-0.04, 0.04)
 		if thorn:
 			top = 0.91 - reach * 0.044 + rng.randf_range(-0.02, 0.02)
 		var along := lean.normalized()
 		var sweep := d + along * d.dot(along) * (0.0 if bush else 0.32)
 		var end := sweep * r * reach + Vector3.UP * h * top + lean * 0.19
-		var elbow := fork.lerp(end, 0.65) + side * r * 0.12 - Vector3.UP * h * 0.074
-		var crook := fork.lerp(elbow, 0.46) - side * r * 0.046
-		_wood([fork, crook, elbow, end], [girth*0.64, girth*0.52, girth*0.34, girth*0.09], 7)
+		# The highest branches share a leader. Longer, lower arms split
+		# off the trunk between the shoulder and the first fork.
+		var joint := fork
+		if not bush:
+			joint = leader if i < 2 else shoulder.lerp(fork, float(arms-i) / (arms-2))
+		var elbow := joint.lerp(end, 0.59) + side * r * 0.18 - Vector3.UP * h * 0.074
+		var crook := joint.lerp(elbow, 0.46) - side * r * rng.randf_range(0.02, 0.10)
+		# Short lateral twigs branch from the actual bend of the limb.
+		if not bush and reach > 0.55:
+			var spur := crook.lerp(elbow, 0.72) - side * r * 0.20
+			_wood([crook, spur, spur + d*r*0.14 + Vector3.UP*h*0.055],
+				[girth*0.25, girth*0.12, girth*0.012], 5)
+		var limb := girth * (0.66 + reach * 0.36)
+		_wood([joint, crook, elbow, end], [limb*0.59, limb*0.48, limb*0.29, limb*0.08], 7)
 		for j in (2 if bush else 4):
 			var tip := end + side * r * (j - 1.5) * 0.17 + Vector3.UP * h * rng.randf_range(-0.048, 0.04)
 			if j == 1:
@@ -160,12 +186,13 @@ func plant(kind: String, size: Vector2, leaf: Vector2, key: int, bush := false) 
 				tip.y -= h * 0.08
 			_wood([elbow, elbow.lerp(tip, 0.57) - d*r*0.055, tip], [girth*0.23, girth*0.14, girth*0.035], 4)
 			if rng.randf() < leaf.x:
-				var extent := Vector3(r*0.27, h*(0.27 if bush else 0.046), r*0.23)
+				var extent := Vector3(r*0.27, h*(0.27 if bush else 0.064), r*0.23)
+				extent *= Vector3(rng.randf_range(0.86,1.22), rng.randf_range(0.65,1.1), rng.randf_range(0.84,1.14))
 				if thorn:
 					extent.y *= 0.63
 				if willow:
 					extent.y *= 2.4
-				var sun := clampf((tip.y / maxf(h, 0.01) - 0.60) * 3.8, 0.0, 1.0)
+				var sun := clampf((tip.y / maxf(h, 0.01) - 0.60) * 3.3, 0.0, 1.0)
 				var colour := Color("387333").lerp(tint, sun) * rng.randf_range(0.85, 1.09)
 				_spray(tip, extent, colour, 12 if bush else 58)
 	return _finish()
