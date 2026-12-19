@@ -905,7 +905,10 @@ fn north_shore_trout_winter_in_the_brook_and_perch_and_pike_in_the_deep_lake() {
             .map(|i| f.fish[i][k as usize])
             .sum()
     };
-    assert!(still(fish::Fish::Perch) > 0.0, "no perch through the winter");
+    assert!(
+        still(fish::Fish::Perch) > 0.0,
+        "no perch through the winter"
+    );
     assert!(still(fish::Fish::Pike) > 0.0, "no pike through the winter");
 }
 
