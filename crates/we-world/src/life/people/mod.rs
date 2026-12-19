@@ -1,0 +1,12 @@
+//! People: human bodies, and nothing that decides for them.
+//!
+//! A person is a body ([`body`]) with a make-up it was born with ([`build`]). The body keeps
+//! itself alive the way a real one does (burning food, losing water, holding its warmth,
+//! needing sleep) and says what it feels and what it can still do. Where it goes, what it eats
+//! and when it lies down are for whatever drives it.
+
+pub mod body;
+pub mod build;
+
+pub use body::{Act, Body, Death, Exposure, Feel};
+pub use build::Build;

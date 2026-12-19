@@ -26,6 +26,9 @@
 //! `--years N`, measures what the sim made and ranks the seeds (`--jobs N` at a time, default 2);
 //! see `seeds.rs`.
 //!
+//! `--people DIR` lives human bodies through a year of the land's weather and checks what it
+//! costs them against real people (`--check` fails the run on a miss); see `people.rs`.
+//!
 //! `--dice N` rolls other dice on the same land: the land stays as `--seed` made it, the
 //! weather, plants and animals take another course. `--spread DIR --runs N` lives the land N
 //! times with dice 0 to N-1 for `--years` and measures how different the worlds turn out
@@ -47,6 +50,7 @@ use we_world::weather::{Weather, WeatherBias, WeatherPlugin};
 mod emergence;
 mod health;
 mod map;
+mod people;
 mod report;
 mod seeds;
 mod sound;
@@ -74,6 +78,7 @@ struct Args {
     replay: Option<String>,
     sound: Option<String>,
     report: Option<String>,
+    people: Option<String>,
     years: u32,
     cut: Vec<String>,
     check: bool,
@@ -107,6 +112,7 @@ fn parse() -> Result<Args, String> {
         replay: None,
         sound: None,
         report: None,
+        people: None,
         years: 30,
         cut: Vec::new(),
         check: false,
@@ -145,6 +151,7 @@ fn parse() -> Result<Args, String> {
             "--replay" => a.replay = Some(val()?),
             "--sound" => a.sound = Some(val()?),
             "--report" => a.report = Some(val()?),
+            "--people" => a.people = Some(val()?),
             "--check" => a.check = true,
             "--bodies" => {
                 print!("{}", we_world::life::animals::body::table());
@@ -180,7 +187,7 @@ fn parse() -> Result<Args, String> {
             "--years" => a.years = val()?.parse().map_err(|e| format!("--years: {e}"))?,
             "-h" | "--help" => {
                 return Err("usage: we-headless [--seed N] [--ticks N] [--drifters N] \
-                            [--land N] [--valley] [--rift] [--rift-floor] [--rift-shore] [--north-shore] [--plants YEARS] [--latitude DEG] [--upstream HA] [--map DIR] [--windows DIR [--window-m M] [--mark X,Y]] [--record FILE] [--replay FILE] [--sound DIR] [--report DIR [--years N] [--check] [--cut animals|fire|nutrients|deadwood|seeds]..] [--seeds A..B --survey DIR [--jobs N]] [--dice N] [--spread DIR [--runs N] [--years N] [--jobs N]] [--bodies]"
+                            [--land N] [--valley] [--rift] [--rift-floor] [--rift-shore] [--north-shore] [--plants YEARS] [--latitude DEG] [--upstream HA] [--map DIR] [--windows DIR [--window-m M] [--mark X,Y]] [--record FILE] [--replay FILE] [--sound DIR] [--report DIR [--years N] [--check] [--cut animals|fire|nutrients|deadwood|seeds]..] [--seeds A..B --survey DIR [--jobs N]] [--dice N] [--spread DIR [--runs N] [--years N] [--jobs N]] [--bodies] [--people DIR [--check]]"
                     .into());
             }
             other => return Err(format!("unknown argument {other}")),
@@ -319,6 +326,40 @@ fn main() -> ExitCode {
         let mut sim = build_rolled(log.header.seed, log.header.dice, &args);
         if let Err(e) = sim.replay(&log) {
             eprintln!("replay failed: {e}");
+            return ExitCode::FAILURE;
+        }
+        sim
+    } else if let Some(dir) = &args.people {
+        if args.land == 0 {
+            eprintln!("--people needs a land (--land N)");
+            return ExitCode::from(2);
+        }
+        let mut sim = build(args.seed, &args);
+        let b = people::bench(&mut sim, land_name(&args));
+        let checks = people::checks(&b);
+        if let Err(e) = people::write(dir, &b, &checks) {
+            eprintln!("{dir}: {e}");
+            return ExitCode::FAILURE;
+        }
+        println!("people    {dir}/report.md");
+        for c in &checks {
+            let mark = if c.skipped.is_some() {
+                "skip"
+            } else if c.pass() {
+                "ok"
+            } else {
+                "FAIL"
+            };
+            println!(
+                "  {mark:<5} {:<28} {:.2} {} ({} to {})",
+                c.name, c.value, c.unit, c.low, c.high
+            );
+        }
+        let (failed, _) = health::verdict(&checks);
+        if args.check && !failed.is_empty() {
+            for c in failed {
+                eprintln!("people: {} is out of its real range", c.name);
+            }
             return ExitCode::FAILURE;
         }
         sim

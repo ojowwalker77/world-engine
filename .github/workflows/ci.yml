@@ -46,6 +46,8 @@ jobs:
         run: cargo run --release -p we-headless -- --rift-floor --land 136 --seeds 1..3 --years 1 --survey sim-health/seeds
       - name: Spread (the same land with other dice, two short runs; the full ten runs are nightly)
         run: cargo run --release -p we-headless -- --rift-floor --land 136 --seed 85 --runs 2 --years 2 --spread sim-health/spread
+      - name: People (human bodies through a year of north-shore weather, against real ranges)
+        run: cargo run --release -p we-headless -- --north-shore --land 48 --seed 5 --people sim-health/people --check
       - uses: actions/upload-artifact@v4
         if: always()
         with:
