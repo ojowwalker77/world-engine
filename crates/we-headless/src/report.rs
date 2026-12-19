@@ -333,7 +333,13 @@ pub fn warnings(r: &Report) -> Vec<Warning> {
             .sum();
         let born: u32 = sum_tally(r, name, What::Born);
         let present = y.iter().any(|&v| v > 0.0) || seen > 0 || born > 0;
-        if t.belt.holds(r.latitude) && !present {
+        // Crocodiles and flamingos live only where the land's own water holds their food:
+        // where it feeds less than their smallest group, none are expected.
+        let needs_water = t.aquatic || t.algae > 0.0;
+        if t.belt.holds(r.latitude)
+            && !present
+            && (!needs_water || r.regional[s] >= t.group.0 as f64)
+        {
             warn(
                 name,
                 format!(

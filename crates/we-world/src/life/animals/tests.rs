@@ -118,7 +118,14 @@ fn grazing_crops_the_grass_under_each_animal() {
     p.cover[Kind::Grass as usize][i] = FULL;
     let before = p.get(Kind::Grass, i);
     let mut touched = Vec::new();
-    let got = graze(&h, &mut p, &z, 1.0, &mut touched);
+    let got = graze(
+        &h,
+        &mut p,
+        &mut Fields::new(h.n * h.n),
+        &z,
+        1.0,
+        &mut touched,
+    );
     assert!(got > 0.0);
     assert!(p.get(Kind::Grass, i) < before);
 }
@@ -166,7 +173,14 @@ fn elephants_break_grown_trees_gazelles_only_reach_saplings() {
         };
         let mut touched = Vec::new();
         for _ in 0..6 {
-            graze(&h, &mut p, &an, 1.0, &mut touched);
+            graze(
+                &h,
+                &mut p,
+                &mut Fields::new(h.n * h.n),
+                &an,
+                1.0,
+                &mut touched,
+            );
         }
         FULL / 2 - p.get(Kind::Acacia, i)
     };
@@ -508,4 +522,171 @@ fn balance() {
     }
     let grass1 = s.world().resource::<Plants>().count(Kind::Grass, 1);
     println!("grass cells {grass0} -> {grass1}");
+}
+
+/// Make a square of water `r` cells from the middle, `cm` deep and `salt` tenths of g/L, all
+/// year, and let the animals see the new water.
+fn lake(sim: &mut Sim<NoGame>, r: usize, cm: u16, salt: u16) -> Vec<usize> {
+    let mut cells = Vec::new();
+    {
+        let mut land = sim.world_mut().resource_mut::<Land>();
+        let n = land.size();
+        let mid = n / 2;
+        for y in mid - r..=mid + r {
+            for x in mid - r..=mid + r {
+                let i = y * n + x;
+                for m in 0..12 {
+                    land.water.level[i][m] = cm;
+                    land.water.salinity[i][m] = salt;
+                }
+                cells.push(i);
+            }
+        }
+    }
+    sim.world_mut().resource_mut::<Animals>().month = u32::MAX;
+    cells
+}
+
+#[test]
+fn termites_keep_to_dry_ground_and_fish_to_lasting_water() {
+    let s = rift(3);
+    let land = s.world().resource::<Land>();
+    let f = &s.world().resource::<Animals>().fields;
+    let n = land.size() * land.size();
+    assert!(f.termites.iter().any(|&t| t > 0.3), "no colonies anywhere");
+    for i in 0..n {
+        if land.water.level[i].iter().any(|&l| l > 0) {
+            assert_eq!(f.termites[i], 0.0, "colonies under water at {i}");
+        }
+        if f.fish[i] > 0.0 {
+            assert!(
+                land.water.level[i]
+                    .iter()
+                    .all(|&l| l >= fields::FISH_DEPTH_CM)
+            );
+        }
+    }
+}
+
+#[test]
+fn fish_die_stranded_when_their_water_dries() {
+    let mut s = rift(3);
+    let cells = lake(&mut s, 3, 60, 10);
+    {
+        let mut a = s.world_mut().resource_mut::<Animals>();
+        for &i in &cells {
+            a.fields.fish[i] = 0.02;
+        }
+    }
+    s.run(24 * 5);
+    let alive: f32 = cells
+        .iter()
+        .map(|&i| s.world().resource::<Animals>().fields.fish[i])
+        .sum();
+    assert!(alive > 0.0);
+    lake(&mut s, 3, 0, 10);
+    s.run(24);
+    let a = s.world().resource::<Animals>();
+    assert!(cells.iter().all(|&i| a.fields.fish[i] == 0.0));
+    assert!(a.fields.stranded_kg > 0.0 || a.yesterday_events.is_empty());
+}
+
+#[test]
+fn flamingos_fly_to_soda_water_and_filter_its_bloom() {
+    let mut s = rift(3);
+    // Soda water, 40 cm deep and 50 g/L: a bloom in a few weeks.
+    let cells = lake(&mut s, 4, 40, 500);
+    s.run(24 * 30);
+    let bloom = |s: &Sim<NoGame>| -> f32 {
+        let a = s.world().resource::<Animals>();
+        cells
+            .iter()
+            .map(|&i| fields::bloom(a.fields.algae[i]))
+            .sum()
+    };
+    let before = bloom(&s);
+    assert!(before > 0.0, "no bloom");
+    let side = s.world().resource::<Land>().size() as f32 * 4.0;
+    let gid = put(&mut s, Species::Flamingo, 200, -side / 2.0 + 2.0, 0.0);
+    s.run(24 * 3);
+    let a = s.world().resource::<Animals>();
+    let g = a.group(gid).expect("flamingos gone");
+    let land = s.world().resource::<Land>();
+    let n = land.size();
+    let at = ((g.y / 4.0) as usize) * n + (g.x / 4.0) as usize;
+    assert!(cells.contains(&at), "flamingos not on the soda water");
+    let fed: f32 = a
+        .list
+        .iter()
+        .filter(|x| x.group == gid)
+        .map(|x| x.condition())
+        .sum::<f32>()
+        / 200.0;
+    assert!(fed > 0.3, "flamingos starving: {fed}");
+}
+
+#[test]
+fn a_crocodile_keeps_to_deep_water_and_lives_on_its_fish() {
+    let mut s = rift(3);
+    let cells = lake(&mut s, 4, 150, 10);
+    {
+        let mut a = s.world_mut().resource_mut::<Animals>();
+        for &i in &cells {
+            a.fields.fish[i] = 0.02;
+        }
+    }
+    let gid = put(&mut s, Species::Crocodile, 1, 0.0, 0.0);
+    let start = s.world().resource::<Animals>().fields.fish_kg(16.0);
+    let n = s.world().resource::<Land>().size();
+    for _ in 0..24 * 10 {
+        s.run(1);
+        let a = s.world().resource::<Animals>();
+        let g = a.group(gid).expect("crocodile gone");
+        let at = ((g.y / 4.0) as usize) * n + (g.x / 4.0) as usize;
+        assert!(
+            cells.contains(&at),
+            "crocodile left the water: {:?} on day {}",
+            g.doing,
+            s.world().resource::<Weather>().day
+        );
+    }
+    let a = s.world().resource::<Animals>();
+    assert!(a.fields.fish_kg(16.0) < start + 5.0, "it never ate");
+    let croc = a.list.iter().find(|x| x.group == gid).unwrap();
+    assert!(croc.condition() > 0.5);
+}
+
+#[test]
+fn a_crocodile_strikes_only_at_the_waters_edge() {
+    let mut s = rift(3);
+    let cells = lake(&mut s, 4, 150, 10);
+    put(&mut s, Species::Crocodile, 2, 0.0, 0.0);
+    // Impala come to drink at the lake; others graze well back from it.
+    put(&mut s, Species::Impala, 20, 20.0, 0.0);
+    put(&mut s, Species::Impala, 20, -100.0, -100.0);
+    let n = s.world().resource::<Land>().size();
+    let mut strikes = 0;
+    for _ in 0..20 {
+        s.run(24);
+        let a = s.world().resource::<Animals>();
+        for e in &a.yesterday_events {
+            if let AnimalEvent::Hunted {
+                hunter: Species::Crocodile,
+                ..
+            } = e
+            {
+                strikes += 1;
+            }
+        }
+        // Whatever they killed lies at the water's edge.
+        for c in &a.carcasses {
+            let (cx, cy) = ((c.x / 4.0) as i32, (c.y / 4.0) as i32);
+            let near = cells.iter().any(|&i| {
+                let (x, y) = ((i % n) as i32, (i / n) as i32);
+                (x - cx).abs() <= 1 && (y - cy).abs() <= 1
+            });
+            assert!(near, "a kill away from the water");
+        }
+    }
+    assert!(strikes > 0, "the crocodiles never struck");
 }
