@@ -695,3 +695,43 @@ fn a_crocodile_strikes_only_at_the_waters_edge() {
     }
     assert!(strikes > 0, "the crocodiles never struck");
 }
+
+#[test]
+fn termites_carry_what_they_eat_home_and_their_mounds_grow_rich() {
+    let s = rift(3);
+    let land = s.world().resource::<Land>();
+    let (n, cell_m) = (land.size(), land.config.cell_m as f32);
+    let a = s.world().resource::<Animals>();
+    let f = &a.fields;
+    assert!(!f.mounds.is_empty(), "no termite mounds on the rift floor");
+    // Colonies keep each other off: no two mounds closer than 60 m.
+    for (k, m) in f.mounds.iter().enumerate() {
+        for o in &f.mounds[k + 1..] {
+            let (a, b) = (m[0] as usize, o[0] as usize);
+            let dx = (a % n) as f32 - (b % n) as f32;
+            let dy = (a / n) as f32 - (b / n) as f32;
+            let d = (dx * dx + dy * dy).sqrt() * cell_m;
+            assert!(d >= 59.9, "mounds {d:.0} m apart");
+        }
+    }
+    // The world opened settled, so the mounds already hold what their termites brought home.
+    let p = s.world().resource::<Plants>();
+    let (mut on, mut on_n, mut around, mut around_n) = (0.0, 0, 0.0, 0);
+    for i in 0..n * n {
+        if f.home[i] == fields::NO_MOUND {
+            continue;
+        }
+        if f.on_mound(i) {
+            on += p.rich[i] as f64;
+            on_n += 1;
+        } else {
+            around += p.rich[i] as f64;
+            around_n += 1;
+        }
+    }
+    let (on, around) = (on / on_n as f64, around / around_n.max(1) as f64);
+    assert!(
+        on > around * 3.0,
+        "mounds {on:.2} g N per m², around them {around:.2}"
+    );
+}

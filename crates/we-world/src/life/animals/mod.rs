@@ -770,14 +770,12 @@ impl Plugin for AnimalsPlugin {
         let mut rng = rng;
         let (eaters, land_ha) = (animals.regional, land_ha(land));
         let mut start = Rng::from_seed(rng.next_u64());
-        let termites = animals.fields.termites.clone();
+        let (fields, cell_m2) = (animals.fields.clone(), (land.config.cell_m as f64).powi(2));
         plants::settle(world, SETTLE_YEARS, &mut start, |p, month| {
             if month % SETTLE_MONTHS == SETTLE_MONTHS - 1 {
                 country_grazes(p, &eaters, land_ha, SETTLE_MONTHS)
             }
-            for (i, &t) in termites.iter().enumerate() {
-                fields::eat_wood(t, p, i, DAYS_PER_MONTH);
-            }
+            fields::termites_month(&fields, p, cell_m2, DAYS_PER_MONTH);
         });
         let land = world.resource::<Land>();
         refresh(&mut animals, land, &world.resource::<Plants>().clone(), 0);

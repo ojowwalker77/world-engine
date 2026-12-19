@@ -124,6 +124,20 @@ pub fn checks(r: &Report) -> Vec<Check> {
             .then(|| format!("{map:.0} mm of rain is outside the 300 to 900 mm the range is for")),
     });
 
+    // Termite mounds are fertile islands: the leaves on and by them carry more protein.
+    let on = mean(r.months.iter().map(|m| m.mound.browse_protein));
+    let off = mean(r.months.iter().map(|m| m.around_mound.browse_protein));
+    out.push(Check {
+        name: "termite mounds",
+        what: "more protein in the leaves on termite mounds than around them".into(),
+        value: (on / off.max(1e-9) - 1.0) * 100.0,
+        low: 0.0,
+        high: 60.0,
+        unit: "% more",
+        source: "Pringle et al. 2010 (PLoS Biology 8:e1000377): at Mpala, Kenya, mound soils hold 70% more nitrogen and 84% more phosphorus than the soil off them, and tree leaves within 5 m of a mound 19% more nitrogen",
+        skipped: (r.mounds_ha == 0.0).then(|| "no termite mounds on this land".to_string()),
+    });
+
     // Woody cover can't pass what the rain allows, where the rain is all the water there is.
     let woody = mean(r.months.iter().map(|m| m.rainfed_woody_pct));
     let woody_max = (0.14 * map - 14.2).clamp(0.0, 100.0);
