@@ -1,0 +1,82 @@
+[
+  {
+    "high": 115.0,
+    "low": 85.0,
+    "name": "rain",
+    "status": "ok",
+    "unit": "% of the climate's yearly rain",
+    "value": 98.09906883742056
+  },
+  {
+    "high": 30.0,
+    "low": 5.0,
+    "name": "drought",
+    "status": "ok",
+    "unit": "% of days",
+    "value": 18.40277777777778
+  },
+  {
+    "high": 40.0,
+    "low": 0.0,
+    "name": "lightning",
+    "status": "ok",
+    "unit": "strikes per km² a year",
+    "value": 1.689554498269896
+  },
+  {
+    "high": 40.0,
+    "low": 1.0,
+    "name": "fire",
+    "status": "ok",
+    "unit": "% of the land",
+    "value": 7.735996972318339
+  },
+  {
+    "high": 67.05434256055364,
+    "low": 0.0,
+    "name": "woody cover",
+    "status": "ok",
+    "unit": "% of the land",
+    "value": 66.6775464281702
+  },
+  {
+    "high": 1.5,
+    "low": 0.1,
+    "name": "grass",
+    "status": "ok",
+    "unit": "g dry matter per m² per mm",
+    "value": 0.22816569732521047
+  },
+  {
+    "high": 300.0,
+    "low": 33.0,
+    "name": "plant-eaters",
+    "status": "ok",
+    "unit": "% of what the rain carries",
+    "value": 79.01254560160537
+  },
+  {
+    "high": 0.0,
+    "low": 0.0,
+    "name": "animal budget",
+    "status": "ok",
+    "unit": "animals",
+    "value": 0.0
+  },
+  {
+    "high": 0.0,
+    "low": 0.0,
+    "name": "food budget",
+    "status": "ok",
+    "unit": "months",
+    "value": 0.0
+  },
+  {
+    "high": 0.0,
+    "low": 0.0,
+    "name": "life settles",
+    "status": "known",
+    "unit": "warnings",
+    "value": 2.0
+  }
+]

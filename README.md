@@ -4,6 +4,23 @@ Every balance report CI makes on main (`we-headless --report --check`), newest f
 Each run's numbers are one line of `runs.jsonl`; the report itself is kept under `runs/`
 whenever its numbers differ from the last one kept. Written by `scripts/sim_history.py`.
 
+## 2026-12-19 02:09 · f45895a · Animal bodies: gaits, speeding up, turning and the cost of moving, from field measurements (#68)
+
+Seed 3, rift floor, 20 years (0.5 years a second). Checks: 9 ok, 1 known failures. Warnings: 2.
+
+Changed since the run before:
+
+- checks: drought 17.8 → 18.4, lightning 1.52 → 1.69, fire 7.38 → 7.74, plant-eaters 81.8 → 79, life settles 3 → 2
+- plants: fever_tree 8 → 7.8, guinea_grass 1.5 → 1.3, wire_grass 23.5 → 22.3, croton 3.7 → 3.2, toothbrush_bush 24.7 → 24.2, raisin_bush 9.1 → 8.2, aloe 1.3 → 1.2, sansevieria 1.7 → 1.5, whistling_thorn 0.4 → 0.3, commiphora 9.6 → 8.8, candelabra 2.3 → 2
+- warnings 3 → 2
+
+Numbers:
+
+- checks: rain 98.1, drought 18.4, lightning 1.69, fire 7.74, woody cover 66.7, grass 0.228, plant-eaters 79, animal budget 0, food budget 0, life settles 2 (known)
+- plants, % of the land in the last year: grass 0.0, reed 10.9, shrub 0.0, oak 0.0, willow 0.0, acacia 40.3, fever_tree 7.8, red_oat_grass 7.4, star_grass 0.2, guinea_grass 1.3, wire_grass 22.3, salt_grass 5.1, sedge 4.8, papyrus 0.4, sodom_apple 0.0, leleshwa 0.0, croton 3.2, toothbrush_bush 24.2, raisin_bush 8.2, aloe 1.2, sansevieria 1.5, whistling_thorn 0.3, commiphora 8.8, candelabra 2.0, doum_palm 0.7, sycamore_fig 0.0, desert_date 4.5
+- animals on the land, mean: zebra 0.35, wildebeest 0.77, buffalo 0.28, gazelle 0.6, impala 1.03, giraffe 0.04, warthog 0.27, elephant 0.05, hippo 0.03, lion 0.05, leopard 0.03, cheetah 0.01, wild dog 0.0, hyena 0.11, jackal 0.13, baboon 0.56, vulture 0.0, flamingo 0.0, crocodile 0.06
+- report: [runs/2026-12-19-f45895a](runs/2026-12-19-f45895a/report.md), [CI run](https://github.com/ojowwalker77/world-engine/actions/runs/50429769435)
+
 ## 2026-12-19 01:25 · eda8bfa · Balance report: cut one link (animals or fire) to see what it does (#67)
 
 Seed 3, rift floor, 20 years (0.7 years a second). Checks: 9 ok, 1 known failures. Warnings: 3.
