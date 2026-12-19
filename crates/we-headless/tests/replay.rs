@@ -177,6 +177,57 @@ fn replay_refuses_a_different_world() {
     assert!(other_plugins.replay(live.log()).is_err());
 }
 
+fn build_with_dice(seed: u64, dice: u64) -> Sim<TestCmd> {
+    SimBuilder::new(seed)
+        .dice(dice)
+        .add_plugin(small_land())
+        .add_plugin(weather())
+        .add_plugin(Drift::default())
+        .add_plugin(TestGame)
+        .build()
+}
+
+#[test]
+fn other_dice_keep_the_land_and_change_its_history() {
+    let mut none = build_default_drift_with_game(9);
+    let mut one = build_with_dice(9, 1);
+    let mut two = build_with_dice(9, 2);
+    for s in [&mut none, &mut one, &mut two] {
+        s.run(24 * 40);
+    }
+    let land = |s: &mut Sim<TestCmd>| s.plugin_hashes()[0];
+    let weather = |s: &mut Sim<TestCmd>| s.plugin_hashes()[1];
+    assert_eq!(land(&mut none).0, "we.land");
+    assert_eq!(land(&mut none), land(&mut one), "the dice moved the land");
+    assert_eq!(land(&mut one), land(&mut two), "the dice moved the land");
+    assert_ne!(
+        weather(&mut none),
+        weather(&mut one),
+        "the dice did nothing"
+    );
+    assert_ne!(weather(&mut one), weather(&mut two), "the dice did nothing");
+
+    // Dice 0 is no dice: the same world as one built without them.
+    let mut zero = build_with_dice(9, 0);
+    zero.run(24 * 40);
+    assert_eq!(zero.state_hash(), none.state_hash());
+}
+
+#[test]
+fn replay_keeps_the_dice() {
+    let mut live = build_with_dice(4, 6);
+    play(&mut live, 60);
+    let log = CommandLog::<TestCmd>::from_bytes(&live.log().to_bytes().unwrap()).unwrap();
+    assert_eq!(log.header.dice, 6);
+
+    let mut again = build_with_dice(4, 6);
+    again.replay(&log).unwrap();
+    assert_eq!(again.state_hash(), live.state_hash());
+
+    let mut other_dice = build_with_dice(4, 7);
+    assert!(other_dice.replay(&log).is_err());
+}
+
 #[test]
 fn adding_a_plugin_does_not_shift_world_dice() {
     // The drift plugin's own state must not depend on whether a game plugin is loaded.

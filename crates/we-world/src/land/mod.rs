@@ -422,7 +422,8 @@ impl Plugin for LandPlugin {
     }
 
     fn build(&self, app: &mut SimApp) {
-        let mut rng = app.stream(Self::NAME);
+        // The land is the world's shape: set by the world seed alone, never by the dice.
+        let mut rng = app.fixed_stream(Self::NAME);
         let land = Land::generate(self.config.clone(), &mut rng);
         app.insert_resource(land);
     }
