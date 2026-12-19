@@ -8,12 +8,15 @@
 //! world --plain --shot out.png       the flat debug look (wgpu) instead
 //! ```
 //!
-//! Stills are path traced by the iso renderer (`we-iso`): soft sun shadows, sky and bounce
-//! light. `--plain` and the window still use the flat debug look: flat colours and one sun.
+//! The window (on macOS and Windows) and the stills are path traced by the iso renderer
+//! (`we-iso`): soft sun shadows, sky and bounce light. `--plain`, and the window on Linux, use
+//! the flat debug look: flat colours and one sun.
 
 mod camera;
 mod gpu;
 mod iso;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+mod iso_window;
 mod look;
 mod mesh;
 mod window;
@@ -142,16 +145,16 @@ fn run(args: Args) -> Result<(), String> {
     let (lo, hi) = mesh.bounds();
     let mut camera = Camera::framing(lo, hi);
     camera.half_height /= args.zoom.max(0.1);
+    let shot = iso::Shot {
+        width: args.width,
+        height: args.height,
+        hour: args.hour,
+        heading: args.heading,
+        zoom: args.zoom,
+        frames: args.frames,
+    };
     match args.shot {
         Some(path) if !args.plain => {
-            let shot = iso::Shot {
-                width: args.width,
-                height: args.height,
-                hour: args.hour,
-                heading: args.heading,
-                zoom: args.zoom,
-                frames: args.frames,
-            };
             let rgba = iso::still(&grown, &shot)?;
             write_png(&path, args.width, args.height, &rgba)?;
             eprintln!("wrote {}", path.display());
@@ -163,7 +166,12 @@ fn run(args: Args) -> Result<(), String> {
             eprintln!("wrote {}", path.display());
             Ok(())
         }
-        None => window::run(mesh, camera, args.width, args.height),
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        None if !args.plain => iso_window::run(grown, shot),
+        None => {
+            let _ = shot;
+            window::run(mesh, camera, args.width, args.height)
+        }
     }
 }
 
