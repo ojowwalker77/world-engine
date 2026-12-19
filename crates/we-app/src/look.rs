@@ -11,18 +11,49 @@ use we_scene::{Day, Scene, water_class};
 use we_world::life::plants::{ALL, Kind, Layer};
 use we_world::weather::DAYS_PER_YEAR;
 
-/// The eight soils, in the order the chunks share them out, as TreeGen paints them:
-/// (ground preset, kind of earth).
-pub const SOIL_RECIPES: [(&str, Option<&str>); SOILS] = [
-    ("meadow", None),         // green grass layer
-    ("pasture", None),        // grass gone dry
-    ("woodland", None),       // litter under trees
-    ("alpine", None),         // heath and moss
-    ("dirt", None),           // bare earth
-    ("dirt", Some("gravel")), // rock at the surface
-    ("dirt", Some("sand")),   // shore
-    ("dirt", Some("mud")),    // marsh
+/// How one of the eight soils is painted: by TreeGen from a ground preset and kind of earth, or
+/// in code (snow and ice, which TreeGen has no ground for).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SoilPaint {
+    Ground(&'static str, Option<&'static str>),
+    Snow,
+    Ice,
+}
+
+/// The eight soils of the open seasons, in the order the chunks share them out.
+pub const SUMMER_SOILS: [SoilPaint; SOILS] = [
+    SoilPaint::Ground("meadow", None),         // green grass layer
+    SoilPaint::Ground("pasture", None),        // grass gone dry
+    SoilPaint::Ground("woodland", None),       // litter under trees
+    SoilPaint::Ground("alpine", None),         // heath and moss
+    SoilPaint::Ground("dirt", None),           // bare earth
+    SoilPaint::Ground("dirt", Some("gravel")), // rock at the surface
+    SoilPaint::Ground("dirt", Some("sand")),   // shore
+    SoilPaint::Ground("dirt", Some("mud")),    // marsh
 ];
+
+/// On a day with snow or ice anywhere: green grass gives its place to ice, marsh mud to snow
+/// (green grass and open mud do not show in a northern winter; what there is reads as dry grass
+/// and bare earth).
+pub const WINTER_SOILS: [SoilPaint; SOILS] = [
+    SoilPaint::Ice,
+    SoilPaint::Ground("pasture", None),
+    SoilPaint::Ground("woodland", None),
+    SoilPaint::Ground("alpine", None),
+    SoilPaint::Ground("dirt", None),
+    SoilPaint::Ground("dirt", Some("gravel")),
+    SoilPaint::Ground("dirt", Some("sand")),
+    SoilPaint::Snow,
+];
+
+/// Snow, as the water it holds, that hides the ground completely: about 8 cm of fresh snow.
+const SNOW_COVERS_MM: f64 = 25.0;
+/// Snow, mm of water, to one metre deep (snow lying a while weighs about 300 kg/m³).
+const SNOW_MM_PER_M: f64 = 300.0;
+/// Metres along the edge of the renderer's window kept clear of plants.
+const EDGE_CLEAR_M: f64 = 8.0;
+/// Ice that reads as a frozen surface rather than open water, cm.
+const ICE_SHOWS_CM: f64 = 3.0;
 
 /// The TreeGen species that stands for a sim kind, or none for kinds drawn as turf or soil.
 pub fn treegen_species(kind: Kind) -> Option<&'static str> {
@@ -58,6 +89,8 @@ pub struct Look {
     /// 0 bare to 4 in full leaf.
     pub leaves: u8,
     pub turning: bool,
+    /// Snow lies on its branches.
+    pub snow: bool,
 }
 
 /// Turf of three greennesses: lush, curing, dry.
@@ -87,6 +120,8 @@ pub struct View {
     pub placed: Vec<Vec<Placed>>,
     pub looks: Vec<Look>,
     pub turfs: Vec<u8>,
+    /// How each of the eight soils is painted on this day.
+    pub soils: [SoilPaint; SOILS],
     pub centre: [f64; 3],
     /// Metres from one side of the land to the other.
     pub span: f64,
@@ -171,6 +206,10 @@ pub fn build(scene: &Scene, day: &Day, seed: u64) -> View {
             .sum::<f64>()
             .min(1.0)
     };
+    // Snow lying on each cell (mm of water) and ice on its water (cm).
+    let snow_mm: Vec<u8> = unpack(&day.snow);
+    let ice_cm: Vec<u8> = unpack(&day.ice);
+    let snow_cover = |i: usize| (snow_mm[i] as f64 / SNOW_COVERS_MM).min(1.0);
     // Open water's surface on each cell, or none.
     let water: Vec<Option<f32>> = (0..n * n)
         .map(|i| {
@@ -194,6 +233,23 @@ pub fn build(scene: &Scene, day: &Day, seed: u64) -> View {
         best
     };
     let ground_at = |x: f64, z: f64| field.sample(x, z, |i| scene.height[i] as f64);
+    // Ice on the water nearest a spot, the same way the water's surface reaches its shore.
+    let ice_at = |x: f64, z: f64| -> f64 {
+        let (c, r) = ((x / cell).round() as i64, (z / cell).round() as i64);
+        let mut best = 0u8;
+        for dr in -1..=1 {
+            for dc in -1..=1 {
+                let i = field.at(r + dr, c + dc);
+                if water[i].is_some() {
+                    best = best.max(ice_cm[i]);
+                }
+            }
+        }
+        best as f64
+    };
+    let winter = (0..n * n)
+        .any(|i| snow_mm[i] > 0 || (water[i].is_some() && ice_cm[i] as f64 >= ICE_SHOWS_CM));
+    let soils = if winter { WINTER_SOILS } else { SUMMER_SOILS };
 
     let cm = CHUNK_METRES as f64;
     let chunks_per_side = (span / cm).ceil().max(1.0) as i32;
@@ -217,6 +273,15 @@ pub fn build(scene: &Scene, day: &Day, seed: u64) -> View {
             .then(|| ((j - o) * win + (i - o)) as usize)
     };
     let cell_area = cell * cell;
+    // Light near the edge of the renderer's window has too few neighbours to settle, and
+    // crowns there come out pale and smeared: plants keep their crown a little way inside.
+    let (lo, hi) = (
+        (o as f64 * cm + EDGE_CLEAR_M) as f32,
+        ((o + win) as f64 * cm - EDGE_CLEAR_M) as f32,
+    );
+    let inside = |x: f32, z: f32, reach: f32| {
+        x - reach >= lo && z - reach >= lo && x + reach <= hi && z + reach <= hi
+    };
     for r in 0..n {
         for c in 0..n {
             let i = r * n + c;
@@ -226,6 +291,11 @@ pub fn build(scene: &Scene, day: &Day, seed: u64) -> View {
                     continue;
                 }
                 let tr = kind.traits();
+                let tree = tr.layer == Layer::Canopy;
+                // Low plants under deep snow are hidden.
+                if !tree && snow_mm[i] as f64 / SNOW_MM_PER_M > tr.tall_m * 0.7 {
+                    continue;
+                }
                 let years = age[kind as usize][i] as f64;
                 let grown = (years / (years + tr.half_grown_years)).clamp(0.2, 1.0);
                 let crown = std::f64::consts::FRAC_PI_4 * (tr.wide_m * grown).powi(2);
@@ -246,6 +316,7 @@ pub fn build(scene: &Scene, day: &Day, seed: u64) -> View {
                     kind,
                     leaves: (leaves as u16 * 4 / 255) as u8,
                     turning,
+                    snow: snow_cover(i) > 0.3,
                 };
                 for m in 0..whole as u64 {
                     let x =
@@ -255,6 +326,10 @@ pub fn build(scene: &Scene, day: &Day, seed: u64) -> View {
                     let y = ground_at(x as f64, z as f64);
                     let wet = matches!(kind, Kind::Reed | Kind::Papyrus | Kind::Sedge);
                     if !wet && water_at(x as f64, z as f64).is_some_and(|w| w > y) {
+                        continue;
+                    }
+                    let reach = (tr.wide_m * grown * clump) as f32 / 2.0 + 1.0;
+                    if !inside(x, z, reach) {
                         continue;
                     }
                     let Some(ch) = chunk_of(x, z) else { continue };
@@ -280,7 +355,8 @@ pub fn build(scene: &Scene, day: &Day, seed: u64) -> View {
                 .unwrap_or(0.0)
                 .min(1.0 - layer_cover(i, Layer::Canopy) * 0.5);
             let green = frame[i * 4 + 3] as f64 / 255.0;
-            let want = grass * cell_area / 6.0;
+            // Turf is hidden under snow.
+            let want = grass * cell_area / 6.0 * (snow_cover(i) < 0.5) as u8 as f64;
             let whole =
                 want.floor() as u32 + (unit(seed, i as u64, 77, 999) < want.fract() as f32) as u32;
             let turf = if green > 0.66 {
@@ -296,6 +372,9 @@ pub fn build(scene: &Scene, day: &Day, seed: u64) -> View {
                     ((r as f64 - 0.5 + unit(seed, i as u64, 77, 2 * m + 1) as f64) * cell) as f32;
                 let y = ground_at(x as f64, z as f64);
                 if water_at(x as f64, z as f64).is_some_and(|w| w > y) {
+                    continue;
+                }
+                if !inside(x, z, 2.5) {
                     continue;
                 }
                 let Some(ch) = chunk_of(x, z) else { continue };
@@ -345,45 +424,71 @@ pub fn build(scene: &Scene, day: &Day, seed: u64) -> View {
                     }
                     let g = ground_at(x, z);
                     let w = water_at(x, z);
+                    let s = |f: &dyn Fn(usize) -> f64| field.sample(x, z, f);
+                    let snow = s(&|i| snow_cover(i));
+                    // Water frozen over reads as ground at the ice's surface.
+                    let frozen = w.is_some_and(|w| w > g) && ice_at(x, z) >= ICE_SHOWS_CM;
+                    let (g, w) = match (frozen, w) {
+                        (true, Some(w)) => (w, None),
+                        _ => (g, w),
+                    };
                     heights[(ty * t + tx) * 2] = g as f32;
                     // Far from water the level lies deep below ground.
                     heights[(ty * t + tx) * 2 + 1] = w.unwrap_or(g - 20.0) as f32;
-                    let s = |f: &dyn Fn(usize) -> f64| field.sample(x, z, f);
-                    let grass = s(&|i| frame[i * 4] as f64 / 255.0);
-                    let green = s(&|i| frame[i * 4 + 3] as f64 / 255.0);
-                    let trees = s(&|i| layer_cover(i, Layer::Canopy));
-                    let heath = s(&|i| {
-                        (cover[Kind::Heather as usize][i] as f64
-                            + cover[Kind::Bilberry as usize][i] as f64
-                            + cover[Kind::Moss as usize][i] as f64)
-                            / 255.0
-                    });
-                    let rock = s(&|i| scene.outcrop[i] as u8 as f64);
-                    let marsh = s(&|i| {
-                        (water_class::MARSH..water_class::SALT).contains(&frame[i * 4 + 1]) as u8
-                            as f64
-                    });
-                    let shore = w.map_or(0.0, |w| (1.0 - (g - w) / 0.6).clamp(0.0, 1.0));
-                    let bare = (1.0 - grass - trees - heath).max(0.0);
-                    let weights = [
-                        grass * green,
-                        grass * (1.0 - green),
-                        trees,
-                        heath,
-                        bare * 0.6 + 0.02,
-                        rock * 1.5,
-                        shore * 1.5,
-                        marsh,
-                    ];
-                    let sum: f64 = weights.iter().map(|v| v.max(0.0)).sum();
-                    let mut left = 255i32;
+                    let mut weights = [0.0f64; SOILS];
+                    let slot = |p: SoilPaint| soils.iter().position(|&q| q == p);
+                    if frozen {
+                        weights[slot(SoilPaint::Ice).expect("winter has ice")] = 1.0 - snow;
+                        weights[slot(SoilPaint::Snow).expect("winter has snow")] = snow;
+                    } else {
+                        let grass = s(&|i| frame[i * 4] as f64 / 255.0);
+                        let green = s(&|i| frame[i * 4 + 3] as f64 / 255.0);
+                        let trees = s(&|i| layer_cover(i, Layer::Canopy));
+                        let heath = s(&|i| {
+                            (cover[Kind::Heather as usize][i] as f64
+                                + cover[Kind::Bilberry as usize][i] as f64
+                                + cover[Kind::Moss as usize][i] as f64)
+                                / 255.0
+                        });
+                        let rock = s(&|i| scene.outcrop[i] as u8 as f64);
+                        let marsh = s(&|i| {
+                            (water_class::MARSH..water_class::SALT).contains(&frame[i * 4 + 1])
+                                as u8 as f64
+                        });
+                        let shore = w.map_or(0.0, |w| (1.0 - (g - w) / 0.6).clamp(0.0, 1.0));
+                        let bare = (1.0 - grass - trees - heath).max(0.0);
+                        weights = [
+                            grass * green,
+                            grass * (1.0 - green),
+                            trees,
+                            heath,
+                            bare * 0.6 + 0.02,
+                            rock * 1.5,
+                            shore * 1.5,
+                            marsh,
+                        ];
+                        if winter {
+                            // Green grass shows as dry, marsh as bare earth; snow over all.
+                            weights[1] += std::mem::take(&mut weights[0]);
+                            weights[4] += std::mem::take(&mut weights[7]);
+                            let sum: f64 = weights.iter().sum();
+                            for v in weights.iter_mut() {
+                                *v *= 1.0 - snow;
+                            }
+                            weights[7] = snow * sum;
+                        }
+                    }
+                    let sum: f64 = weights.iter().map(|v| v.max(0.0)).sum::<f64>().max(1e-9);
+                    // Rounding leftovers go to the strongest soil.
+                    let top = (0..SOILS)
+                        .max_by(|&a, &b| weights[a].total_cmp(&weights[b]))
+                        .unwrap_or(0);
+                    let mut shares = [0i32; SOILS];
                     for (l, v) in weights.iter().enumerate() {
-                        let share = if l == SOILS - 1 {
-                            left
-                        } else {
-                            ((v.max(0.0) / sum * 255.0).round() as i32).min(left)
-                        };
-                        left -= share;
+                        shares[l] = (v.max(0.0) / sum * 255.0).floor() as i32;
+                    }
+                    shares[top] += 255 - shares.iter().sum::<i32>();
+                    for (l, &share) in shares.iter().enumerate() {
                         soil[((l / 4) * t * t + ty * t + tx) * 4 + l % 4] = share as u8;
                     }
                 }
@@ -405,6 +510,7 @@ pub fn build(scene: &Scene, day: &Day, seed: u64) -> View {
         placed,
         looks,
         turfs,
+        soils,
         centre: [mid, ground_at(mid, mid), mid],
         span,
     }
@@ -469,8 +575,21 @@ pub fn recipe(look: Look) -> Vec<(&'static str, we_iso::Setting)> {
     ];
     if look.turning {
         s.push(("autumn", Number(0.8)));
+        // Northern birch and willow turn gold, not the red of the species' default.
+        if matches!(look.kind, Kind::Birch | Kind::Willow) {
+            s.push(("autumnColour", Text("#d9a12a".into())));
+        }
     }
-    if look.leaves == 0 && tree {
+    if !tree && look.kind != Kind::Heather && (look.snow || look.leaves == 0) {
+        // Low plants out of leaf or in snow stand as dry straw.
+        s.push(("leaf", Text("#a68a55".into())));
+        s.push(("tips", Text("#cdb98a".into())));
+    } else if look.snow {
+        s.push(("habit", Text("snow".into())));
+        if look.leaves == 0 {
+            s.push(("density", Number(0.0)));
+        }
+    } else if look.leaves == 0 && tree {
         s.push(("habit", Text("winter".into())));
     }
     s
@@ -555,6 +674,58 @@ mod tests {
             assert!(p.x >= -(g.scene.cell_m as f32) && p.z >= -(g.scene.cell_m as f32));
         }
         assert!(a.placed.iter().all(|c| c.len() <= MAX_PLANTS));
+    }
+
+    #[test]
+    fn winter_lays_snow_from_the_sim_and_summer_has_none() {
+        let snow_slot = 7;
+        let snowy = |v: &View| {
+            let t = CHUNK_TEXELS as usize;
+            v.chunks
+                .iter()
+                .flat_map(|c| (0..t * t).map(move |p| c.soil[(t * t + p) * 4 + snow_slot % 4]))
+                .filter(|&s| s > 128)
+                .count()
+        };
+        let winter = grow(WorldSpec {
+            days: 400,
+            sandbox: true,
+            ..WorldSpec::default()
+        });
+        let v = build(&winter.scene, &winter.day, 1);
+        let lying: u32 = winter.day.snow.iter().map(|s| s as u32).sum();
+        assert!(lying > 0, "the sim has snow on day 400");
+        assert_eq!(v.soils, WINTER_SOILS);
+        assert!(snowy(&v) > 1000, "snow shows on the ground");
+        let summer = grow(WorldSpec {
+            days: 540,
+            sandbox: true,
+            ..WorldSpec::default()
+        });
+        let v = build(&summer.scene, &summer.day, 1);
+        assert_eq!(v.soils, SUMMER_SOILS);
+    }
+
+    #[test]
+    fn birch_turns_gold_and_snow_weighs_on_trees() {
+        let turning = Look {
+            kind: Kind::Birch,
+            leaves: 3,
+            turning: true,
+            snow: false,
+        };
+        assert!(recipe(turning).iter().any(|(k, _)| *k == "autumnColour"));
+        let snowy = Look {
+            kind: Kind::NorwaySpruce,
+            leaves: 4,
+            turning: false,
+            snow: true,
+        };
+        assert!(
+            recipe(snowy)
+                .iter()
+                .any(|(k, v)| *k == "habit" && *v == we_iso::Setting::Text("snow".into()))
+        );
     }
 
     #[test]
