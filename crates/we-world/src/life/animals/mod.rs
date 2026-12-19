@@ -21,6 +21,7 @@
 //! Same determinism rule as the rest of the world: one seeded stream, fixed order. Bodies are
 //! kept in `f32` using only `+ - * /` and `sqrt`, which round the same on every machine.
 
+pub mod body;
 pub mod fields;
 pub mod senses;
 pub mod species;
