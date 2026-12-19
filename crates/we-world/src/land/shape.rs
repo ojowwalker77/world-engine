@@ -224,6 +224,9 @@ pub fn shape(cfg: &LandConfig, rng: &mut Rng) -> Shaped {
         creep(g, &mut h, &outlets, cell);
     }
 
+    if cfg.template == Template::NorthShore {
+        scour(g, &mut h, &mut sediment, &outlets);
+    }
     floodplain(g, &h, &outlets, &catch, &mut sediment, cell);
     if cfg.template == Template::NorthShore {
         till(&h, &mut sediment, relief);
@@ -280,6 +283,62 @@ fn till(h: &[f64], sediment: &mut [f64], relief: f64) {
         }
     }
 }
+
+/// The ice sheets of the last glaciations ground the land down hardest where the ice lay
+/// thickest and moved fastest: in the broad low ground, where flow from the slopes around
+/// gathered. Ice can dig below its own outlet (it flows uphill under its own weight), so it
+/// hollowed the valley floors into rock basins, closed by a lip of rock that the thinning ice
+/// rode over: overdeepenings, which hold most of Norway's lakes (Cook and Swift 2012,
+/// Earth-Science Reviews 115:332; Kessler, Anderson and Briner 2008, Nature Geoscience 1:365,
+/// on why the cut follows the troughs). Ice hundreds of metres thick does not feel a stream's
+/// gully, only the broad form of the ground: its thickness over each cell is taken as how far
+/// that broad form (ground smoothed over ~16 m) lies below the ice top (ground smoothed over
+/// the whole map). Erosion grows with sliding speed, which grows faster than thickness, so
+/// the cut goes with thickness squared, up to `SCOUR_M` under the thickest ice. It clears away
+/// what loose ground lay there. Rock lips at the outlets are kept.
+fn scour(g: Grid, h: &mut [f64], sediment: &mut [f64], outlets: &[usize]) {
+    let n = g.n;
+    let top = box_mean(g, h, n);
+    let bed = box_mean(g, h, (n / 12).max(1));
+    let thick: Vec<f64> = (0..g.len()).map(|i| (top[i] - bed[i]).max(0.0)).collect();
+    let most = thick.iter().copied().fold(0.0, f64::max);
+    if most <= 0.0 {
+        return;
+    }
+    for i in 0..g.len() {
+        if outlets.contains(&i) {
+            continue;
+        }
+        let cut = SCOUR_M * (thick[i] / most).powi(2);
+        if cut > 0.0 {
+            h[i] -= cut;
+            sediment[i] = 0.0;
+        }
+    }
+}
+
+/// The mean of `v` over the square of cells within `r` of each cell (edges clamped).
+fn box_mean(g: Grid, v: &[f64], r: usize) -> Vec<f64> {
+    let n = g.n;
+    let r = r as isize;
+    (0..g.len())
+        .map(|i| {
+            let (x, y) = g.xy(i);
+            let (mut sum, mut k) = (0.0, 0.0);
+            for yy in (y as isize - r).max(0)..=(y as isize + r).min(n as isize - 1) {
+                for xx in (x as isize - r).max(0)..=(x as isize + r).min(n as isize - 1) {
+                    sum += v[yy as usize * n + xx as usize];
+                    k += 1.0;
+                }
+            }
+            sum / k
+        })
+        .collect()
+}
+
+/// How deep the ice cut under its thickest part, metres. Small Norwegian valley lakes a few
+/// hundred metres across are mostly 5 to 30 m deep.
+const SCOUR_M: f64 = 15.0;
 
 /// Till lying in the lowest ground, metres.
 const TILL_M: f64 = 1.8;

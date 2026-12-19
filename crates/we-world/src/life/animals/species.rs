@@ -100,6 +100,10 @@ pub enum Breeds {
     AnyTime,
     /// In the rains: conceived so the young drop when the grass is green.
     Rains,
+    /// Conceived in these months only (first and last, 0 = January, counted in the northern
+    /// hemisphere and turned half a year south of the equator): the rut of northern deer, the
+    /// mating weeks of wolves, so that young drop in the short northern spring.
+    Months(u8, u8),
     /// Not on this land (birds nest far off).
     Elsewhere,
 }
@@ -111,6 +115,8 @@ pub struct Traits {
     pub brain: Brain,
     /// Where on Earth it lives wild.
     pub belt: Belt,
+    /// Latitudes it lives wild between, degrees from the equator.
+    pub lat: (f64, f64),
 
     // Body.
     /// Weight of a grown animal, kg (between female and male).
@@ -135,6 +141,9 @@ pub struct Traits {
     /// weight. Hunters: its share of the hunter weight the prey carries (one kind alone would
     /// take all of it; the rest are held down by the others).
     pub share: f64,
+    /// Plant-eaters counted in the field instead: animals per km² in the country around (0:
+    /// its weight follows the rain, as `share`).
+    pub per_km2: f64,
     /// Mean days a group stays on the land before going on.
     pub stay_days: f64,
 
@@ -250,9 +259,13 @@ pub enum Species {
     Vulture,
     Flamingo,
     Crocodile,
+    Moose,
+    RoeDeer,
+    MountainHare,
+    Wolf,
 }
 
-pub const SPECIES: usize = 19;
+pub const SPECIES: usize = 23;
 pub const ALL_SPECIES: [Species; SPECIES] = [
     Species::Zebra,
     Species::Wildebeest,
@@ -273,6 +286,10 @@ pub const ALL_SPECIES: [Species; SPECIES] = [
     Species::Vulture,
     Species::Flamingo,
     Species::Crocodile,
+    Species::Moose,
+    Species::RoeDeer,
+    Species::MountainHare,
+    Species::Wolf,
 ];
 
 /// A plant-eater's line: what differs between them, the rest filled in.
@@ -280,6 +297,7 @@ const PLANT_EATER: Traits = Traits {
     name: "",
     brain: Brain::HerdPrey,
     belt: Belt::Tropics,
+    lat: (0.0, 90.0),
     kg: 0.0,
     birth_kg: 0.0,
     shoulder_m: 0.0,
@@ -289,6 +307,7 @@ const PLANT_EATER: Traits = Traits {
     defence: 0.0,
     group: (1, 1),
     share: 0.0,
+    per_km2: 0.0,
     stay_days: 2.0,
     eats_share: 0.025,
     browse: (0.0, 0.0),
@@ -1046,6 +1065,190 @@ pub const TRAITS: [Traits; SPECIES] = [
         breeds: Breeds::Elsewhere,
         ..MEAT_EATER
     },
+    // The north. Numbers for Fennoscandian animals: Lavsund, Nygrén & Solberg 2003 (Alces
+    // 39:109) for moose numbers, Andersen, Duncan & Linnell (eds.) 1998 *The European Roe
+    // Deer* for roe deer, Dahl 2005 (thesis, SLU Umeå) for mountain hares, Mech & Boitani (eds.)
+    // 2003 *Wolves* and Wabakken et al. 2001 (Can. J. Zool. 79:710) for Scandinavian wolves.
+    // Their plants are counted as animals per km² (`per_km2`), not by Coe's African rain rule.
+
+    // Moose: browses birch, willow, rowan, aspen and pine shoots, water plants in summer, twigs
+    // all winter; alone or a cow with her calves; Norway's south-east and middle hold 1-2 a km²
+    // in winter (Lavsund et al. 2003), about 1.1 in summer at Koppang (Gundersen et al. 2008,
+    // Eur. J. Wildl. Res. 54:335). Built for cold: from 14 °C in summer it pants and seeks
+    // shade or water (Renecker and Hudson 1986, Can. J. Zool. 64:322). A grown moose's kick
+    // kills wolves: they take mostly calves.
+    Traits {
+        name: "moose",
+        belt: Belt::Temperate,
+        lat: (43.0, 70.0),
+        kg: 380.0,
+        birth_kg: 14.0,
+        shoulder_m: 1.85,
+        walk_kmh: 5.5,
+        run_kmh: 56.0,
+        run_s: 120.0,
+        defence: 0.6,
+        group: (1, 3),
+        per_km2: 1.3,
+        stay_days: 1.0,
+        eats_share: 0.02,
+        browse: (0.9, 1.0),
+        coarse_ok: 0.0,
+        reach_m: 3.0,
+        store_days: 45.0,
+        dies_dry_days: 5.0,
+        water_from_food: 0.6,
+        active: Active::Dusk,
+        rest_h: 10.0,
+        heat_c: 14.0,
+        sight_m: 150.0,
+        night_sight: 0.4,
+        smell_m: 1000.0,
+        hear_m: 1000.0,
+        flight_m: 100.0,
+        grown_years: 2.0,
+        lifespan_years: 16.0,
+        gestation_days: 231.0,
+        litter: (1, 2),
+        weaning_days: 150.0,
+        interbirth_years: 1.0,
+        // Rut late September to mid October, most cows conceiving in early October; calves
+        // drop late May and June.
+        breeds: Breeds::Months(9, 9),
+        ..PLANT_EATER
+    },
+    // Roe deer: a small, choosy browser of herbs, shrub leaves and buds, bilberry in winter;
+    // alone or in small groups, a few to the km² in boreal forest (Andersen et al. 1998).
+    // Mates in July and August, but the egg waits until winter to grow (delayed implantation):
+    // kids drop in late May and June, often twins. Snow over half a metre starves it.
+    Traits {
+        name: "roe deer",
+        belt: Belt::Temperate,
+        lat: (36.0, 66.0),
+        kg: 25.0,
+        birth_kg: 1.6,
+        shoulder_m: 0.72,
+        run_kmh: 60.0,
+        defence: 0.05,
+        group: (1, 4),
+        per_km2: 2.0,
+        stay_days: 1.0,
+        eats_share: 0.035,
+        browse: (0.7, 0.9),
+        coarse_ok: 0.1,
+        reach_m: 1.2,
+        gut_days: 0.3,
+        store_days: 20.0,
+        drink_days: 3.0,
+        dies_dry_days: 8.0,
+        water_from_food: 0.8,
+        active: Active::Dusk,
+        heat_c: 24.0,
+        sight_m: 300.0,
+        smell_m: 500.0,
+        hear_m: 400.0,
+        flight_m: 70.0,
+        grown_years: 1.2,
+        lifespan_years: 12.0,
+        gestation_days: 290.0,
+        litter: (1, 3),
+        weaning_days: 100.0,
+        interbirth_years: 1.0,
+        breeds: Breeds::Months(6, 7),
+        ..PLANT_EATER
+    },
+    // Mountain hare: alone, by night; herbs and grass in summer, birch, willow and pine twigs
+    // and bark in winter, turning white; 3.3 a km² on the Swedish mainland (Lindlöf and Lemnell
+    // 1981, in Dahl 2005), each over 0.7-2.8 km² a year. Two or three litters from March to
+    // August; leverets are born furred and left alone in a form. It lives on the water in its
+    // food and snow. Shares the hoofed prey's way of deciding for now: feed, watch, run.
+    Traits {
+        name: "mountain hare",
+        belt: Belt::Temperate,
+        lat: (50.0, 75.0),
+        kg: 3.3,
+        birth_kg: 0.12,
+        shoulder_m: 0.3,
+        run_kmh: 60.0,
+        group: (1, 1),
+        per_km2: 3.3,
+        stay_days: 2.0,
+        eats_share: 0.09,
+        browse: (0.4, 0.9),
+        coarse_ok: 0.3,
+        reach_m: 0.5,
+        gut_days: 0.3,
+        store_days: 10.0,
+        drink_days: 10.0,
+        dies_dry_days: 40.0,
+        water_from_food: 1.0,
+        active: Active::Night,
+        rest_h: 12.0,
+        heat_c: 20.0,
+        sight_m: 200.0,
+        smell_m: 200.0,
+        hear_m: 400.0,
+        flight_m: 15.0,
+        grown_years: 0.8,
+        lifespan_years: 9.0,
+        gestation_days: 50.0,
+        litter: (1, 5),
+        weaning_days: 21.0,
+        interbirth_years: 0.15,
+        breeds: Breeds::Months(2, 6),
+        ..PLANT_EATER
+    },
+    // Wolf: packs of a breeding pair and their young, 5-7 in a Scandinavian winter, holding
+    // territories of about 1,000 km² (Wabakken et al. 2001) and trotting tens of km a day; run
+    // prey down; moose calves first, roe deer, hares; scavenge. Packs hold about 3.9 + 0.0051
+    // deer + 0.0036 moose wolves per 1,000 km² (prey in deer-weights a moose 6, per 1,000 km²;
+    // Fuller 1989, Wildl. Monogr. 105, in Person et al. 2001, Alces 37:253): with this country's
+    // moose and roe that is about 37 per 1,000 km², which `share` gives from the prey weight.
+    Traits {
+        name: "wolf",
+        belt: Belt::Temperate,
+        lat: (35.0, 80.0),
+        kg: 40.0,
+        birth_kg: 0.45,
+        shoulder_m: 0.8,
+        walk_kmh: 6.5,
+        run_kmh: 60.0,
+        run_s: 600.0,
+        defence: 0.3,
+        group: (2, 7),
+        share: 0.28,
+        stay_days: 0.5,
+        eats_share: 0.08,
+        carrion_h: 96,
+        gut_days: 3.0,
+        store_days: 15.0,
+        drink_days: 1.0,
+        dies_dry_days: 6.0,
+        active: Active::Any,
+        rest_h: 12.0,
+        heat_c: 25.0,
+        sight_m: 800.0,
+        night_sight: 0.6,
+        smell_m: 2000.0,
+        hear_m: 3000.0,
+        flight_m: 200.0,
+        hunt: Hunt::Course,
+        prey_kg: (2.0, 450.0),
+        // Wolves kill in a share of their tries that ranges from under a tenth to over half by
+        // prey and snow (Mech and Peterson 2003, in *Wolves*); Scandinavian moose, unused to
+        // wolves, are among the easier.
+        success: 0.4,
+        attack_m: 200.0,
+        grown_years: 2.0,
+        lifespan_years: 13.0,
+        gestation_days: 63.0,
+        litter: (4, 6),
+        weaning_days: 56.0,
+        interbirth_years: 1.0,
+        // Mates in February and March; pups in the den in May.
+        breeds: Breeds::Months(1, 2),
+        ..MEAT_EATER
+    },
 ];
 
 impl Traits {
@@ -1053,6 +1256,12 @@ impl Traits {
     /// small things.
     pub fn plant_share(&self) -> f64 {
         (1.0 - self.forage - self.meat - self.fish - self.algae).max(0.0)
+    }
+
+    /// Whether it lives wild at a latitude, degrees.
+    pub fn lives_at(&self, latitude: i32) -> bool {
+        let l = latitude.unsigned_abs() as f64;
+        self.belt.holds(latitude) && l >= self.lat.0 && l <= self.lat.1
     }
 
     /// Share of its food that is animals it kills or finds: meat and fish.
