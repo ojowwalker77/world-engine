@@ -53,3 +53,37 @@ fn a_hunter_that_reaches_its_prey_can_bring_it_down() {
     let odds = fights_back(zebra, 250.0, 150.0);
     assert!(odds > 0.5 && odds < 1.0, "{odds}");
 }
+
+#[test]
+fn hunters_take_plant_eaters_but_never_other_hunters() {
+    use we_world::life::animals::{Animal, Sex};
+    let grown = |s: Species| Animal {
+        id: 0,
+        species: s,
+        sex: Sex::Female,
+        age_days: (s.traits().grown_years * 365.0) as u32 + 365,
+        group: 0,
+        mother: u32::MAX,
+        x: 0.0,
+        y: 0.0,
+        dir: (1.0, 0.0),
+        speed: 0.0,
+        spent_m: 0.0,
+        energy: 1.0,
+        water: 1.0,
+        tired: 0.0,
+        carrying: 0,
+        last_birth: u32::MAX,
+        gut: Default::default(),
+    };
+    assert!(arena::hunts(Species::Lion, &grown(Species::Zebra)));
+    assert!(arena::hunts(Species::Cheetah, &grown(Species::Gazelle)));
+    for prey in [
+        Species::Cheetah,
+        Species::Jackal,
+        Species::Hyena,
+        Species::Leopard,
+    ] {
+        assert!(!arena::hunts(Species::Lion, &grown(prey)), "{prey:?}");
+    }
+}
