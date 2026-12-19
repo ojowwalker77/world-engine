@@ -230,4 +230,9 @@ fn golden_world_hash() {
 // map grows on every core (the same on any machine and any number of cores).
 // Then grass fires began to run at a grass fire's speed, fronts to come in across the upwind
 // edge from beyond the map, and the plants' spin-up to burn with the same fronts.
-const GOLDEN: &str = "034a57aeb9d16948";
+// Then the rift's plants came (twenty kinds more, hashed and diced though none grows in this
+// temperate land), each kind with a temperature, clay, standing-water and soil-hunger fit;
+// within a layer the taller kinds shade the shorter; cured grass fuels a fire by how much of it
+// stands; and salt began to bite harder; a kind that
+// is not on a cell and cannot take there skips its dice.
+const GOLDEN: &str = "f6f8351c3c75e259";

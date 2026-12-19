@@ -19,7 +19,7 @@
 
 use super::{Animal, Animals, Doing, Species};
 use crate::land::Land;
-use crate::life::plants::{Kind, Layer, Plants};
+use crate::life::plants::{Layer, Plants};
 use crate::weather::Weather;
 
 /// Which senses picked something up.
@@ -121,10 +121,9 @@ impl Senses<'_> {
         cy * n + cx
     }
 
-    /// Grass height on a cell, m: one season's shoots, as much as stands.
+    /// Grass height on a cell, m: the ground layer as it stands ([`Plants::ground_m`]).
     fn grass_m(&self, i: usize) -> f32 {
-        let t = Kind::Grass.traits();
-        t.tall_m as f32 * self.plants.get(Kind::Grass, i) as f32 / crate::life::plants::FULL as f32
+        self.plants.ground_m(i) as f32
     }
 
     /// How much of the view gets through from (ax, ay, eye height) to (bx, by) of `tall`

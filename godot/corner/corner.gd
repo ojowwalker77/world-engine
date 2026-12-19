@@ -286,6 +286,7 @@ func _ready() -> void:
 	# Let mouse drags fall through to _unhandled_input; the panel's own controls still take theirs.
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	view = ClassDB.instantiate("ValleyView")
+	_load_plant_kinds()
 	if specimen != "":
 		CELLS = 4
 		F = CELLS * SUB
@@ -1544,7 +1545,7 @@ func _build_far_plants(far: Node3D, n: int, corner_h: PackedFloat32Array, frame:
 	for kind in STAND_KINDS:
 		var field: PackedFloat32Array = stands[kind]
 		var ages: PackedByteArray = view.get_age(day, kind)
-		var unit: float = DRAWN_M[kind]
+		var unit: float = _drawn_m(kind)
 		# A few shapes per kind, made at scale 1 with the corner's own builders, each at two
 		# grains: coarse voxels, and coarser still for the widest views.
 		var shapes: Array = []
@@ -2086,11 +2087,34 @@ const THORN_LEAVES := [Color(0.80, 0.84, 0.36), Color(0.48, 0.66, 0.22), Color(0
 const THORN_BARK := Color(0.40, 0.28, 0.22)
 const FEVER_LEAVES := [Color(0.90, 0.96, 0.46), Color(0.62, 0.84, 0.30), Color(0.30, 0.58, 0.22), Color(0.12, 0.36, 0.16)]
 const FEVER_BARK := Color(0.82, 0.84, 0.36)
-## Scrub and the trees the sim grows, by its kind names; the trees are the canopy kinds.
-const TREE_KINDS := ["oak", "willow", "acacia", "fever_tree"]
-const STAND_KINDS := ["oak", "willow", "acacia", "fever_tree", "shrub"]
-## Drawn height of each kind's model at scale 1, metres (measured with --ruler).
+## Bushes and trees the sim grows, by its kind names (from the view's get_plant_kinds): the
+## trees are the canopy kinds. Filled in once the view exists.
+var TREE_KINDS: Array = []
+var STAND_KINDS: Array = []
+## Drawn height of each kind's model at scale 1, metres (measured with --ruler). Kinds with no
+## model of their own are drawn with the plain tree or bush and take its height.
 const DRAWN_M := {"oak": 4.3, "willow": 4.5, "acacia": 3.7, "fever_tree": 5.0, "shrub": 0.81}
+
+
+## The bush and tree kinds from the sim, canopy first.
+func _load_plant_kinds() -> void:
+	var kinds: Dictionary = view.get_plant_kinds()
+	TREE_KINDS.clear()
+	STAND_KINDS.clear()
+	var bushes: Array = []
+	for kname in kinds:
+		match kinds[kname]["layer"]:
+			"canopy":
+				TREE_KINDS.append(kname)
+			"shrub":
+				bushes.append(kname)
+	STAND_KINDS = TREE_KINDS + bushes
+
+
+func _drawn_m(kind: String) -> float:
+	if DRAWN_M.has(kind):
+		return DRAWN_M[kind]
+	return DRAWN_M["oak"] if TREE_KINDS.has(kind) else DRAWN_M["shrub"]
 
 
 ## One plant of a kind (a sim kind name), at a scale.
@@ -2100,6 +2124,8 @@ func _plant_vox(kind: String, scale: float) -> Dictionary:
 		"willow": return _season(_tree(scale, WILLOW_LEAVES), "willow")
 		"acacia": return _thorn_tree(scale)
 		"fever_tree": return _fever_tree(scale)
+	if TREE_KINDS.has(kind):
+		return _tree(scale, LEAVES)
 	return _bush(scale)
 
 
@@ -2296,7 +2322,7 @@ func _build_trees(root: Node3D, n: int, stands: Dictionary) -> void:
 		var field: PackedFloat32Array = stands[kind]
 		var ages: PackedByteArray = view.get_age(day, kind)
 		# Drawn height of the model at scale 1, metres (measured with --ruler).
-		var unit: float = DRAWN_M[kind]
+		var unit: float = _drawn_m(kind)
 		var cells: Array = []
 		var total := 0.0
 		for z in CELLS:

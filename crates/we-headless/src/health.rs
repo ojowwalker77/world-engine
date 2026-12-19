@@ -7,18 +7,26 @@
 //! site.
 
 use we_world::life::animals;
-use we_world::life::plants::{self, Layer};
 use we_world::life::tally::What;
 
 use crate::report::Report;
 
 /// Checks known to fail today, each with what has to change. Remove a line when its fix lands;
 /// CI fails if a listed check starts to pass, so the list never goes stale.
-pub const KNOWN: &[(&str, &str)] = &[(
-    "lightning",
-    "a storm sends 1 to 4 strikes whatever the size of the map; strikes should scale with \
+pub const KNOWN: &[(&str, &str)] = &[
+    (
+        "lightning",
+        "a storm sends 1 to 4 strikes whatever the size of the map; strikes should scale with \
          area and the region's flash density",
-)];
+    ),
+    (
+        "life settles",
+        "the rift's plants wait on animals: sodom apple only takes bare, trampled ground and \
+         sycamore figs need birds, bats and monkeys to carry their seed along the river; \
+         aloe and bowstring hemp still creep out on their roots after 20 years; and zebra, \
+         giraffe and jackal are born faster than their mothers could bear",
+    ),
+];
 
 /// One check.
 #[derive(Clone, Debug)]
@@ -124,15 +132,7 @@ pub fn checks(r: &Report) -> Vec<Check> {
     });
 
     // Woody cover can't pass what the rain allows.
-    let woody = mean(r.months.iter().map(|m| {
-        plants::ALL
-            .iter()
-            .enumerate()
-            .filter(|(_, k)| k.traits().layer != Layer::Ground)
-            .map(|(i, _)| m.cover[i])
-            .sum::<f64>()
-            .min(100.0)
-    }));
+    let woody = mean(r.months.iter().map(|m| m.woody_pct));
     let woody_max = (0.14 * map - 14.2).clamp(0.0, 100.0);
     out.push(Check {
         name: "woody cover",
