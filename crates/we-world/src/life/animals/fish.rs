@@ -14,8 +14,8 @@
 //! - **Arctic char**: the coldest of them, best near 15 °C, dying above about 22 °C (Larsson
 //!   2005, J. Fish Biol. 66:1). Spawns in autumn on the lake bottom; its eggs lie there all
 //!   winter, so it needs water deeper than the ice gets. Eats plankton and bottom animals.
-//! - **Perch**: warm-summer lakes of the boreal lowlands, best near 23 °C (Karås and Thoresson
-//!   1992, Env. Biol. Fish. 35:177). Spawns in spring in shallow water once it warms past
+//! - **Perch**: warm-summer lakes of the boreal lowlands, growing best near 20-23 °C (Karås and
+//!   Thoresson 1992, Env. Biol. Fish. 35:177). Spawns in spring in shallow water once it warms past
 //!   about 8 °C, eats plankton and insects, the big ones fish.
 //! - **Pike**: the hunter. Best near 20 °C (Casselman 1978, Am. Fish. Soc. Spec. Publ. 11:114).
 //!   Spawns right after the ice goes, in flooded grass and marsh under a metre of water, and
@@ -60,7 +60,7 @@ pub enum Spawns {
     LakeBottom,
     /// Shallow standing water (under 1.5 m), once it is warm enough.
     Shallows,
-    /// Flooded grass and marsh under a metre of water.
+    /// Weedy edges, flooded grass and marsh under a metre of water.
     FloodedMarsh,
 }
 
@@ -133,7 +133,7 @@ pub const FISH_TRAITS: [FishTraits; FISH] = [
         under_ice_cm: 100,
         most_kg_m2: 0.008,
         grows: 0.004,
-        dies: 0.0008,
+        dies: 0.0005,
         eats_fish: false,
         spawns: Spawns::Stream,
         spawn_months: (9, 10),
@@ -150,7 +150,7 @@ pub const FISH_TRAITS: [FishTraits; FISH] = [
         under_ice_cm: 100,
         most_kg_m2: 0.006,
         grows: 0.003,
-        dies: 0.0008,
+        dies: 0.0005,
         eats_fish: false,
         spawns: Spawns::LakeBottom,
         spawn_months: (8, 10),
@@ -160,14 +160,14 @@ pub const FISH_TRAITS: [FishTraits; FISH] = [
     FishTraits {
         name: "perch",
         lat: (40, 70),
-        grows_c: (6.0, 23.0, 31.0),
+        grows_c: (5.0, 20.0, 31.0),
         dies_c: 31.0,
         cold_c: -99.0,
         depth_cm: 20,
         under_ice_cm: 60,
         most_kg_m2: 0.008,
-        grows: 0.005,
-        dies: 0.0008,
+        grows: 0.006,
+        dies: 0.0005,
         eats_fish: false,
         spawns: Spawns::Shallows,
         spawn_months: (3, 5),
@@ -184,7 +184,7 @@ pub const FISH_TRAITS: [FishTraits; FISH] = [
         under_ice_cm: 60,
         most_kg_m2: 0.003,
         grows: 0.004,
-        dies: 0.0008,
+        dies: 0.0005,
         eats_fish: true,
         spawns: Spawns::FloodedMarsh,
         spawn_months: (2, 4),
