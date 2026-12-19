@@ -54,10 +54,12 @@ struct Band<'a> {
 }
 
 impl Band<'_> {
-    fn layer(&self, l: Layer, j: usize) -> u16 {
-        ALL.iter()
-            .filter(|k| k.traits().layer == l)
-            .map(|&k| self.cover[k as usize][j])
+    /// Cover of a whole layer on a cell (it may run past [`FULL`] in the middle of a growth
+    /// step).
+    fn layer(&self, l: Layer, j: usize) -> u32 {
+        l.kinds()
+            .iter()
+            .map(|&k| self.cover[k as usize][j] as u32)
             .sum()
     }
 }
@@ -219,6 +221,23 @@ pub enum Layer {
 }
 
 impl Layer {
+    /// The kinds in this layer, tallest first (kind order among equals).
+    pub fn kinds(self) -> &'static [Kind] {
+        static BY_LAYER: std::sync::OnceLock<[Vec<Kind>; 3]> = std::sync::OnceLock::new();
+        let all = BY_LAYER.get_or_init(|| {
+            [Layer::Ground, Layer::Shrub, Layer::Canopy].map(|l| {
+                let mut v: Vec<Kind> = ALL
+                    .iter()
+                    .copied()
+                    .filter(|k| k.traits().layer == l)
+                    .collect();
+                v.sort_by(|a, b| b.traits().tall_m.total_cmp(&a.traits().tall_m));
+                v
+            })
+        });
+        &all[self as usize]
+    }
+
     /// Ash this deep buries the layer outright, mm: grass and reeds under a few centimetres,
     /// scrub under tens; trees stand above any fall.
     pub fn buried_by_mm(self) -> f64 {
@@ -1383,10 +1402,11 @@ impl Plants {
 
     /// Cover of a whole layer on a cell, 0..=[`FULL`].
     pub fn layer(&self, l: Layer, i: usize) -> u16 {
-        ALL.iter()
-            .filter(|k| k.traits().layer == l)
-            .map(|&k| self.get(k, i))
-            .sum()
+        l.kinds()
+            .iter()
+            .map(|&k| self.get(k, i) as u32)
+            .sum::<u32>()
+            .min(FULL as u32) as u16
     }
 
     /// Water in the root zone as a share of what it holds, 0..=1.
@@ -1848,14 +1868,11 @@ impl Plants {
         let dt = span / DAYS_PER_YEAR as f64;
         let warm = warmth(day.temperature);
         let seed: Vec<Vec<f64>> = ALL
-            .iter()
+            .par_iter()
             .map(|&k| blur(&self.cover[k as usize], side, k.traits().reach))
             .collect();
         let full = FULL as f64;
         let leafing = self.leafing;
-        // Tallest first: within a layer, a kind stands in the shade of the taller ones.
-        let mut by_height = ALL;
-        by_height.sort_by(|a, b| b.traits().tall_m.total_cmp(&a.traits().tall_m));
         let base = rng.next_u64();
         let cov = |b: &Band, k: Kind, j: usize| b.cover[k as usize][j] as f64 / full;
         self.bands().into_par_iter().for_each(|mut b| {
@@ -1874,7 +1891,7 @@ impl Plants {
                 let mut over = [0.0f64; KINDS];
                 for l in [Layer::Ground, Layer::Shrub, Layer::Canopy] {
                     let (mut acc, mut tie, mut h) = (0.0, 0.0, f64::INFINITY);
-                    for k in by_height.iter().filter(|k| k.traits().layer == l) {
+                    for k in l.kinds() {
                         let tall = k.traits().tall_m;
                         if tall < h {
                             acc += tie;
@@ -1887,6 +1904,11 @@ impl Plants {
                 }
                 for k in ALL {
                     let t = k.traits();
+                    // A kind that is not here and cannot live here has nothing to do.
+                    if s.ground[k as usize][i] == 0.0 && b.cover[k as usize][j] == 0 {
+                        b.age[k as usize][j] = 0;
+                        continue;
+                    }
                     let (light, room) = match t.layer {
                         Layer::Canopy => (1.0, 1.0 - canopy),
                         Layer::Shrub => (1.0 - 0.75 * canopy, 1.0 - shrub),
@@ -1897,21 +1919,30 @@ impl Plants {
                     let light = light * (1.0 - 0.5 * over[k as usize].min(1.0));
                     let lit = (light / t.light).min(1.0);
                     let home = habitat(k as usize, s, i, wetness);
-                    let mut vigor = Stat::new(home * lit * warm);
                     // Fresh ash smothers what is short enough to be buried; once it weathers, it
                     // feeds the soil.
                     let buried = (ash_mm / t.layer.buried_by_mm()).clamp(0.0, 1.0);
-                    if buried > 0.0 {
-                        vigor.push("buried by ash", Op::Times(1.0 - buried));
-                    }
-                    if ash_rich > 0.0 {
-                        vigor.push(
-                            "weathered ash",
-                            Op::Times(richer(t.hungry, s.fertility[i], ash_rich)),
-                        );
-                    }
-                    let vigor = vigor.value();
+                    let vigor = if buried > 0.0 || ash_rich > 0.0 {
+                        let mut vigor = Stat::new(home * lit * warm);
+                        if buried > 0.0 {
+                            vigor.push("buried by ash", Op::Times(1.0 - buried));
+                        }
+                        if ash_rich > 0.0 {
+                            vigor.push(
+                                "weathered ash",
+                                Op::Times(richer(t.hungry, s.fertility[i], ash_rich)),
+                            );
+                        }
+                        vigor.value()
+                    } else {
+                        home * lit * warm
+                    };
                     let c = b.cover[k as usize][j] as f64;
+                    if c == 0.0 && vigor == 0.0 {
+                        // None here, and none can take: nothing to do.
+                        b.age[k as usize][j] = 0;
+                        continue;
+                    }
                     let grow = t.growth * vigor * c * room.max(0.0);
                     // Dying: old age, plus fast when the place cannot keep it (dry spells only
                     // stall the grasses that cure, which wait as seed and roots for rain).
@@ -1955,9 +1986,9 @@ impl Plants {
                 }
                 // Keep each layer within the cell.
                 for l in [Layer::Ground, Layer::Shrub, Layer::Canopy] {
-                    let total = b.layer(l, j) as u32;
+                    let total = b.layer(l, j);
                     if total > FULL as u32 {
-                        for k in ALL.iter().filter(|k| k.traits().layer == l) {
+                        for k in l.kinds() {
                             let c = &mut b.cover[*k as usize][j];
                             *c = (*c as u32 * FULL as u32 / total) as u16;
                         }

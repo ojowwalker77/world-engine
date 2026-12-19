@@ -114,5 +114,6 @@ fn golden_look() {
 // the run moved to seed 6 to keep a fire in it.
 // Then the rift's plants came: the plant frame keeps every kind's cover (not scrub and four
 // trees), the ground layer and its greenness count every ground kind, each cell stands its
-// commonest bush and its commonest tree, and the plants' new fits and shading moved growth.
-const GOLDEN_LOOK: &str = "289f50e1d27fbe84";
+// commonest bush and its commonest tree, and the plants' new fits and shading moved growth; a kind that
+// is not on a cell and cannot take there skips its dice.
+const GOLDEN_LOOK: &str = "60786f668ee7214a";
