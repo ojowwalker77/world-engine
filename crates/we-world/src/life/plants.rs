@@ -33,6 +33,8 @@ use we_core::prelude::*;
 
 /// Full cover of a cell by one layer.
 pub const FULL: u16 = 10_000;
+/// Cured grass that carries a fire as well as any, kg of dry matter per m² (a knee-high sward).
+const FINE_FUEL_KG_M2: f64 = 0.3;
 /// Plants grow every this many days (the water bucket fills and empties every day).
 pub const STEP_DAYS: u32 = 6;
 /// Seed falling on every cell from beyond the map, as a share of a fully seeded cell.
@@ -52,10 +54,12 @@ struct Band<'a> {
 }
 
 impl Band<'_> {
-    fn layer(&self, l: Layer, j: usize) -> u16 {
-        ALL.iter()
-            .filter(|k| k.traits().layer == l)
-            .map(|&k| self.cover[k as usize][j])
+    /// Cover of a whole layer on a cell (it may run past [`FULL`] in the middle of a growth
+    /// step).
+    fn layer(&self, l: Layer, j: usize) -> u32 {
+        l.kinds()
+            .iter()
+            .map(|&k| self.cover[k as usize][j] as u32)
             .sum()
     }
 }
@@ -63,12 +67,13 @@ impl Band<'_> {
 /// The kinds of plant.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Kind {
-    /// Grasses and herbs: quick, need light, go gold in a dry summer and green again with rain,
-    /// burn readily and come back from the roots.
+    /// Grasses and herbs of cooler lands: quick, need light, go gold in a dry summer and green
+    /// again with rain, burn readily and come back from the roots.
     Grass,
-    /// Reeds and sedge: only where the ground stays wet; spread by runners.
+    /// Common reed (Phragmites), found the world over: only where the ground stays wet, in water
+    /// up to a metre; spreads by runners.
     Reed,
-    /// Scrub: tough, thrives on thin dry soil, burns hot, resprouts.
+    /// Scrub of cooler lands: tough, thrives on thin dry soil, burns hot, resprouts.
     Shrub,
     /// A slow, deep-rooted, drought-hardy tree whose seedlings take shade; thick bark.
     Oak,
@@ -76,14 +81,84 @@ pub enum Kind {
     Willow,
     /// The umbrella thorn (Acacia tortilis) of dry tropical grassland: a flat crown on a short
     /// trunk, roots down to deep water, a thin-barked sapling that fire kills and a tree that
-    /// lives through it once grown.
+    /// lives through it once grown. Leaves and pods are rich, behind hooked thorns.
     Acacia,
     /// The fever tree (Acacia xanthophloea): tall, yellow-barked, only where the water table
     /// is shallow, by lakes, springs and flood flats; it takes some salt.
     FeverTree,
+    /// Red oat grass (Themeda triandra), the tussock of East Africa's open grassland: knee high,
+    /// red-gold when dry, made by fire (it sprouts back first and sweetest after a burn), and
+    /// the best grazing of the dry plains, so heavy grazing thins it out.
+    RedOatGrass,
+    /// Star grass (Cynodon), the low runner grass of rich, trampled ground: it creeps over
+    /// bare earth, keeps its growing points under the bite, and gains wherever grazing holds the
+    /// tall grass down.
+    StarGrass,
+    /// Guinea grass (Megathyrsus maximus): a tall, leafy bunch grass of rich, moist soil that
+    /// grows on in the half shade under trees and along watercourses.
+    GuineaGrass,
+    /// Wire grass (Aristida): a thin, wiry, short-lived grass with long-awned seed that takes over
+    /// poor, dry and overgrazed ground; nothing wants to eat it.
+    WireGrass,
+    /// Salt grass (Sporobolus spicatus): a low, spiky runner grass of salty and soda flats by
+    /// the lakes, where hardly anything else can grow.
+    SaltGrass,
+    /// Lakeshore sedge (Cyperus laevigatus): a short rush of wet, salty and soda shores, in a few
+    /// centimetres of water; it stays green when the grass has dried.
+    Sedge,
+    /// Papyrus (Cyperus papyrus): four-metre stems in standing fresh water up to waist deep and
+    /// more; salt kills it. It spreads on its roots into thick swamp.
+    Papyrus,
+    /// Sodom apple (Solanum incanum): a prickly, poisonous little bush with yellow fruit that
+    /// birds spread onto bare, trampled and overgrazed ground; no animal grazes it.
+    SodomApple,
+    /// Leleshwa (Tarchonanthus camphoratus): a grey, camphor-scented bush of the cooler, higher
+    /// rift floor; bitter, so nothing browses it, and it thickens where grazing and fire leave
+    /// the grass weak. Its fluffy seed blows far.
+    Leleshwa,
+    /// Croton bush (Croton dichogamus): an evergreen thicket shrub of thin soil over lava and
+    /// rock; its leaves are bitter and few animals touch them.
+    Croton,
+    /// Toothbrush bush (Salvadora persica): a sprawling, salty-leaved evergreen of hot alluvial
+    /// and saline flats, roots down to groundwater; goats and camels browse it, birds eat its
+    /// berries and carry the seed.
+    ToothbrushBush,
+    /// Raisin bush (Grewia bicolor): a dry-country shrub whose small sweet berries feed birds,
+    /// monkeys and people, and whose leaves are good browse; it drops them in a long drought.
+    RaisinBush,
+    /// Aloe (Aloe secundiflora): a rosette of thick, toothed, water-storing leaves on rocky and
+    /// thin ground; it rides out droughts no grass can, and is bitter to every grazer.
+    Aloe,
+    /// Bowstring hemp (Sansevieria robusta): stiff, sword-like succulent leaves in clumps under
+    /// bushes and trees on dry ground, spreading by roots; its fibre was the old string and
+    /// rope.
+    Sansevieria,
+    /// Whistling thorn (Acacia drepanolobium): a low thorn tree of black cracking clay and almost
+    /// nowhere else. Ants live in its swollen thorns and swarm what browses it; the wind whistles
+    /// through their holes.
+    WhistlingThorn,
+    /// Myrrh tree (Commiphora africana): a squat, spiny, peeling-barked tree of dry rocky ground,
+    /// leafless through the dry season; it bleeds scented resin.
+    Commiphora,
+    /// Candelabra tree (Euphorbia candelabrum): a great succulent of the rift's lava and rocky
+    /// slopes, arms raised like a candlestick; its white latex burns the skin, so nothing eats
+    /// it, but fire does, so it keeps to stony ground where grass fires can't reach.
+    Candelabra,
+    /// Doum palm (Hyphaene compressa): a forked fan palm of hot, dry lowlands (below about
+    /// 1,000 m) that needs a high water table, along rivers and lakes; elephants and baboons
+    /// eat its hard fruit and carry the seed.
+    DoumPalm,
+    /// Sycamore fig (Ficus sycomorus): a huge, spreading tree of riverbanks and springs, roots
+    /// to groundwater; it fruits all year, feeding birds, bats, monkeys and browsers, which
+    /// carry its seed far.
+    SycamoreFig,
+    /// Desert date (Balanites aegyptiaca): a hardy, green-thorned tree of dry plains and flood
+    /// flats that takes salt and clay; goats and elephants eat its leaves and dates and spread
+    /// the stones.
+    DesertDate,
 }
 
-pub const KINDS: usize = 7;
+pub const KINDS: usize = 27;
 pub const ALL: [Kind; KINDS] = [
     Kind::Grass,
     Kind::Reed,
@@ -92,8 +167,27 @@ pub const ALL: [Kind; KINDS] = [
     Kind::Willow,
     Kind::Acacia,
     Kind::FeverTree,
+    Kind::RedOatGrass,
+    Kind::StarGrass,
+    Kind::GuineaGrass,
+    Kind::WireGrass,
+    Kind::SaltGrass,
+    Kind::Sedge,
+    Kind::Papyrus,
+    Kind::SodomApple,
+    Kind::Leleshwa,
+    Kind::Croton,
+    Kind::ToothbrushBush,
+    Kind::RaisinBush,
+    Kind::Aloe,
+    Kind::Sansevieria,
+    Kind::WhistlingThorn,
+    Kind::Commiphora,
+    Kind::Candelabra,
+    Kind::DoumPalm,
+    Kind::SycamoreFig,
+    Kind::DesertDate,
 ];
-
 /// Where on Earth a kind lives wild, by latitude. Seed from beyond the map only brings the
 /// kinds of the belt the land lies in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -127,6 +221,23 @@ pub enum Layer {
 }
 
 impl Layer {
+    /// The kinds in this layer, tallest first (kind order among equals).
+    pub fn kinds(self) -> &'static [Kind] {
+        static BY_LAYER: std::sync::OnceLock<[Vec<Kind>; 3]> = std::sync::OnceLock::new();
+        let all = BY_LAYER.get_or_init(|| {
+            [Layer::Ground, Layer::Shrub, Layer::Canopy].map(|l| {
+                let mut v: Vec<Kind> = ALL
+                    .iter()
+                    .copied()
+                    .filter(|k| k.traits().layer == l)
+                    .collect();
+                v.sort_by(|a, b| b.traits().tall_m.total_cmp(&a.traits().tall_m));
+                v
+            })
+        });
+        &all[self as usize]
+    }
+
     /// Ash this deep buries the layer outright, mm: grass and reeds under a few centimetres,
     /// scrub under tens; trees stand above any fall.
     pub fn buried_by_mm(self) -> f64 {
@@ -171,8 +282,8 @@ pub struct Traits {
     pub survives_fire: f64,
     /// How well it burns, 0..1, when dry.
     pub burns: f64,
-    /// Drops its leaves in the cold and leafs out again in the warmth.
-    pub deciduous: bool,
+    /// When it drops its leaves, if ever.
+    pub leaves: Leaves,
     /// How tall a full-grown plant stands, metres (for grass and reeds: one season's shoots).
     pub tall_m: f64,
     /// How wide a full-grown plant's crown spreads, metres.
@@ -183,9 +294,57 @@ pub struct Traits {
     pub belt: Belt,
     /// Share of the harm salt does to others that it shrugs off, 0..1.
     pub salt_ok: f64,
+    /// How much it needs a rich soil, 0..1: on the poorest soil it grows at `1 - hungry` of
+    /// its pace on the richest. Wire grass, aloes and the thorn trees that feed their own roots
+    /// get by on poor ground; star grass and figs do not.
+    pub hungry: f64,
     /// Years a tree takes to grow out of a grass fire's reach: younger, fire kills it back
     /// (0: its age makes no difference).
     pub fire_escape_years: f64,
+    /// Mean yearly air temperature it does best in, °C, low and high; it fades out over 4 °C
+    /// beyond either end. This is what keeps lowland palms off cool ground and highland bushes
+    /// off hot.
+    pub warm_c: (f64, f64),
+    /// How well it lives on black cracking clay, and on any other soil, 0..1. The clay swells
+    /// shut in the rains and splits open in the dry, tearing most tree roots.
+    pub clay_fit: (f64, f64),
+    /// Deepest standing water it lives in, cm (0: no more than a puddle).
+    pub stands_in_cm: u16,
+    /// Cures gold in a drought (a grass): it waits out a dry spell as roots and seed instead of
+    /// dying back, and its dry stems are the fire's fuel.
+    pub cures: bool,
+    /// Dry matter a full cover of it stands, kg per m² (for a tree, the leaves and shoots a
+    /// browser could reach if the crowns were all low).
+    pub kg_m2: f64,
+    /// What it is to an animal that eats it.
+    pub forage: Forage,
+}
+
+/// When a kind drops its leaves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Leaves {
+    /// Never all at once.
+    Evergreen,
+    /// In the cold, leafing out again in the warmth.
+    Cold,
+    /// In a long dry season, leafing out again with the rains.
+    Drought,
+}
+
+/// A kind as food.
+#[derive(Clone, Copy, Debug)]
+pub struct Forage {
+    /// How readily animals eat it, 0..1: thorns, ants, bitter or poisonous sap and hard,
+    /// wiry stems hold them off. Animals take each kind in proportion to this.
+    pub taste: f64,
+    /// Crude protein, % of dry matter, green and dry (grass gone gold, or a tree in its dry
+    /// season).
+    pub protein: (f64, f64),
+    /// Share of it an animal can digest, %, green and dry.
+    pub digest: (f64, f64),
+    /// Share of what is bitten off that it keeps, 0..1: runner grasses keep their growing
+    /// points under the bite, tall tussocks and shoots lose theirs.
+    pub bite_ok: f64,
 }
 
 /// The kinds, in [`Kind`] order.
@@ -207,13 +366,25 @@ pub const TRAITS: [Traits; KINDS] = [
         die_back: 0.6,
         survives_fire: 0.6,
         burns: 1.0,
-        deciduous: false,
+        leaves: Leaves::Evergreen,
         tall_m: 0.6,
         wide_m: 0.3,
         half_grown_years: 0.5,
-        belt: Belt::Any,
+        belt: Belt::Temperate,
         salt_ok: 0.0,
+        hungry: 0.7,
         fire_escape_years: 0.0,
+        warm_c: (4.0, 22.0),
+        clay_fit: (1.0, 1.0),
+        stands_in_cm: 0,
+        cures: true,
+        kg_m2: 0.3,
+        forage: Forage {
+            taste: 0.8,
+            protein: (14.0, 5.0),
+            digest: (65.0, 45.0),
+            bite_ok: 0.4,
+        },
     },
     Traits {
         name: "reed",
@@ -232,13 +403,25 @@ pub const TRAITS: [Traits; KINDS] = [
         die_back: 2.0,
         survives_fire: 0.5,
         burns: 0.6,
-        deciduous: false,
+        leaves: Leaves::Evergreen,
         tall_m: 1.8,
         wide_m: 0.6,
         half_grown_years: 1.0,
         belt: Belt::Any,
-        salt_ok: 0.0,
+        salt_ok: 0.3,
+        hungry: 0.6,
         fire_escape_years: 0.0,
+        warm_c: (5.0, 32.0),
+        clay_fit: (1.0, 1.0),
+        stands_in_cm: 100,
+        cures: false,
+        kg_m2: 2.0,
+        forage: Forage {
+            taste: 0.3,
+            protein: (10.0, 6.0),
+            digest: (50.0, 40.0),
+            bite_ok: 0.6,
+        },
     },
     Traits {
         name: "shrub",
@@ -257,13 +440,25 @@ pub const TRAITS: [Traits; KINDS] = [
         die_back: 0.8,
         survives_fire: 0.35,
         burns: 1.0,
-        deciduous: false,
+        leaves: Leaves::Evergreen,
         tall_m: 2.0,
         wide_m: 3.0,
         half_grown_years: 5.0,
-        belt: Belt::Any,
+        belt: Belt::Temperate,
         salt_ok: 0.0,
+        hungry: 0.7,
         fire_escape_years: 0.0,
+        warm_c: (4.0, 24.0),
+        clay_fit: (0.6, 1.0),
+        stands_in_cm: 0,
+        cures: false,
+        kg_m2: 0.1,
+        forage: Forage {
+            taste: 0.5,
+            protein: (12.0, 9.0),
+            digest: (55.0, 45.0),
+            bite_ok: 0.5,
+        },
     },
     Traits {
         name: "oak",
@@ -282,13 +477,25 @@ pub const TRAITS: [Traits; KINDS] = [
         die_back: 0.5,
         survives_fire: 0.6,
         burns: 0.35,
-        deciduous: true,
+        leaves: Leaves::Cold,
         tall_m: 18.0,
         wide_m: 16.0,
         half_grown_years: 30.0,
         belt: Belt::Temperate,
         salt_ok: 0.0,
+        hungry: 0.7,
         fire_escape_years: 0.0,
+        warm_c: (4.0, 20.0),
+        clay_fit: (0.5, 1.0),
+        stands_in_cm: 0,
+        cures: false,
+        kg_m2: 0.1,
+        forage: Forage {
+            taste: 0.4,
+            protein: (12.0, 9.0),
+            digest: (50.0, 40.0),
+            bite_ok: 0.5,
+        },
     },
     Traits {
         name: "willow",
@@ -307,13 +514,25 @@ pub const TRAITS: [Traits; KINDS] = [
         die_back: 2.0,
         survives_fire: 0.15,
         burns: 0.3,
-        deciduous: true,
+        leaves: Leaves::Cold,
         tall_m: 12.0,
         wide_m: 9.0,
         half_grown_years: 8.0,
         belt: Belt::Temperate,
         salt_ok: 0.0,
+        hungry: 0.7,
         fire_escape_years: 0.0,
+        warm_c: (4.0, 22.0),
+        clay_fit: (0.5, 1.0),
+        stands_in_cm: 0,
+        cures: false,
+        kg_m2: 0.12,
+        forage: Forage {
+            taste: 0.7,
+            protein: (16.0, 12.0),
+            digest: (60.0, 50.0),
+            bite_ok: 0.5,
+        },
     },
     Traits {
         name: "acacia",
@@ -332,13 +551,25 @@ pub const TRAITS: [Traits; KINDS] = [
         die_back: 0.4,
         survives_fire: 0.8,
         burns: 0.25,
-        deciduous: false,
+        leaves: Leaves::Evergreen,
         tall_m: 8.0,
         wide_m: 10.0,
         half_grown_years: 15.0,
         belt: Belt::Tropics,
         salt_ok: 0.4,
+        hungry: 0.3,
         fire_escape_years: 8.0,
+        warm_c: (18.0, 32.0),
+        clay_fit: (0.4, 1.0),
+        stands_in_cm: 0,
+        cures: false,
+        kg_m2: 0.12,
+        forage: Forage {
+            taste: 0.6,
+            protein: (18.0, 15.0),
+            digest: (60.0, 52.0),
+            bite_ok: 0.5,
+        },
     },
     Traits {
         name: "fever_tree",
@@ -357,19 +588,783 @@ pub const TRAITS: [Traits; KINDS] = [
         die_back: 1.0,
         survives_fire: 0.5,
         burns: 0.25,
-        deciduous: false,
+        leaves: Leaves::Evergreen,
         tall_m: 18.0,
         wide_m: 10.0,
         half_grown_years: 10.0,
         belt: Belt::Tropics,
         salt_ok: 0.5,
+        hungry: 0.4,
         fire_escape_years: 4.0,
+        warm_c: (14.0, 30.0),
+        clay_fit: (0.6, 1.0),
+        stands_in_cm: 0,
+        cures: false,
+        kg_m2: 0.12,
+        forage: Forage {
+            taste: 0.45,
+            protein: (15.0, 13.0),
+            digest: (58.0, 50.0),
+            bite_ok: 0.5,
+        },
+    },
+    Traits {
+        name: "red_oat_grass",
+        layer: Layer::Ground,
+        growth: 2.6,
+        reach: 2,
+        sprout: 1.2,
+        roots_cm: 100.0,
+        wilts_at: 0.12,
+        thrives_at: 0.45,
+        wet_feet: false,
+        needs_table_cm: 0,
+        light: 0.6,
+        soil_cm: 15.0,
+        lifespan: 15.0,
+        die_back: 0.6,
+        survives_fire: 0.85,
+        burns: 1.0,
+        leaves: Leaves::Evergreen,
+        tall_m: 0.9,
+        wide_m: 0.3,
+        half_grown_years: 0.15,
+        belt: Belt::Tropics,
+        salt_ok: 0.0,
+        hungry: 0.6,
+        fire_escape_years: 0.0,
+        warm_c: (13.0, 30.0),
+        clay_fit: (1.0, 1.0),
+        stands_in_cm: 0,
+        cures: true,
+        kg_m2: 0.4,
+        forage: Forage {
+            taste: 0.8,
+            protein: (9.0, 3.0),
+            digest: (60.0, 42.0),
+            bite_ok: 0.3,
+        },
+    },
+    Traits {
+        name: "star_grass",
+        layer: Layer::Ground,
+        growth: 3.5,
+        reach: 2,
+        sprout: 1.5,
+        roots_cm: 60.0,
+        wilts_at: 0.1,
+        thrives_at: 0.4,
+        wet_feet: false,
+        needs_table_cm: 0,
+        light: 0.7,
+        soil_cm: 5.0,
+        lifespan: 10.0,
+        die_back: 0.6,
+        survives_fire: 0.75,
+        burns: 0.7,
+        leaves: Leaves::Evergreen,
+        tall_m: 0.35,
+        wide_m: 0.3,
+        half_grown_years: 0.1,
+        belt: Belt::Tropics,
+        salt_ok: 0.3,
+        hungry: 0.9,
+        fire_escape_years: 0.0,
+        warm_c: (15.0, 32.0),
+        clay_fit: (0.9, 1.0),
+        stands_in_cm: 0,
+        cures: true,
+        kg_m2: 0.25,
+        forage: Forage {
+            taste: 0.85,
+            protein: (12.0, 5.0),
+            digest: (62.0, 45.0),
+            bite_ok: 0.85,
+        },
+    },
+    Traits {
+        name: "guinea_grass",
+        layer: Layer::Ground,
+        growth: 3.0,
+        reach: 3,
+        sprout: 1.0,
+        roots_cm: 80.0,
+        wilts_at: 0.1,
+        thrives_at: 0.45,
+        wet_feet: false,
+        needs_table_cm: 0,
+        light: 0.3,
+        soil_cm: 30.0,
+        lifespan: 10.0,
+        die_back: 0.8,
+        survives_fire: 0.7,
+        burns: 0.9,
+        leaves: Leaves::Evergreen,
+        tall_m: 1.5,
+        wide_m: 0.5,
+        half_grown_years: 0.2,
+        belt: Belt::Tropics,
+        salt_ok: 0.0,
+        hungry: 0.7,
+        fire_escape_years: 0.0,
+        warm_c: (18.0, 33.0),
+        clay_fit: (0.7, 1.0),
+        stands_in_cm: 0,
+        cures: true,
+        kg_m2: 0.8,
+        forage: Forage {
+            taste: 0.75,
+            protein: (10.0, 4.0),
+            digest: (60.0, 45.0),
+            bite_ok: 0.5,
+        },
+    },
+    Traits {
+        name: "wire_grass",
+        layer: Layer::Ground,
+        growth: 2.2,
+        reach: 4,
+        sprout: 3.0,
+        roots_cm: 40.0,
+        wilts_at: 0.05,
+        thrives_at: 0.22,
+        wet_feet: false,
+        needs_table_cm: 0,
+        light: 0.7,
+        soil_cm: 2.0,
+        lifespan: 4.0,
+        die_back: 0.6,
+        survives_fire: 0.4,
+        burns: 0.9,
+        leaves: Leaves::Evergreen,
+        tall_m: 0.4,
+        wide_m: 0.2,
+        half_grown_years: 0.1,
+        belt: Belt::Tropics,
+        salt_ok: 0.1,
+        hungry: 0.1,
+        fire_escape_years: 0.0,
+        warm_c: (17.0, 35.0),
+        clay_fit: (0.7, 1.0),
+        stands_in_cm: 0,
+        cures: true,
+        kg_m2: 0.15,
+        forage: Forage {
+            taste: 0.15,
+            protein: (6.0, 2.5),
+            digest: (45.0, 35.0),
+            bite_ok: 0.9,
+        },
+    },
+    Traits {
+        name: "salt_grass",
+        layer: Layer::Ground,
+        growth: 2.0,
+        reach: 2,
+        sprout: 1.0,
+        roots_cm: 60.0,
+        wilts_at: 0.1,
+        thrives_at: 0.4,
+        wet_feet: false,
+        needs_table_cm: 0,
+        light: 0.7,
+        soil_cm: 10.0,
+        lifespan: 10.0,
+        die_back: 0.6,
+        survives_fire: 0.7,
+        burns: 0.5,
+        leaves: Leaves::Evergreen,
+        tall_m: 0.3,
+        wide_m: 0.3,
+        half_grown_years: 0.15,
+        belt: Belt::Tropics,
+        salt_ok: 0.95,
+        hungry: 0.2,
+        fire_escape_years: 0.0,
+        warm_c: (15.0, 34.0),
+        clay_fit: (0.8, 1.0),
+        stands_in_cm: 0,
+        cures: true,
+        kg_m2: 0.2,
+        forage: Forage {
+            taste: 0.4,
+            protein: (7.0, 4.0),
+            digest: (50.0, 40.0),
+            bite_ok: 0.8,
+        },
+    },
+    Traits {
+        name: "sedge",
+        layer: Layer::Ground,
+        growth: 2.5,
+        reach: 2,
+        sprout: 0.8,
+        roots_cm: 50.0,
+        wilts_at: 0.5,
+        thrives_at: 0.85,
+        wet_feet: true,
+        needs_table_cm: 60,
+        light: 0.6,
+        soil_cm: 3.0,
+        lifespan: 10.0,
+        die_back: 2.0,
+        survives_fire: 0.6,
+        burns: 0.3,
+        leaves: Leaves::Evergreen,
+        tall_m: 0.4,
+        wide_m: 0.2,
+        half_grown_years: 0.5,
+        belt: Belt::Tropics,
+        salt_ok: 0.85,
+        hungry: 0.4,
+        fire_escape_years: 0.0,
+        warm_c: (15.0, 33.0),
+        clay_fit: (1.0, 1.0),
+        stands_in_cm: 20,
+        cures: false,
+        kg_m2: 0.4,
+        forage: Forage {
+            taste: 0.5,
+            protein: (9.0, 7.0),
+            digest: (52.0, 45.0),
+            bite_ok: 0.7,
+        },
+    },
+    Traits {
+        name: "papyrus",
+        layer: Layer::Ground,
+        growth: 2.0,
+        reach: 2,
+        sprout: 0.5,
+        roots_cm: 100.0,
+        wilts_at: 0.85,
+        thrives_at: 0.98,
+        wet_feet: true,
+        needs_table_cm: 10,
+        light: 0.5,
+        soil_cm: 5.0,
+        lifespan: 20.0,
+        die_back: 2.0,
+        survives_fire: 0.7,
+        burns: 0.5,
+        leaves: Leaves::Evergreen,
+        tall_m: 4.0,
+        wide_m: 1.0,
+        half_grown_years: 1.0,
+        belt: Belt::Tropics,
+        salt_ok: 0.0,
+        hungry: 0.6,
+        fire_escape_years: 0.0,
+        warm_c: (15.0, 30.0),
+        clay_fit: (1.0, 1.0),
+        stands_in_cm: 250,
+        cures: false,
+        kg_m2: 3.0,
+        forage: Forage {
+            taste: 0.2,
+            protein: (6.0, 5.0),
+            digest: (40.0, 38.0),
+            bite_ok: 0.5,
+        },
+    },
+    Traits {
+        name: "sodom_apple",
+        layer: Layer::Ground,
+        growth: 1.8,
+        reach: 5,
+        sprout: 2.0,
+        roots_cm: 80.0,
+        wilts_at: 0.08,
+        thrives_at: 0.35,
+        wet_feet: false,
+        needs_table_cm: 0,
+        light: 0.6,
+        soil_cm: 5.0,
+        lifespan: 5.0,
+        die_back: 0.3,
+        survives_fire: 0.4,
+        burns: 0.5,
+        leaves: Leaves::Evergreen,
+        tall_m: 1.0,
+        wide_m: 1.0,
+        half_grown_years: 1.0,
+        belt: Belt::Tropics,
+        salt_ok: 0.2,
+        hungry: 0.5,
+        fire_escape_years: 0.0,
+        warm_c: (15.0, 32.0),
+        clay_fit: (0.6, 1.0),
+        stands_in_cm: 0,
+        cures: false,
+        kg_m2: 0.1,
+        forage: Forage {
+            taste: 0.0,
+            protein: (0.0, 0.0),
+            digest: (0.0, 0.0),
+            bite_ok: 1.0,
+        },
+    },
+    Traits {
+        name: "leleshwa",
+        layer: Layer::Shrub,
+        growth: 0.8,
+        reach: 4,
+        sprout: 1.0,
+        roots_cm: 300.0,
+        wilts_at: 0.05,
+        thrives_at: 0.3,
+        wet_feet: false,
+        needs_table_cm: 0,
+        light: 0.45,
+        soil_cm: 8.0,
+        lifespan: 60.0,
+        die_back: 0.6,
+        survives_fire: 0.6,
+        burns: 0.8,
+        leaves: Leaves::Evergreen,
+        tall_m: 3.5,
+        wide_m: 3.0,
+        half_grown_years: 6.0,
+        belt: Belt::Tropics,
+        salt_ok: 0.2,
+        hungry: 0.3,
+        fire_escape_years: 0.0,
+        warm_c: (12.0, 23.0),
+        clay_fit: (0.4, 1.0),
+        stands_in_cm: 0,
+        cures: false,
+        kg_m2: 0.12,
+        forage: Forage {
+            taste: 0.1,
+            protein: (12.0, 11.0),
+            digest: (40.0, 38.0),
+            bite_ok: 0.9,
+        },
+    },
+    Traits {
+        name: "croton",
+        layer: Layer::Shrub,
+        growth: 0.9,
+        reach: 3,
+        sprout: 1.0,
+        roots_cm: 200.0,
+        wilts_at: 0.05,
+        thrives_at: 0.28,
+        wet_feet: false,
+        needs_table_cm: 0,
+        light: 0.4,
+        soil_cm: 5.0,
+        lifespan: 50.0,
+        die_back: 0.6,
+        survives_fire: 0.5,
+        burns: 0.7,
+        leaves: Leaves::Evergreen,
+        tall_m: 3.0,
+        wide_m: 3.0,
+        half_grown_years: 5.0,
+        belt: Belt::Tropics,
+        salt_ok: 0.1,
+        hungry: 0.3,
+        fire_escape_years: 0.0,
+        warm_c: (15.0, 29.0),
+        clay_fit: (0.3, 1.0),
+        stands_in_cm: 0,
+        cures: false,
+        kg_m2: 0.12,
+        forage: Forage {
+            taste: 0.1,
+            protein: (14.0, 12.0),
+            digest: (45.0, 42.0),
+            bite_ok: 0.9,
+        },
+    },
+    Traits {
+        name: "toothbrush_bush",
+        layer: Layer::Shrub,
+        growth: 0.6,
+        reach: 6,
+        sprout: 0.8,
+        roots_cm: 500.0,
+        wilts_at: 0.04,
+        thrives_at: 0.25,
+        wet_feet: false,
+        needs_table_cm: 600,
+        light: 0.6,
+        soil_cm: 20.0,
+        lifespan: 80.0,
+        die_back: 0.4,
+        survives_fire: 0.5,
+        burns: 0.4,
+        leaves: Leaves::Evergreen,
+        tall_m: 4.0,
+        wide_m: 5.0,
+        half_grown_years: 6.0,
+        belt: Belt::Tropics,
+        salt_ok: 0.9,
+        hungry: 0.5,
+        fire_escape_years: 0.0,
+        warm_c: (19.0, 35.0),
+        clay_fit: (0.5, 1.0),
+        stands_in_cm: 0,
+        cures: false,
+        kg_m2: 0.15,
+        forage: Forage {
+            taste: 0.6,
+            protein: (16.0, 14.0),
+            digest: (60.0, 55.0),
+            bite_ok: 0.5,
+        },
+    },
+    Traits {
+        name: "raisin_bush",
+        layer: Layer::Shrub,
+        growth: 1.0,
+        reach: 6,
+        sprout: 1.0,
+        roots_cm: 250.0,
+        wilts_at: 0.05,
+        thrives_at: 0.3,
+        wet_feet: false,
+        needs_table_cm: 0,
+        light: 0.45,
+        soil_cm: 10.0,
+        lifespan: 50.0,
+        die_back: 0.55,
+        survives_fire: 0.55,
+        burns: 0.8,
+        leaves: Leaves::Drought,
+        tall_m: 3.0,
+        wide_m: 3.0,
+        half_grown_years: 5.0,
+        belt: Belt::Tropics,
+        salt_ok: 0.2,
+        hungry: 0.4,
+        fire_escape_years: 0.0,
+        warm_c: (16.0, 32.0),
+        clay_fit: (0.5, 1.0),
+        stands_in_cm: 0,
+        cures: false,
+        kg_m2: 0.12,
+        forage: Forage {
+            taste: 0.75,
+            protein: (15.0, 11.0),
+            digest: (55.0, 45.0),
+            bite_ok: 0.5,
+        },
+    },
+    Traits {
+        name: "aloe",
+        layer: Layer::Ground,
+        growth: 1.0,
+        reach: 2,
+        sprout: 1.0,
+        roots_cm: 30.0,
+        wilts_at: 0.01,
+        thrives_at: 0.12,
+        wet_feet: false,
+        needs_table_cm: 0,
+        light: 0.6,
+        soil_cm: 2.0,
+        lifespan: 30.0,
+        die_back: 0.05,
+        survives_fire: 0.3,
+        burns: 0.05,
+        leaves: Leaves::Evergreen,
+        tall_m: 0.6,
+        wide_m: 0.7,
+        half_grown_years: 3.0,
+        belt: Belt::Tropics,
+        salt_ok: 0.3,
+        hungry: 0.1,
+        fire_escape_years: 0.0,
+        warm_c: (15.0, 33.0),
+        clay_fit: (0.3, 1.0),
+        stands_in_cm: 0,
+        cures: false,
+        kg_m2: 0.2,
+        forage: Forage {
+            taste: 0.05,
+            protein: (4.0, 4.0),
+            digest: (50.0, 50.0),
+            bite_ok: 1.0,
+        },
+    },
+    Traits {
+        name: "sansevieria",
+        layer: Layer::Ground,
+        growth: 0.4,
+        reach: 1,
+        sprout: 0.3,
+        roots_cm: 30.0,
+        wilts_at: 0.01,
+        thrives_at: 0.1,
+        wet_feet: false,
+        needs_table_cm: 0,
+        light: 0.25,
+        soil_cm: 3.0,
+        lifespan: 40.0,
+        die_back: 0.1,
+        survives_fire: 0.6,
+        burns: 0.05,
+        leaves: Leaves::Evergreen,
+        tall_m: 1.0,
+        wide_m: 0.6,
+        half_grown_years: 3.0,
+        belt: Belt::Tropics,
+        salt_ok: 0.2,
+        hungry: 0.2,
+        fire_escape_years: 0.0,
+        warm_c: (17.0, 35.0),
+        clay_fit: (0.3, 1.0),
+        stands_in_cm: 0,
+        cures: false,
+        kg_m2: 0.3,
+        forage: Forage {
+            taste: 0.1,
+            protein: (5.0, 5.0),
+            digest: (45.0, 45.0),
+            bite_ok: 0.9,
+        },
+    },
+    Traits {
+        name: "whistling_thorn",
+        layer: Layer::Canopy,
+        growth: 0.5,
+        reach: 3,
+        sprout: 1.2,
+        roots_cm: 300.0,
+        wilts_at: 0.1,
+        thrives_at: 0.4,
+        wet_feet: false,
+        needs_table_cm: 0,
+        light: 0.6,
+        soil_cm: 40.0,
+        lifespan: 80.0,
+        die_back: 0.6,
+        survives_fire: 0.75,
+        burns: 0.3,
+        leaves: Leaves::Evergreen,
+        tall_m: 5.0,
+        wide_m: 3.0,
+        half_grown_years: 8.0,
+        belt: Belt::Tropics,
+        salt_ok: 0.4,
+        hungry: 0.3,
+        fire_escape_years: 4.0,
+        warm_c: (14.0, 30.0),
+        clay_fit: (1.0, 0.08),
+        stands_in_cm: 0,
+        cures: false,
+        kg_m2: 0.12,
+        forage: Forage {
+            taste: 0.35,
+            protein: (18.0, 15.0),
+            digest: (60.0, 55.0),
+            bite_ok: 0.5,
+        },
+    },
+    Traits {
+        name: "commiphora",
+        layer: Layer::Canopy,
+        growth: 0.4,
+        reach: 5,
+        sprout: 1.0,
+        roots_cm: 200.0,
+        wilts_at: 0.03,
+        thrives_at: 0.18,
+        wet_feet: false,
+        needs_table_cm: 0,
+        light: 0.55,
+        soil_cm: 5.0,
+        lifespan: 80.0,
+        die_back: 0.3,
+        survives_fire: 0.55,
+        burns: 0.2,
+        leaves: Leaves::Drought,
+        tall_m: 5.0,
+        wide_m: 4.0,
+        half_grown_years: 10.0,
+        belt: Belt::Tropics,
+        salt_ok: 0.3,
+        hungry: 0.2,
+        fire_escape_years: 6.0,
+        warm_c: (19.0, 34.0),
+        clay_fit: (0.4, 1.0),
+        stands_in_cm: 0,
+        cures: false,
+        kg_m2: 0.1,
+        forage: Forage {
+            taste: 0.5,
+            protein: (14.0, 10.0),
+            digest: (55.0, 45.0),
+            bite_ok: 0.5,
+        },
+    },
+    Traits {
+        name: "candelabra",
+        layer: Layer::Canopy,
+        growth: 0.3,
+        reach: 6,
+        sprout: 1.2,
+        roots_cm: 150.0,
+        wilts_at: 0.02,
+        thrives_at: 0.12,
+        wet_feet: false,
+        needs_table_cm: 0,
+        light: 0.6,
+        soil_cm: 3.0,
+        lifespan: 200.0,
+        die_back: 0.2,
+        survives_fire: 0.25,
+        burns: 0.1,
+        leaves: Leaves::Evergreen,
+        tall_m: 12.0,
+        wide_m: 6.0,
+        half_grown_years: 25.0,
+        belt: Belt::Tropics,
+        salt_ok: 0.2,
+        hungry: 0.1,
+        fire_escape_years: 15.0,
+        warm_c: (14.0, 32.0),
+        clay_fit: (0.2, 1.0),
+        stands_in_cm: 0,
+        cures: false,
+        kg_m2: 0.1,
+        forage: Forage {
+            taste: 0.0,
+            protein: (0.0, 0.0),
+            digest: (0.0, 0.0),
+            bite_ok: 1.0,
+        },
+    },
+    Traits {
+        name: "doum_palm",
+        layer: Layer::Canopy,
+        growth: 0.35,
+        reach: 8,
+        sprout: 0.6,
+        roots_cm: 800.0,
+        wilts_at: 0.15,
+        thrives_at: 0.5,
+        wet_feet: false,
+        needs_table_cm: 500,
+        light: 0.6,
+        soil_cm: 30.0,
+        lifespan: 150.0,
+        die_back: 0.4,
+        survives_fire: 0.75,
+        burns: 0.4,
+        leaves: Leaves::Evergreen,
+        tall_m: 15.0,
+        wide_m: 6.0,
+        half_grown_years: 20.0,
+        belt: Belt::Tropics,
+        salt_ok: 0.7,
+        hungry: 0.5,
+        fire_escape_years: 6.0,
+        warm_c: (24.0, 35.0),
+        clay_fit: (0.5, 1.0),
+        stands_in_cm: 0,
+        cures: false,
+        kg_m2: 0.1,
+        forage: Forage {
+            taste: 0.2,
+            protein: (5.0, 5.0),
+            digest: (35.0, 35.0),
+            bite_ok: 0.6,
+        },
+    },
+    Traits {
+        name: "sycamore_fig",
+        layer: Layer::Canopy,
+        growth: 0.5,
+        reach: 12,
+        sprout: 1.2,
+        roots_cm: 800.0,
+        wilts_at: 0.2,
+        thrives_at: 0.6,
+        wet_feet: false,
+        needs_table_cm: 400,
+        light: 0.4,
+        soil_cm: 40.0,
+        lifespan: 250.0,
+        die_back: 0.6,
+        survives_fire: 0.5,
+        burns: 0.2,
+        leaves: Leaves::Evergreen,
+        tall_m: 20.0,
+        wide_m: 20.0,
+        half_grown_years: 25.0,
+        belt: Belt::Tropics,
+        salt_ok: 0.1,
+        hungry: 0.8,
+        fire_escape_years: 8.0,
+        warm_c: (17.0, 32.0),
+        clay_fit: (0.5, 1.0),
+        stands_in_cm: 0,
+        cures: false,
+        kg_m2: 0.15,
+        forage: Forage {
+            taste: 0.5,
+            protein: (13.0, 12.0),
+            digest: (60.0, 58.0),
+            bite_ok: 0.5,
+        },
+    },
+    Traits {
+        name: "desert_date",
+        layer: Layer::Canopy,
+        growth: 0.3,
+        reach: 8,
+        sprout: 0.8,
+        roots_cm: 700.0,
+        wilts_at: 0.03,
+        thrives_at: 0.2,
+        wet_feet: false,
+        needs_table_cm: 0,
+        light: 0.55,
+        soil_cm: 25.0,
+        lifespan: 150.0,
+        die_back: 0.3,
+        survives_fire: 0.7,
+        burns: 0.25,
+        leaves: Leaves::Evergreen,
+        tall_m: 8.0,
+        wide_m: 6.0,
+        half_grown_years: 15.0,
+        belt: Belt::Tropics,
+        salt_ok: 0.6,
+        hungry: 0.4,
+        fire_escape_years: 7.0,
+        warm_c: (19.0, 35.0),
+        clay_fit: (0.8, 1.0),
+        stands_in_cm: 0,
+        cures: false,
+        kg_m2: 0.12,
+        forage: Forage {
+            taste: 0.55,
+            protein: (15.0, 13.0),
+            digest: (60.0, 55.0),
+            bite_ok: 0.5,
+        },
     },
 ];
 
 impl Kind {
     pub fn traits(self) -> &'static Traits {
         &TRAITS[self as usize]
+    }
+
+    /// Whether this kind grows wild on `land`: the land lies in its latitude belt, and some of
+    /// the map is warm or cool enough for it.
+    pub fn grows_wild_on(self, land: &Land) -> bool {
+        let t = self.traits();
+        t.belt.holds(land.config.latitude)
+            && land
+                .climate
+                .temp
+                .iter()
+                .any(|&c| warm_fit(t, c as f64 / 10.0) > 0.0)
     }
 
     /// Height and crown width of one plant of this kind at an age, metres. It grows fast while
@@ -419,10 +1414,11 @@ impl Plants {
 
     /// Cover of a whole layer on a cell, 0..=[`FULL`].
     pub fn layer(&self, l: Layer, i: usize) -> u16 {
-        ALL.iter()
-            .filter(|k| k.traits().layer == l)
-            .map(|&k| self.get(k, i))
-            .sum()
+        l.kinds()
+            .iter()
+            .map(|&k| self.get(k, i) as u32)
+            .sum::<u32>()
+            .min(FULL as u32) as u16
     }
 
     /// Water in the root zone as a share of what it holds, 0..=1.
@@ -560,9 +1556,7 @@ fn site(land: &Land) -> Site {
                     if t.needs_table_cm > 0 && w.table[i] > t.needs_table_cm {
                         return 0.0;
                     }
-                    let standing = w.depth[i];
-                    if standing > 5 && !(t.wet_feet && t.layer == Layer::Ground && standing <= 100)
-                    {
+                    if w.depth[i] > t.stands_in_cm.max(5) {
                         return 0.0;
                     }
                     let soaked = w.is(i, water::STREAM | water::POND | water::MARSH)
@@ -573,9 +1567,15 @@ fn site(land: &Land) -> Site {
                         1.0
                     };
                     let soil = (s.depth[i] as f64 / t.soil_cm).min(1.0);
-                    let rich = (0.3 + 0.7 * s.fertility[i] as f64 / 255.0)
-                        * (1.0 - s.salt[i] as f64 / 255.0 * (1.0 - t.salt_ok));
-                    (drowned * soil * rich) as f32
+                    let rich =
+                        fed(t.hungry, s.fertility[i] as f64) * salted(t.salt_ok, s.salt[i] as f64);
+                    let clay = if s.kind[i] == SoilKind::BlackClay {
+                        t.clay_fit.0
+                    } else {
+                        t.clay_fit.1
+                    };
+                    let warm = warm_fit(t, land.climate.temp[i] as f64 / 10.0);
+                    (drowned * soil * rich * clay * warm) as f32
                 })
                 .collect()
         }),
@@ -617,13 +1617,30 @@ struct Day {
     gale: u32,
 }
 
-/// How much better a kind grows on soil of fertility `fertility` (0..=255) once weathered ash
-/// adds `points` to it: the same rule the site uses for fertility, (0.3 + 0.7 f), before and
-/// after.
-fn richer(fertility: u8, points: f64) -> f64 {
+/// How well a kind that needs feeding this much ([`Traits::hungry`]) grows on soil of fertility
+/// `fertility` (0..=255), 0..1.
+fn fed(hungry: f64, fertility: f64) -> f64 {
+    1.0 - hungry + hungry * fertility.clamp(0.0, 255.0) / 255.0
+}
+
+/// How much better a kind grows on soil of fertility `fertility` once weathered ash adds
+/// `points` to it: the same rule the site uses for fertility ([`fed`]), before and after.
+fn richer(hungry: f64, fertility: u8, points: f64) -> f64 {
     let f = fertility as f64;
-    let after = (f + points).min(255.0);
-    (0.3 + 0.7 * after / 255.0) / (0.3 + 0.7 * f / 255.0)
+    fed(hungry, f + points) / fed(hungry, f)
+}
+
+/// How well a kind that shrugs off `salt_ok` of the harm salt does lives on soil this salty
+/// (0..=255), 0..1. Past about two thirds of full salt, nothing that minds it lives at all.
+fn salted(salt_ok: f64, salt: f64) -> f64 {
+    (1.0 - 1.6 * salt / 255.0 * (1.0 - salt_ok)).max(0.0)
+}
+
+/// How well a kind lives where the year's mean temperature is `c` °C, 0..1: fully within its
+/// [`Traits::warm_c`], fading out over 4 °C past either end.
+fn warm_fit(t: &Traits, c: f64) -> f64 {
+    let (lo, hi) = t.warm_c;
+    smooth(lo - 4.0, lo, c) * (1.0 - smooth(hi, hi + 4.0, c))
 }
 
 fn smooth(lo: f64, hi: f64, x: f64) -> f64 {
@@ -720,18 +1737,22 @@ impl Plants {
         ash: Option<&Ash>,
         rng: &mut Rng,
     ) -> bool {
-        // Leaves: deciduous kinds lose them over about three weeks once days stay under 5 °C
-        // and leaf out again once they pass 10 °C.
+        // Leaves: cold-deciduous kinds lose them over about three weeks once days stay under
+        // 5 °C and leaf out again once they pass 10 °C; drought-deciduous kinds once most of the
+        // grass on the land has cured gold, and again once it greens.
+        let dry = self.dry.iter().map(|&d| d as u32).sum::<u32>() / self.dry.len().max(1) as u32;
         for k in ALL {
-            if !k.traits().deciduous {
-                continue;
-            }
+            let (drop, regrow) = match k.traits().leaves {
+                Leaves::Evergreen => continue,
+                Leaves::Cold => (day.temperature <= 50.0, day.temperature >= 100.0),
+                Leaves::Drought => (dry >= 170, dry <= 90),
+            };
             let i = k as usize;
             let step = (12 * day.days).min(255) as u8;
-            if day.temperature <= 50.0 {
+            if drop {
                 self.turning[i] = self.leafing[i] > 0;
                 self.leafing[i] = self.leafing[i].saturating_sub(step);
-            } else if day.temperature >= 100.0 {
+            } else if regrow {
                 self.turning[i] = false;
                 self.leafing[i] = self.leafing[i].saturating_add(step);
             }
@@ -859,7 +1880,7 @@ impl Plants {
         let dt = span / DAYS_PER_YEAR as f64;
         let warm = warmth(day.temperature);
         let seed: Vec<Vec<f64>> = ALL
-            .iter()
+            .par_iter()
             .map(|&k| blur(&self.cover[k as usize], side, k.traits().reach))
             .collect();
         let full = FULL as f64;
@@ -878,8 +1899,28 @@ impl Plants {
                 let ground = b.layer(Layer::Ground, j) as f64 / full;
                 let (ash_mm, ash_rich) =
                     ash.map_or((0.0, 0.0), |a| (a.lying_mm(i), a.rich_points(i)));
+                // Cover of the kinds in the same layer standing taller than each kind.
+                let mut over = [0.0f64; KINDS];
+                for l in [Layer::Ground, Layer::Shrub, Layer::Canopy] {
+                    let (mut acc, mut tie, mut h) = (0.0, 0.0, f64::INFINITY);
+                    for k in l.kinds() {
+                        let tall = k.traits().tall_m;
+                        if tall < h {
+                            acc += tie;
+                            tie = 0.0;
+                            h = tall;
+                        }
+                        over[*k as usize] = acc;
+                        tie += cov(&b, *k, j);
+                    }
+                }
                 for k in ALL {
                     let t = k.traits();
+                    // A kind that is not here and cannot live here has nothing to do.
+                    if s.ground[k as usize][i] == 0.0 && b.cover[k as usize][j] == 0 {
+                        b.age[k as usize][j] = 0;
+                        continue;
+                    }
                     let (light, room) = match t.layer {
                         Layer::Canopy => (1.0, 1.0 - canopy),
                         Layer::Shrub => (1.0 - 0.75 * canopy, 1.0 - shrub),
@@ -887,24 +1928,37 @@ impl Plants {
                             ((1.0 - 0.75 * canopy) * (1.0 - 0.6 * shrub), 1.0 - ground)
                         }
                     };
+                    let light = light * (1.0 - 0.5 * over[k as usize].min(1.0));
                     let lit = (light / t.light).min(1.0);
                     let home = habitat(k as usize, s, i, wetness);
-                    let mut vigor = Stat::new(home * lit * warm);
                     // Fresh ash smothers what is short enough to be buried; once it weathers, it
                     // feeds the soil.
                     let buried = (ash_mm / t.layer.buried_by_mm()).clamp(0.0, 1.0);
-                    if buried > 0.0 {
-                        vigor.push("buried by ash", Op::Times(1.0 - buried));
-                    }
-                    if ash_rich > 0.0 {
-                        vigor.push("weathered ash", Op::Times(richer(s.fertility[i], ash_rich)));
-                    }
-                    let vigor = vigor.value();
+                    let vigor = if buried > 0.0 || ash_rich > 0.0 {
+                        let mut vigor = Stat::new(home * lit * warm);
+                        if buried > 0.0 {
+                            vigor.push("buried by ash", Op::Times(1.0 - buried));
+                        }
+                        if ash_rich > 0.0 {
+                            vigor.push(
+                                "weathered ash",
+                                Op::Times(richer(t.hungry, s.fertility[i], ash_rich)),
+                            );
+                        }
+                        vigor.value()
+                    } else {
+                        home * lit * warm
+                    };
                     let c = b.cover[k as usize][j] as f64;
+                    if c == 0.0 && vigor == 0.0 {
+                        // None here, and none can take: nothing to do.
+                        b.age[k as usize][j] = 0;
+                        continue;
+                    }
                     let grow = t.growth * vigor * c * room.max(0.0);
                     // Dying: old age, plus fast when the place cannot keep it (dry spells only
-                    // stall the grass, which waits as seed and roots for rain).
-                    let failing = if k == Kind::Grass {
+                    // stall the grasses that cure, which wait as seed and roots for rain).
+                    let failing = if t.cures {
                         0.0
                     } else {
                         t.die_back * (1.0 - smooth(0.0, 0.25, home * lit))
@@ -944,9 +1998,9 @@ impl Plants {
                 }
                 // Keep each layer within the cell.
                 for l in [Layer::Ground, Layer::Shrub, Layer::Canopy] {
-                    let total = b.layer(l, j) as u32;
+                    let total = b.layer(l, j);
                     if total > FULL as u32 {
-                        for k in ALL.iter().filter(|k| k.traits().layer == l) {
+                        for k in l.kinds() {
                             let c = &mut b.cover[*k as usize][j];
                             *c = (*c as u32 * FULL as u32 / total) as u16;
                         }
@@ -961,7 +2015,7 @@ impl Plants {
                 let green: f64 = ALL
                     .iter()
                     .map(|&k| {
-                        let on = if k == Kind::Grass {
+                        let on = if k.traits().cures {
                             1.0 - b.dry[j] as f64 / 255.0
                         } else {
                             leafing[k as usize] as f64 / 255.0
@@ -1044,12 +2098,135 @@ impl Plants {
             let t = k.traits();
             f += c
                 * t.burns
-                * match k {
-                    Kind::Grass => 0.25 + 0.75 * dry,
-                    _ => damp,
+                * if t.cures {
+                    // Fine fuel: a cured grass burns by how much of it stands, against a knee-high
+                    // sward of 0.3 kg/m².
+                    (0.25 + 0.75 * dry) * (t.kg_m2 / FINE_FUEL_KG_M2).min(1.5)
+                } else {
+                    damp
                 };
         }
         (f * 255.0).clamp(0.0, 255.0) as u8
+    }
+}
+
+/// How an animal feeds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mouth {
+    /// Crops the ground layer: grasses, sedges, herbs.
+    Graze,
+    /// Strips leaves and shoots from bushes and from tree crowns low enough to reach.
+    Browse,
+}
+
+/// Food on a cell for one way of feeding.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Food {
+    /// Dry matter an animal would eat, kg per m²: each kind's standing crop weighted by its
+    /// taste (what it would rather leave is not counted).
+    pub kg_m2: f64,
+    /// Crude protein of that food, % of dry matter.
+    pub protein: f64,
+    /// Share of it an animal can digest, %.
+    pub digest: f64,
+}
+
+impl Plants {
+    /// How green a kind is on a cell now, 0..1: curing grasses by how dry the cell's grass
+    /// stands, the rest by their leaves.
+    pub fn green(&self, k: Kind, i: usize) -> f64 {
+        if k.traits().cures {
+            1.0 - self.dry[i] as f64 / 255.0
+        } else {
+            self.leafing[k as usize] as f64 / 255.0
+        }
+    }
+
+    /// Share of a kind's leaves on a cell within `reach_m` of the ground: all of a ground or
+    /// bush layer's, and of a tree's, the part of its crown below the reach.
+    pub fn within_reach(&self, k: Kind, i: usize, reach_m: f64) -> f64 {
+        if k.traits().layer != Layer::Canopy {
+            return 1.0;
+        }
+        let (tall, _) = k.size_at(self.age_years(k, i));
+        (reach_m / tall.max(0.1)).min(1.0)
+    }
+
+    /// What one kind offers an animal on a cell: kg/m² it would eat, and that food's protein
+    /// and digestibility. The one place a plant's worth as food is worked out.
+    fn kind_food(&self, k: Kind, i: usize, mouth: Mouth, reach_m: f64) -> (f64, f64, f64) {
+        let t = k.traits();
+        let fits = match mouth {
+            Mouth::Graze => t.layer == Layer::Ground,
+            Mouth::Browse => t.layer != Layer::Ground,
+        };
+        if !fits {
+            return (0.0, 0.0, 0.0);
+        }
+        let green = self.green(k, i);
+        // Leafless trees and bushes have only twigs left; cured grass still stands.
+        let on = if t.cures { 1.0 } else { 0.15 + 0.85 * green };
+        let kg = self.get(k, i) as f64 / FULL as f64
+            * t.kg_m2
+            * t.forage.taste
+            * on
+            * self.within_reach(k, i, reach_m);
+        let f = &t.forage;
+        let protein = f.protein.1 + (f.protein.0 - f.protein.1) * green;
+        let digest = f.digest.1 + (f.digest.0 - f.digest.1) * green;
+        (kg, protein, digest)
+    }
+
+    /// The food on cell `i` for an animal that feeds by `mouth` and reaches `reach_m` up.
+    pub fn food(&self, i: usize, mouth: Mouth, reach_m: f64) -> Food {
+        let mut out = Food::default();
+        for k in ALL {
+            let (kg, protein, digest) = self.kind_food(k, i, mouth, reach_m);
+            out.kg_m2 += kg;
+            out.protein += kg * protein;
+            out.digest += kg * digest;
+        }
+        if out.kg_m2 > 0.0 {
+            out.protein /= out.kg_m2;
+            out.digest /= out.kg_m2;
+        }
+        out
+    }
+
+    /// An animal eats `share` (0..1) of the [`Plants::food`] on cell `i`: each kind gives in
+    /// proportion to what it offered, and loses the cover it does not keep under the bite
+    /// ([`Forage::bite_ok`]). Grazing so falls hardest on the sweet tall grasses and leaves
+    /// room to the runner grasses and to what nothing eats.
+    pub fn eat(&mut self, i: usize, mouth: Mouth, reach_m: f64, share: f64) {
+        let share = share.clamp(0.0, 1.0);
+        for k in ALL {
+            let (kg, _, _) = self.kind_food(k, i, mouth, reach_m);
+            if kg == 0.0 {
+                continue;
+            }
+            let t = k.traits();
+            // The share of this kind's cover that was within reach and to its taste.
+            let open = t.forage.taste * self.within_reach(k, i, reach_m);
+            let c = &mut self.cover[k as usize][i];
+            *c -= (*c as f64 * share * open * (1.0 - t.forage.bite_ok)).round() as u16;
+        }
+    }
+
+    /// Height of the ground layer on a cell, metres: the cover-weighted height of its grasses,
+    /// sedges and herbs (what an animal can lie hidden in).
+    pub fn ground_m(&self, i: usize) -> f64 {
+        let mut c = 0.0;
+        let mut h = 0.0;
+        for k in ALL.iter().filter(|k| k.traits().layer == Layer::Ground) {
+            let v = self.get(*k, i) as f64;
+            c += v;
+            h += v * k.size_at(self.age_years(*k, i)).0;
+        }
+        if c > 0.0 {
+            h / c * (c / FULL as f64).min(1.0)
+        } else {
+            0.0
+        }
     }
 }
 
@@ -1455,6 +2632,121 @@ mod tests {
         }
         let buried = grass(&s);
         assert!(buried * 10 < before * 8, "{before} -> {buried}");
-        assert!(richer(100, 20.0) > 1.05 && richer(100, 0.0) == 1.0);
+        assert!(richer(0.7, 100, 20.0) > 1.05 && richer(0.7, 100, 0.0) == 1.0);
+    }
+
+    /// Share of the ground layer, over the whole map, that kinds passing `keep` make up.
+    fn ground_share(p: &Plants, keep: impl Fn(Kind) -> bool) -> f64 {
+        let n = p.water.len();
+        let all: u64 = (0..n).map(|i| p.layer(Layer::Ground, i) as u64).sum();
+        let some: u64 = ALL
+            .iter()
+            .filter(|&&k| k.traits().layer == Layer::Ground && keep(k))
+            .map(|&k| (0..n).map(|i| p.get(k, i) as u64).sum::<u64>())
+            .sum();
+        some as f64 / all.max(1) as f64
+    }
+
+    #[test]
+    fn the_rift_grows_many_kinds_each_where_it_belongs() {
+        let s = rift(3, 60);
+        let p = s.world().resource::<Plants>();
+        let land = s.world().resource::<Land>();
+        // Many kinds, in every layer.
+        for l in [Layer::Ground, Layer::Shrub, Layer::Canopy] {
+            let kinds = ALL
+                .iter()
+                .filter(|k| k.traits().layer == l && p.count(**k, FULL / 10) > 0)
+                .count();
+            assert!(kinds >= 3, "{l:?}: {kinds} kinds");
+        }
+        // Salt: the salt-proof kinds hold the salty ground, and papyrus never stands on it.
+        let salty: Vec<usize> = (0..p.water.len())
+            .filter(|&i| land.soil.salt[i] > 150)
+            .collect();
+        if !salty.is_empty() {
+            let (mut proof, mut all) = (0u64, 0u64);
+            for &i in &salty {
+                for k in ALL.iter().filter(|k| k.traits().layer == Layer::Ground) {
+                    let c = p.get(*k, i) as u64;
+                    all += c;
+                    if k.traits().salt_ok >= 0.8 {
+                        proof += c;
+                    }
+                }
+                assert!(
+                    p.get(Kind::Papyrus, i) < FULL / 10,
+                    "papyrus on salt at {i}"
+                );
+            }
+            assert!(proof * 2 > all, "salt-proof {proof} of {all}");
+        }
+        // Groundwater kinds keep to a shallow water table.
+        for k in [Kind::DoumPalm, Kind::SycamoreFig, Kind::ToothbrushBush] {
+            for (i, &table) in land.water.table.iter().enumerate() {
+                if p.get(k, i) > FULL / 5 {
+                    assert!(
+                        table <= k.traits().needs_table_cm,
+                        "{} dry at {i}",
+                        k.traits().name
+                    );
+                }
+            }
+        }
+        // No cool-country kind on the hot rift floor.
+        for k in [Kind::Grass, Kind::Shrub, Kind::Oak, Kind::Willow] {
+            assert_eq!(p.count(k, 1), 0, "{}", k.traits().name);
+        }
+    }
+
+    #[test]
+    fn heavy_grazing_turns_tall_tussock_to_runner_grass_and_weeds() {
+        // The same rift, left alone and grazed hard every day for six years.
+        let run = |grazed: bool| {
+            let mut s = rift(3, 30);
+            for _ in 0..6 * DAYS_PER_YEAR {
+                if grazed {
+                    let mut p = s.world_mut().resource_mut::<Plants>();
+                    for i in 0..p.water.len() {
+                        p.eat(i, Mouth::Graze, 0.0, 0.04);
+                    }
+                }
+                s.step();
+            }
+            let p = s.world().resource::<Plants>();
+            let tussock = ground_share(p, |k| k == Kind::RedOatGrass);
+            let shunned =
+                ground_share(p, |k| k == Kind::StarGrass || k.traits().forage.taste < 0.3);
+            (tussock, shunned)
+        };
+        let (wild_tussock, wild_shunned) = run(false);
+        let (grazed_tussock, grazed_shunned) = run(true);
+        assert!(
+            grazed_tussock < wild_tussock * 0.7,
+            "red oat grass {wild_tussock:.2} -> {grazed_tussock:.2}"
+        );
+        assert!(
+            grazed_shunned > wild_shunned * 1.3,
+            "runner grass and what nothing eats {wild_shunned:.2} -> {grazed_shunned:.2}"
+        );
+    }
+
+    #[test]
+    fn browse_keeps_its_protein_through_the_dry_season_and_grass_does_not() {
+        let mut s = rift(3, 30);
+        s.world_mut().resource_mut::<Plants>().dry.fill(255);
+        let p = s.world().resource::<Plants>();
+        let n = p.water.len();
+        let cell = |mouth| {
+            (0..n)
+                .map(|i| p.food(i, mouth, 2.0))
+                .find(|f| f.kg_m2 > 0.02)
+                .expect("something to eat")
+        };
+        let (grass, leaves) = (cell(Mouth::Graze), cell(Mouth::Browse));
+        // Cured grass falls under the ~7% crude protein an animal needs to hold its weight.
+        assert!(grass.protein < 7.0, "{grass:?}");
+        assert!(leaves.protein > 10.0, "{leaves:?}");
+        assert!(leaves.digest > grass.digest, "{leaves:?} vs {grass:?}");
     }
 }

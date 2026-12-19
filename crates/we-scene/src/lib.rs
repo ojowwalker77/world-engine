@@ -22,8 +22,8 @@ use std::sync::Arc;
 use we_world::land::soil::SoilKind;
 use we_world::land::water::kind;
 use we_world::land::{Land, Rock};
-use we_world::life::herds::{HerdEvent, Herds, Spot};
-use we_world::life::plants::{FULL, Kind, Plants};
+use we_world::life::animals::{AnimalEvent, Animals, CarcassSpot, Spot};
+use we_world::life::plants::{ALL, FULL, KINDS, Kind, Layer, Plants};
 use we_world::weather::{DAYS_PER_MONTH, DAYS_PER_YEAR, Weather, WeatherEvent, WindShape};
 
 /// Ranges of the G channel of a frame.
@@ -307,48 +307,41 @@ impl Scene {
 }
 
 impl Scene {
-    /// Scrub and trees standing on the land on a recorded day: one per cell where a kind covers
-    /// at least a sixth of it (on a canopy cell, the commoner tree). Empty without plants.
+    /// Bushes and trees standing on the land on a recorded day: on each cell, the commonest
+    /// kind of the bush layer and of the canopy, where it covers at least a sixth of the cell.
+    /// Empty without plants.
     pub fn stands(&self, day: &Day) -> Vec<Stand> {
         let Some(p) = &day.plants else {
             return Vec::new();
         };
         let mut out = Vec::new();
         let min = 255 / 6;
-        let shrub: Vec<u8> = p.shrub.iter().collect();
-        let trees: Vec<(Kind, Vec<u8>)> = TREES
-            .iter()
-            .zip(&p.trees)
-            .map(|(&k, r)| (k, r.iter().collect()))
-            .collect();
+        let cover: Vec<Vec<u8>> = p.cover.iter().map(|r| r.iter().collect()).collect();
+        #[allow(clippy::needless_range_loop)] // `i` indexes every kind's field
         for i in 0..self.size * self.size {
-            if shrub[i] >= min {
-                out.push(Stand {
-                    cell: i as u32,
-                    kind: Kind::Shrub,
-                    size: shrub[i],
-                });
-            }
-            // The commoner tree; on a tie, the first in kind order.
-            let (kind, size) = trees.iter().fold((Kind::Oak, 0u8), |best, (k, v)| {
-                if v[i] > best.1 { (*k, v[i]) } else { best }
-            });
-            if size >= min {
-                out.push(Stand {
-                    cell: i as u32,
-                    kind,
-                    size,
-                });
+            for layer in [Layer::Shrub, Layer::Canopy] {
+                // The commonest kind of the layer; on a tie, the first in kind order.
+                let (kind, size) = ALL.iter().filter(|k| k.traits().layer == layer).fold(
+                    (None, 0u8),
+                    |best, &k| {
+                        let v = cover[k as usize][i];
+                        if v > best.1 { (Some(k), v) } else { best }
+                    },
+                );
+                if let Some(kind) = kind.filter(|_| size >= min) {
+                    out.push(Stand {
+                        cell: i as u32,
+                        kind,
+                        size,
+                    });
+                }
             }
         }
         out
     }
 }
 
-/// The tree kinds, in the order [`PlantFrame::trees`] keeps them.
-pub const TREES: [Kind; 4] = [Kind::Oak, Kind::Willow, Kind::Acacia, Kind::FeverTree];
-
-/// A clump of scrub or a tree on a cell.
+/// A bush or a tree on a cell.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Stand {
     pub cell: u32,
@@ -361,21 +354,21 @@ pub struct Stand {
 /// plants share one.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PlantFrame {
-    /// Grass and reeds, 0..=255.
+    /// The whole ground layer (grasses, sedges, reeds, herbs), 0..=255.
     pub ground: Rle,
-    /// How green the ground layer is, 0 dry gold to 255 lush.
+    /// How green the ground layer is, 0 dry gold to 255 lush: curing grasses by how dry they
+    /// stand, the rest green.
     pub green: Rle,
     /// Reeds alone (also counted in `ground`), 0..=255: they stand taller than grass.
     pub reed: Rle,
     /// Share of each kind's leaves on (0..=255) and whether they are turning, by kind order.
-    pub leafing: [u8; we_world::life::plants::KINDS],
-    pub turning: [bool; we_world::life::plants::KINDS],
-    pub shrub: Rle,
-    /// Cover of each tree kind, in [`TREES`] order.
-    pub trees: [Rle; TREES.len()],
+    pub leafing: [u8; KINDS],
+    pub turning: [bool; KINDS],
+    /// Cover of each kind, 0..=255, by kind order.
+    pub cover: [Rle; KINDS],
     /// Mean age of each kind's plants per cell, whole years (255 and more read as 255), by
     /// kind order.
-    pub age: [Rle; we_world::life::plants::KINDS],
+    pub age: [Rle; KINDS],
 }
 
 impl PlantFrame {
@@ -383,14 +376,21 @@ impl PlantFrame {
         let n = p.water.len();
         let b = |v: u32| (v * 255 / FULL as u32).min(255) as u8;
         let ground: Vec<u8> = (0..n)
-            .map(|i| b(p.get(Kind::Grass, i) as u32 + p.get(Kind::Reed, i) as u32))
+            .map(|i| b(p.layer(Layer::Ground, i) as u32))
             .collect();
         let green: Vec<u8> = (0..n)
             .map(|i| {
-                let grass = p.get(Kind::Grass, i) as u32;
-                let reed = p.get(Kind::Reed, i) as u32;
-                let fresh = 255 - p.dry[i] as u32;
-                ((grass * fresh + reed * 255).checked_div(grass + reed)).unwrap_or(fresh) as u8
+                let (mut all, mut fresh) = (0u32, 0u32);
+                for k in ALL.iter().filter(|k| k.traits().layer == Layer::Ground) {
+                    let c = p.get(*k, i) as u32;
+                    all += c;
+                    fresh += if k.traits().cures {
+                        c * (255 - p.dry[i] as u32)
+                    } else {
+                        c * 255
+                    };
+                }
+                fresh.checked_div(all).unwrap_or(255 - p.dry[i] as u32) as u8
             })
             .collect();
         let kind =
@@ -401,8 +401,7 @@ impl PlantFrame {
             reed: kind(Kind::Reed),
             leafing: p.leafing,
             turning: p.turning,
-            shrub: kind(Kind::Shrub),
-            trees: TREES.map(kind),
+            cover: ALL.map(kind),
             age: std::array::from_fn(|k| {
                 Rle::encode(
                     &(0..n)
@@ -525,10 +524,12 @@ pub struct Day {
     pub events: Vec<WeatherEvent>,
     /// The plants that day, if the world has them.
     pub plants: Option<Arc<PlantFrame>>,
-    /// Where each herd on the land was at each hour of the day.
-    pub herds: Vec<Spot>,
-    /// Herds that walked in or out that day.
-    pub herd_events: Vec<HerdEvent>,
+    /// Where each animal on the land was at each hour of the day.
+    pub animals: Vec<Spot>,
+    /// Each carcass at each hour of the day.
+    pub carcasses: Vec<CarcassSpot>,
+    /// What happened to the animals that day: arrivals, departures, births, deaths, hunts.
+    pub animal_events: Vec<AnimalEvent>,
 }
 
 /// Every day the sim has run, in order, so a view can show any of them.
@@ -580,23 +581,27 @@ impl History {
             cloud_base: w.cloud_base,
             events: w.events.clone(),
             plants,
-            herds: Vec::new(),
-            herd_events: Vec::new(),
+            animals: Vec::new(),
+            carcasses: Vec::new(),
+            animal_events: Vec::new(),
         });
     }
 
-    /// Add the herds to the days just recorded. A day is recorded as it begins, so its herds
-    /// so far are only its first hour; the whole of it goes on with the next day's record, onto
-    /// the day before. Views copying days out should copy the last one again.
-    pub fn record_herds(&mut self, h: &Herds) {
+    /// Add the animals to the days just recorded. A day is recorded as it begins, so its
+    /// animals so far are only its first hour; the whole of it goes on with the next day's
+    /// record, onto the day before. Views copying days out should copy the last one again.
+    pub fn record_animals(&mut self, a: &Animals) {
         let n = self.days.len();
         if n >= 2 {
-            self.days[n - 2].herds = h.yesterday_spots.clone();
-            self.days[n - 2].herd_events = h.yesterday_events.clone();
+            let d = &mut self.days[n - 2];
+            d.animals = a.yesterday_spots.clone();
+            d.carcasses = a.yesterday_carcass_spots.clone();
+            d.animal_events = a.yesterday_events.clone();
         }
         if let Some(d) = self.days.last_mut() {
-            d.herds = h.spots.clone();
-            d.herd_events = h.events.clone();
+            d.animals = a.spots.clone();
+            d.carcasses = a.carcass_spots.clone();
+            d.animal_events = a.events.clone();
         }
     }
 

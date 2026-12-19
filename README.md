@@ -9,7 +9,7 @@ the engine never imports it.
 ```
 crates/
   we-core/      time and ticks, stable ids, seeded random streams, commands, log, replay, hashes
-  we-world/     shared world plugins: `land` (rock, relief, streams, climate), `weather`, `life` (plants), and `drift`, placeholder walkers
+  we-world/     shared world plugins: `land` (rock, relief, streams, climate), `weather`, `life` (plants, animals), and `drift`, placeholder walkers
   we-headless/  zero-player runner: no game, no graphics; replay tests live here
   we-scene/     what a view draws: per-cell heights and colours, a day-by-day history to scrub
   we-sound/     which recordings play and how, mixed from the ground under them (rules in data/sounds.json)
@@ -98,27 +98,110 @@ a tenth of the ground burns in an average year, with a big fire every ten years 
 
 ## Plants
 
-`PlantsPlugin` (needs the land and the weather) grows five kinds: grass, reeds, scrub, oak and
-willow. Each cell holds how much of it each kind covers. Nothing is placed: a kind spreads from
-its neighbours' seed (and a thin rain of seed from beyond the map) and grows wherever its needs
-are met.
+`PlantsPlugin` (needs the land and the weather) grows 27 kinds. Seven are the cool-country
+grass, scrub, oak and willow plus common reed and two tropical trees; twenty more are the plants
+of an East African rift floor:
+
+- **Ground:** red oat grass (*Themeda*), star grass (*Cynodon*), guinea grass, wire grass
+  (*Aristida*), salt grass (*Sporobolus spicatus*), lakeshore sedge, papyrus, sodom apple.
+- **Bushes:** leleshwa (*Tarchonanthus*), croton, toothbrush bush (*Salvadora*), raisin bush
+  (*Grewia*), aloe, bowstring hemp (*Sansevieria*).
+- **Trees:** umbrella thorn, fever tree, whistling thorn, myrrh (*Commiphora*), candelabra
+  (*Euphorbia*), doum palm, sycamore fig, desert date (*Balanites*).
+
+Each cell holds how much of it each kind covers. Nothing is placed: a kind spreads from its
+neighbours' seed (and a thin rain of seed from beyond the map, only of the kinds of the land's
+latitude belt) and grows wherever its needs are met.
 
 - **Water.** Each cell has a root-zone bucket sized by soil depth and texture. The day's rain
   fills it; the sun and the plants on it draw it down; a shallow water table wicks up into it.
-  Deep roots drink from the water table itself.
-- **Warmth.** Nothing grows under 5 C; growth stalls in great heat.
-- **Soil.** Too thin for a kind's roots, poor or salty ground holds it back; waterlogged ground
-  drowns all but reeds and willow, which need it.
-- **Light.** Three layers: canopy (oak, willow) shades scrub, both shade the ground (grass,
-  reeds). Kinds in one layer share its room.
-- **Change.** Grass dries to gold in the summer drought and greens again with the rain. Fire
-  burns each kind back by how well it survives (oak bark, grass roots, willow barely). Gales
-  throw some tall trees, leaving gaps. Trees arrive one sapling at a time, so woods start patchy.
+  Deep roots drink from the water table itself; some kinds (doum palm, fig, toothbrush bush,
+  fever tree, reeds) live only where it is shallow.
+- **Warmth.** Nothing grows under 5 C; growth stalls in great heat. Each kind also has the
+  yearly mean temperature it does best in, so lowland palms stay off cool ground and highland
+  bushes off hot.
+- **Soil.** Too thin for a kind's roots, poor or salty ground holds it back, each kind by how
+  hungry it is for a rich soil and how much salt it shrugs off. Black cracking clay suits
+  whistling thorn and the grasses and tears most tree roots. Standing water drowns all but
+  the kinds that stand in it (sedge a few centimetres, reeds a metre, papyrus more).
+- **Light.** Three layers: canopy shades bushes, both shade the ground. Kinds in one layer share
+  its room, and within a layer the taller kinds shade the shorter.
+- **Change.** Grasses cure gold in the dry season and green again with the rain. Some trees drop
+  their leaves in the cold, others in a long drought. Fire burns each kind back by how well it
+  survives, cured grass fuelling it by how much of it stands; young trees die in it until they
+  outgrow the grass. Gales throw some tall trees. Trees arrive one sapling at a time.
+- **Food.** Each kind has a taste to animals, crude protein and digestibility (green and dry),
+  standing dry matter, and how much of a bite it keeps. `Plants::food(cell, mouth, reach)` says
+  what a grazer or browser finds on a cell and how good it is; `Plants::eat` takes it, each kind
+  by what it offered. Grazing so falls on the sweet tussocks and makes room for runner grass and
+  for what nothing eats.
 
 A new world starts bare and is grown for `spin_up_years` (default 60) on the climate's average
-year, so it opens on plants that belong there (about 2 s more on a cloud x86 box; it runs once, when the world is made). The kinds
-are a table of traits (`TRAITS`), one row each. `--map DIR` also writes `plants.png`;
+year, so it opens on plants that belong there. The kinds are a table of traits (`TRAITS`), one
+row each, with the facts behind each in its doc comment. `--map DIR` also writes `plants.png`;
 `--plants YEARS` sets the spin-up.
+
+The Godot view (`ValleyView`) gives a renderer the sim's facts and nothing more:
+`get_plant_kinds()` (layer, full size, leaf habit, curing, water, salt, fire), `get_cover(day,
+kind)` and `get_age(day, kind)` per cell, `get_plant_size(kind, age)`, `get_leaves(day)`,
+`get_stands(day, kind)` (the commonest bush and tree per cell) and the ground's greenness in
+`get_frame`.
+
+## Animals
+
+`AnimalsPlugin` (`we_world::life::animals`, needs the land and the plants) keeps every animal on
+the land as one body: species, sex, age, weight (growing from birth weight to grown), food in
+the body (days of its needs), water (days before thirst kills it), sleep owed, and whether it
+carries young. Seventeen kinds for now, each a row of field numbers in `species.rs` (weight,
+speed, group size, what it eats and how much, how often it drinks, when it is about, how far it
+sees, smells and hears, how it hunts and how often that works, when it breeds and how long it
+lives), sources named there:
+
+- **herd prey**: zebra, wildebeest, buffalo, Grant's gazelle, impala, giraffe, warthog
+- **megaherbivores**: elephant (breaks grown trees), hippo (needs a pool a metre deep)
+- **hunters**: lion, leopard (hauls kills up trees), cheetah, wild dog, spotted hyena
+  (eats bone), black-backed jackal
+- **primates**: olive baboon (sleeps in tall trees or on cliffs)
+- **birds**: white-backed vulture
+
+Kinds in one group will share one way of deciding (a small brain later); for now that is a few
+plain rules each group reads its members' needs into: run, drink, eat at a kill, hunt, feed,
+rest. The land is a corner of a much larger country, so animals come in across the edge in
+groups at the rate the country carries them (plant-eater weight from the rain, Coe et al. 1976;
+hunter weight from the prey, Carbone and Gittleman 2002), stay hours to days and go out again.
+Nothing appears in place; what is born here is born to a mother who walked in.
+
+- **Bodies.** Every hour burns food and water (more running, in the heat, carrying or suckling
+  young) and adds sleep owed while awake. Out of food it starves, out of water it dies of
+  thirst; age, fire, hunters and prey that fights back kill too. Each death leaves a carcass.
+- **Eating.** Each animal eats from the plants under its own feet: grass cropped, shoots browsed
+  back (saplings set back, grown trees only by elephants), small things found in cover; green
+  food gives water too. Group members spread over their own ground, so the weak go short first.
+- **Senses.** `senses::Senses::around` is the only way an animal learns of others: sight (range by
+  size, dark, haze; shrubs and crowns thin it, higher ground blocks it, tall grass hides what
+  is lower than it), smell downwind only (carcasses stronger with age), sound (chases, kills,
+  hyenas at a carcass and a lion's roar carry far).
+- **Hunting.** A hunter picks the likeliest prey it senses (young, weak, old, near, not one that
+  fights), creeps or trots up and makes its rush. Whether it kills starts from its field rate
+  and is tilted by labelled `Stat` modifiers: seen coming, cover, dark, pack, young, weak, old,
+  fights back, herd stands, mother guards. Prey that senses a hunter coming runs.
+- **Carcasses.** Rot by the hour (faster in heat); the strongest group at one eats and the rest
+  wait or go (lions hold off a few hyenas, a big clan takes it); vultures soaring by day spot
+  them from beyond the edge and drop in; leopards cache theirs in trees.
+- **Life cycle.** Mothers conceive in their season when in condition, carry for their kind's
+  gestation, bear a litter, suckle (paying for the milk) and space births as their kind does.
+
+Events (`animals_arrived`, `animals_left`, `animal_born`, `animal_died` with a cause, `hunt`)
+feed the balance report through `tally()`. `AnimalBias.arrivals` is what a game pushes.
+For views, `ValleyView.get_animals(day, hour)` gives every animal (position, heading, species,
+what it is doing, size, condition, sex, carrying, id, group, speed, weight; documented on the
+function), `get_carcasses(day, hour)` the carcasses, and `animal_species()`, `animal_doings()`,
+`animal_traits(name)` the names and body sizes to draw them by.
+
+`cargo test --release -p we-world balance -- --ignored --nocapture` runs three years and prints,
+per species, how many are on the land against what the country carries, body condition, how
+the time is spent, deaths by cause and hunts by hunter and prey (`PUSH=9000` brings ten times the
+animals, `YEARS=N`).
 
 ## Determinism rules
 
@@ -145,22 +228,23 @@ cargo run --release -p we-headless -- --replay run.welog   # prints the same has
 cargo run --release -p we-headless -- --seed 1 --ticks 24 --sound sounds  # how footsteps mix here
 cargo run --release -p we-headless -- --seed 3 --ticks 0 --map maps   # pictures
 cargo run --release -p we-headless -- --rift-floor --land 136 --years 30 --report out --check  # balance report
+cargo run --release -p we-headless -- --rift-floor --land 136 --seeds 1..300 --years 3 --survey seeds --jobs 3  # rank seeds
 cargo build -p we-view                       # the Godot extension (slow first build)
 ```
 
 ### The balance report and sim health
 
-`--report DIR --years N` runs the whole world (land, weather, plants, fire, herds) for N years
+`--report DIR --years N` runs the whole world (land, weather, plants, fire, animals) for N years
 with nothing watching and writes `DIR/index.html` (charts, warnings, checks), `report.md` (the
 same in text), `data.json` (every monthly number) and plant cover maps for the first and last
 day. It records, month by month: cover of every plant kind, animals of every species on the
 land against what the country around carries, food standing and eaten, rain, temperature,
-drought, burned ground, drinkable water and every weather and herd event; and, by year, what
+drought, burned ground, drinkable water and every weather and animal event; and, by year, what
 came, left, was born or died and why. Kinds and species come from the traits tables, and counts
 from each event's `tally()` (`we_world::life::tally`), so new ones appear with no change here.
 
 It warns in plain words when a kind never takes hold, dies out, takes over, swings wildly or has
-not settled, when a species is never seen, crowds the land, is gone or explodes, when animals
+not settled, when a species is never seen, crowds the land, is gone or breeds faster than its mothers could, when animals
 eat most of the food, when there is no fire on grassland, and when a month has no water to drink.
 
 `we-headless/src/health.rs` holds the run against the real world, each check with its source:

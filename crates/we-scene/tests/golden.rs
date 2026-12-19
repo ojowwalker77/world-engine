@@ -112,6 +112,11 @@ fn golden_look() {
 // map grows on every core (the same on any machine and any number of cores).
 // Then grass fires began to run at a grass fire's speed (most of a day's fire is out by evening,
 // so a day counts the cells fire ran through) and fronts began to come in from beyond the map;
-// the run moved to seed 6 to keep a fire in it. Then lightning began to strike in proportion to
-// the land's area, and the run moved to seed 14 to keep a strike in it.
-const GOLDEN_LOOK: &str = "e9862d972bf748dc";
+// the run moved to seed 6 to keep a fire in it.
+// Then the rift's plants came: the plant frame keeps every kind's cover (not scrub and four
+// trees), the ground layer and its greenness count every ground kind, each cell stands its
+// commonest bush and its commonest tree, and the plants' new fits and shading moved growth; a kind that
+// is not on a cell and cannot take there skips its dice.
+// Then lightning began to strike in proportion to the land's area, and the run moved to seed 14
+// to keep a strike in it.
+const GOLDEN_LOOK: &str = "918f5d394f2a3e22";

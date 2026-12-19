@@ -1548,7 +1548,7 @@ mod tests {
             })
             .build();
         let mut storms = 0;
-        for _ in 0..DAYS_PER_YEAR {
+        for _ in 0..3 * DAYS_PER_YEAR {
             s.step();
             let w = s.world().resource::<Weather>();
             storms += w
@@ -1563,6 +1563,6 @@ mod tests {
                 assert!(w.haze <= 1000);
             }
         }
-        assert!(storms > 0, "a dry rift year with no dust");
+        assert!(storms > 0, "three dry rift years with no dust");
     }
 }

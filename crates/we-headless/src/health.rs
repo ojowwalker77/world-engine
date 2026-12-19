@@ -6,8 +6,7 @@
 //! times the lightning, half the rain, a kind gone), not one that differs from a single field
 //! site.
 
-use we_world::life::herds;
-use we_world::life::plants::{self, Layer};
+use we_world::life::animals;
 use we_world::life::tally::What;
 
 use crate::report::Report;
@@ -15,10 +14,11 @@ use crate::report::Report;
 /// Checks known to fail today, each with what has to change. Remove a line when its fix lands;
 /// CI fails if a listed check starts to pass, so the list never goes stale.
 pub const KNOWN: &[(&str, &str)] = &[(
-    "plant-eaters",
-    "only zebra and Grant's gazelle live here so far, a fifth of the plant-eater weight \
-         the rain carries (their shares in the species table add up to 0.2); the rest of the \
-         grazers and browsers are missing",
+    "life settles",
+    "the rift's plants wait on animals: sodom apple only takes bare, trampled ground and \
+         sycamore figs need birds, bats and monkeys to carry their seed along the river; \
+         aloe and bowstring hemp still creep out on their roots after 20 years; and zebra, \
+         giraffe and jackal are born faster than their mothers could bear",
 )];
 
 /// One check.
@@ -125,15 +125,7 @@ pub fn checks(r: &Report) -> Vec<Check> {
     });
 
     // Woody cover can't pass what the rain allows.
-    let woody = mean(r.months.iter().map(|m| {
-        plants::ALL
-            .iter()
-            .enumerate()
-            .filter(|(_, k)| k.traits().layer != Layer::Ground)
-            .map(|(i, _)| m.cover[i])
-            .sum::<f64>()
-            .min(100.0)
-    }));
+    let woody = mean(r.months.iter().map(|m| m.woody_pct));
     let woody_max = (0.14 * map - 14.2).clamp(0.0, 100.0);
     out.push(Check {
         name: "woody cover",
@@ -165,14 +157,15 @@ pub fn checks(r: &Report) -> Vec<Check> {
     });
 
     // Plant-eaters on the land against what the country carries.
-    let expected = herds::herbivore_kg_km2(map);
+    let expected = animals::herbivore_kg_km2(map);
     let kg = mean(r.months.iter().map(|m| {
-        herds::ALL_SPECIES
+        animals::ALL_SPECIES
             .iter()
+            .filter(|s| s.plant_share() >= 0.5)
             .map(|s| m.animals[*s as usize] * s.traits().kg)
             .sum::<f64>()
     })) / km2.max(1e-9);
-    let any_wild = herds::ALL_SPECIES
+    let any_wild = animals::ALL_SPECIES
         .iter()
         .any(|s| s.traits().belt.holds(r.latitude));
     out.push(Check {
@@ -257,6 +250,34 @@ pub fn verdict(checks: &[Check]) -> (Vec<&Check>, Vec<&Check>) {
         .filter(|c| c.pass() && c.skipped.is_none() && c.known().is_some())
         .collect();
     (failed, fixed)
+}
+
+/// The checks as JSON (`checks.json` beside the report), so a run's verdict can be kept and
+/// compared with later runs. `status` is ok, known (fails, and listed in [`KNOWN`]), fail or skip.
+pub fn json(checks: &[Check]) -> String {
+    let list: Vec<_> = checks
+        .iter()
+        .map(|c| {
+            let status = if c.skipped.is_some() {
+                "skip"
+            } else if c.pass() {
+                "ok"
+            } else if c.known().is_some() {
+                "known"
+            } else {
+                "fail"
+            };
+            serde_json::json!({
+                "name": c.name,
+                "value": c.value,
+                "unit": c.unit,
+                "low": c.low,
+                "high": c.high,
+                "status": status,
+            })
+        })
+        .collect();
+    serde_json::to_string_pretty(&list).unwrap_or_default()
 }
 
 #[cfg(test)]

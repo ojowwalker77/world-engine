@@ -7,7 +7,8 @@ on:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # Every run on main finishes, so each merge gets its sim report kept in sim-history.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -23,6 +24,8 @@ jobs:
         # Ubuntu is x86_64, so the golden hash test proves both architectures build the same world.
         os: [macos-15, ubuntu-latest]
     runs-on: ${{ matrix.os }}
+    permissions:
+      contents: write # to push the sim report to the sim-history branch (main only)
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -39,11 +42,52 @@ jobs:
           diff <(grep hash live.txt) <(grep hash replay.txt)
       - name: Sim health (20 years of the rift floor against real-world ranges)
         run: cargo run --release -p we-headless -- --rift-floor --land 136 --seed 3 --years 20 --report sim-health --check
+      - name: Seed survey (three seeds, one year each, ranked)
+        run: cargo run --release -p we-headless -- --rift-floor --land 136 --seeds 1..3 --years 1 --survey sim-health/seeds
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: sim-health-${{ matrix.os }}
           path: sim-health/
+      - name: Keep the sim report in the sim-history branch (main only)
+        # Both machines build the same world, so one copy is enough.
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.os == 'ubuntu-latest'
+        env:
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          date=$(git log -1 --format=%cI) subject=$(git log -1 --format=%s)
+          for try in 1 2 3 4; do
+            git worktree remove --force history 2>/dev/null || true
+            git branch -D sim-history 2>/dev/null || true
+            if git fetch -q origin sim-history:sim-history; then
+              git worktree add -q history sim-history
+            else
+              git worktree add -q --orphan -b sim-history history
+            fi
+            python3 scripts/sim_history.py sim-health history --commit "$GITHUB_SHA" \
+              --date "$date" --subject "$subject" --run "$RUN_URL"
+            git -C history add -A
+            git -C history diff --cached --quiet && exit 0
+            git -C history commit -qm "Sim report for ${GITHUB_SHA::7}: $subject"
+            git -C history push -q origin sim-history && exit 0
+            sleep $((try * 5))
+          done
+          exit 1
+      - name: Send the sim history to Director Studio (main only, when STUDIO_SIM_KEY is set)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.os == 'ubuntu-latest'
+        continue-on-error: true
+        env:
+          STUDIO_SIM_KEY: ${{ secrets.STUDIO_SIM_KEY }}
+          # Studio's address and publishable key are not secrets; the key above can only add runs.
+          STUDIO_URL: https://cexyjyuzopykshrggmyr.supabase.co
+          STUDIO_PUBLIC: sb_publishable_Mdr28G9Dn_RtEmO4cXeFgQ_mR4iJsJ7
+        run: |
+          [ -n "$STUDIO_SIM_KEY" ] || { echo "No STUDIO_SIM_KEY secret; nothing sent."; exit 0; }
+          python3 -c 'import json, os, sys; print(json.dumps({"p_key": os.environ["STUDIO_SIM_KEY"], "p_runs": [json.loads(l) for l in open(sys.argv[1]) if l.strip()]}))' history/runs.jsonl > studio.json
+          curl -fsS -X POST "$STUDIO_URL/rest/v1/rpc/add_sim_runs" -H "apikey: $STUDIO_PUBLIC" \
+            -H "Content-Type: application/json" --data @studio.json
       - name: Land pictures (the default patch, the valley, and a 256 x 256 rift coast)
         run: |
           cargo run --release -p we-headless -- --seed 3 --ticks 0 --map maps/patch
