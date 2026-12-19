@@ -27,7 +27,7 @@ use crate::ash::Ash;
 use crate::land::Land;
 use crate::land::soil::{Drainage, SoilKind};
 use crate::land::water::kind as water;
-use crate::weather::{Calendar, DAYS_PER_MONTH, DAYS_PER_YEAR, Fuel, Weather, front_odds};
+use crate::weather::{Calendar, DAYS_PER_MONTH, DAYS_PER_YEAR, Fuel, SpinUpFire, Weather};
 use rayon::prelude::*;
 use we_core::prelude::*;
 
@@ -2048,43 +2048,44 @@ impl Plants {
             .collect()
     }
 
-    /// The spin-up's fires: the same fronts from beyond the map that the weather sends in play
-    /// ([`front_odds`]), taken a month at a time. The average year has no day-by-day dry
-    /// spells, so the month's danger is read from how much of the grass stands dry and gold.
-    /// A front that comes sweeps the land, burning where the fuel is thick enough to carry it.
-    fn spin_up_fire(&mut self, land: &Land, rng: &mut Rng) {
-        let n = land.size();
-        let border: Vec<usize> = (0..n * n)
-            .filter(|&i| {
-                let (x, y) = (i % n, i / n);
-                (x == 0 || y == 0 || x == n - 1 || y == n - 1) && !land.is_sea(i)
-            })
-            .collect();
-        if border.is_empty() {
-            return;
-        }
-        let fuel: Vec<u8> = (0..n * n).map(|i| self.fuel(i)).collect();
-        let edge_fuel =
-            border.iter().map(|&i| fuel[i] as f64).sum::<f64>() / (255.0 * border.len() as f64);
-        let dry = self.dry.iter().map(|&d| d as f64).sum::<f64>() / self.dry.len() as f64;
-        let km = n as f64 * land.config.cell_m as f64 / 1000.0;
-        let day = front_odds(dry, edge_fuel, km);
-        let month = 1.0 - (1.0 - day).powi(DAYS_PER_MONTH as i32);
-        if (rng.unit_f32() as f64) >= month {
-            return;
-        }
-        let burnt: Vec<u8> = fuel
-            .iter()
-            .map(|&f| {
-                let carries = smooth(30.0, 120.0, f as f64);
-                if (rng.unit_f32() as f64) < carries {
-                    255
-                } else {
-                    0
+    /// Grow `years` of the climate's average year, in three-day steps, growing once a month:
+    /// the month's warmth, its rain falling every other step. At each month's end `month_end`
+    /// gets the plants and the month (0 = January), then the month's fires burn, by the same
+    /// rules as in play ([`SpinUpFire`]).
+    fn spin_up(
+        &mut self,
+        world: &World,
+        s: &Site,
+        years: u32,
+        rng: &mut Rng,
+        mut month_end: impl FnMut(&mut Plants, usize),
+    ) {
+        let mut fire = SpinUpFire::new(world);
+        let span = 3;
+        for d in (0..years * DAYS_PER_YEAR).step_by(span as usize) {
+            let month = ((d / DAYS_PER_MONTH) % 12) as usize;
+            let rain = if (d / span).is_multiple_of(2) {
+                s.rain_month[month] * (2 * span) as f64 / DAYS_PER_MONTH as f64
+            } else {
+                0.0
+            };
+            let day = Day {
+                days: span,
+                grow_every: DAYS_PER_MONTH,
+                month,
+                temperature: s.temp_month[month],
+                rain,
+                gale: 0,
+            };
+            self.live_day(s, day, None, None, None, rng);
+            if (d + span).is_multiple_of(DAYS_PER_MONTH) {
+                month_end(self, month);
+                let fuel: Vec<u8> = (0..self.water.len()).map(|i| self.fuel(i)).collect();
+                if let Some(burnt) = fire.month(month, &fuel, rng) {
+                    self.burn(&burnt);
                 }
-            })
-            .collect();
-        self.burn(&burnt);
+            }
+        }
     }
 
     /// What there is to burn on each cell, 0..=255.
@@ -2256,6 +2257,26 @@ impl PlantsPlugin {
 /// Marker for the plants' random stream.
 pub struct PlantsStream;
 
+/// Grow the plants `years` more on the average year, as in the spin-up, with `month_end` eating
+/// from them at each month's end (what the animals of the country around take), so the world
+/// opens already settled under the animals that will live on it. Needs [`PlantsPlugin`] built.
+pub fn settle(
+    world: &mut World,
+    years: u32,
+    rng: &mut Rng,
+    month_end: impl FnMut(&mut Plants, usize),
+) {
+    world.resource_scope(|world, mut p: Mut<Plants>| {
+        let s = world.resource::<Site>();
+        let days = p.days;
+        p.spin_up(world, s, years, rng, month_end);
+        p.days = days;
+    });
+    let p = world.resource::<Plants>();
+    let fuel = Fuel((0..p.water.len()).map(|i| p.fuel(i)).collect());
+    world.insert_resource(fuel);
+}
+
 impl Plugin for PlantsPlugin {
     fn name(&self) -> &'static str {
         Self::NAME
@@ -2274,30 +2295,7 @@ impl Plugin for PlantsPlugin {
         let n = land.size() * land.size();
         let s = site(land);
         let mut p = Plants::new(n, land);
-        // The average year, in three-day steps, growing once a month: the month's warmth, its
-        // rain falling every other step.
-        let span = 3;
-        for d in (0..self.config.spin_up_years * DAYS_PER_YEAR).step_by(span as usize) {
-            let month = ((d / DAYS_PER_MONTH) % 12) as usize;
-            let rain = if (d / span).is_multiple_of(2) {
-                s.rain_month[month] * (2 * span) as f64 / DAYS_PER_MONTH as f64
-            } else {
-                0.0
-            };
-            let day = Day {
-                days: span,
-                grow_every: DAYS_PER_MONTH,
-                month,
-                temperature: s.temp_month[month],
-                rain,
-                gale: 0,
-            };
-            p.live_day(&s, day, None, None, None, &mut rng);
-            // At each month's end, a grass fire from the country around may sweep the land.
-            if (d + span).is_multiple_of(DAYS_PER_MONTH) {
-                p.spin_up_fire(land, &mut rng);
-            }
-        }
+        p.spin_up(world, &s, self.config.spin_up_years, &mut rng, |_, _| {});
         p.days = 0;
         let fuel = Fuel((0..n).map(|i| p.fuel(i)).collect());
         app.insert_resource(Stream::<PlantsStream>::new(rng))
