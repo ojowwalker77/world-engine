@@ -905,3 +905,52 @@ fn north_shore_trout_winter_in_the_brook_and_the_shallow_lake_winterkills() {
         assert_eq!(f.fish[i][fish::Fish::Pike as usize], 0.0);
     }
 }
+
+#[test]
+fn the_north_carries_moose_deer_hares_and_wolves_and_no_savanna_kinds() {
+    let s = SimBuilder::new(5)
+        .add_plugin(LandPlugin {
+            config: LandConfig::north_shore(),
+        })
+        .add_plugin(WeatherPlugin {
+            calendar: Calendar { ticks_per_day: 24 },
+        })
+        .add_plugin(PlantsPlugin {
+            config: PlantsConfig { spin_up_years: 1 },
+        })
+        .add_plugin(AnimalsPlugin)
+        .build::<NoGame>();
+    let land = s.world().resource::<Land>();
+    let a = s.world().resource::<Animals>();
+    let km = land.size() as f64 * land.config.cell_m as f64 / 1000.0;
+    let per_km2 = |sp: Species| a.regional[sp as usize] / (km * km);
+    for sp in ALL_SPECIES {
+        let north = matches!(
+            sp,
+            Species::Moose | Species::RoeDeer | Species::MountainHare | Species::Wolf
+        );
+        assert_eq!(per_km2(sp) > 0.0, north, "{}", sp.name());
+    }
+    assert!((per_km2(Species::Moose) - 1.3).abs() < 1e-9);
+    // Fuller's packs: 3.93 + 0.0051 deer + 0.0036 moose wolves per 1,000 km², prey in
+    // deer-weights per 1,000 km² (a moose 6 deer, a roe deer 25/60 of one).
+    let fuller = 3.93 + 0.0051 * (2.0 * 1000.0 * 25.0 / 60.0) + 0.0036 * (1.3 * 1000.0 * 6.0);
+    let wolves = per_km2(Species::Wolf) * 1000.0;
+    assert!(
+        wolves > fuller * 0.8 && wolves < fuller * 1.25,
+        "{wolves:.1} wolves per 1,000 km², Fuller {fuller:.1}"
+    );
+}
+
+#[test]
+fn moose_conceive_only_in_the_autumn_rut() {
+    let t = Species::Moose.traits();
+    let Breeds::Months(a, b) = t.breeds else {
+        panic!("moose breed in set months");
+    };
+    // Born about 231 days later: from late May into June.
+    for m in [a as f64, b as f64 + 1.0] {
+        let born = (m * 30.0 + t.gestation_days) % 360.0 / 30.0;
+        assert!((4.5..6.0).contains(&born), "born in month {born:.1}");
+    }
+}

@@ -633,11 +633,17 @@ mod tests {
     #[test]
     fn top_speeds_follow_the_size_speed_law() {
         // Hirt et al. 2017 fits 474 species; kinds sit within about half to one and a half
-        // times its line, fast specialists high, the heaviest low.
+        // times its line, fast specialists high, the heaviest low. Hares are the far outlier:
+        // 56-72 km/h at 3-5 kg (Garland 1983, J. Zool. 199:157), near twice the line.
         for s in runners() {
             let t = s.traits();
             let r = top_speed_ms(s) / hirt_top_ms(t.kg);
-            assert!((0.5..1.6).contains(&r), "{} runs {r:.2} of the law", t.name);
+            let most = if s == Species::MountainHare { 1.9 } else { 1.6 };
+            assert!(
+                (0.5..most).contains(&r),
+                "{} runs {r:.2} of the law",
+                t.name
+            );
         }
     }
 
