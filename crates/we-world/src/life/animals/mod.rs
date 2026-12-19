@@ -185,6 +185,9 @@ pub struct Animal {
     /// Way it faces (a unit vector) and its speed, m/s.
     pub dir: (f32, f32),
     pub speed: f32,
+    /// Distance it has run above its critical speed and not yet got its breath back for, m
+    /// (see [`body`]); [`Animal::breath`] gives it as a share.
+    pub spent_m: f32,
     /// Food in the body, days of its needs (up to its kind's `store_days`).
     pub energy: f32,
     /// Water in the body, days before it dies of thirst (up to its kind's `dies_dry_days`).
@@ -200,6 +203,16 @@ pub struct Animal {
 impl Animal {
     pub fn traits(&self) -> &'static Traits {
         self.species.traits()
+    }
+
+    /// How much breath it has left for running flat out, 0 (spent) to 1 (fresh).
+    pub fn breath(&self) -> f32 {
+        let l = body::Locomotion::sized(self.species, self.mass_share());
+        if l.reserve_m <= 0.0 {
+            1.0
+        } else {
+            (1.0 - self.spent_m / l.reserve_m).clamp(0.0, 1.0)
+        }
     }
 
     /// How far to grown weight it is, 0..1.
@@ -531,7 +544,7 @@ impl Animals {
             h.u32(a.group);
             h.u32(a.mother);
             for v in [
-                a.x, a.y, a.dir.0, a.dir.1, a.speed, a.energy, a.water, a.tired,
+                a.x, a.y, a.dir.0, a.dir.1, a.speed, a.spent_m, a.energy, a.water, a.tired,
             ] {
                 h.f32(v);
             }
@@ -1131,6 +1144,7 @@ fn arrive(a: &mut Animals, h: &Hour, s: Species, x: f32, y: f32, count: u16, rng
             y,
             dir: (1.0, 0.0),
             speed: 0.0,
+            spent_m: 0.0,
             energy: t.store_days as f32 * (0.55 + 0.35 * rng.unit_f32()),
             water: t.dies_dry_days as f32 * (0.6 + 0.3 * rng.unit_f32()),
             tired: rng.unit_f32() * t.rest_h as f32 * 0.5,
@@ -1408,6 +1422,7 @@ fn walk(h: &Hour, g: &Group, a: &mut Animal, members: usize) -> Effort {
         y: a.y,
         dir: a.dir,
         speed: a.speed,
+        spent_m: a.spent_m,
     };
     let mut e = Effort::default();
     let mut t = 0.0;
@@ -1467,6 +1482,7 @@ fn walk(h: &Hour, g: &Group, a: &mut Animal, members: usize) -> Effort {
     a.y = b.y;
     a.dir = b.dir;
     a.speed = b.speed;
+    a.spent_m = b.spent_m;
     e
 }
 
@@ -1765,6 +1781,7 @@ fn daily(a: &mut Animals, h: &Hour, rng: &mut Rng) {
                 y,
                 dir: (1.0, 0.0),
                 speed: 0.0,
+                spent_m: 0.0,
                 energy: t.store_days as f32 * 0.5,
                 water: t.dies_dry_days as f32,
                 tired: 0.0,

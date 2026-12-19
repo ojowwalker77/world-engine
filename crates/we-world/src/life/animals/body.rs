@@ -38,6 +38,15 @@
 //!   steeply more (Halsey, Tyler and Kuliukas 2014, people wading to mid-thigh), and nothing
 //!   gallops through deep water.
 //!
+//! - Running out of breath. A body holds any speed up to its critical speed, the top of the
+//!   gait it can keep up for hours (its trot, or its walk for kinds that never gallop), all day.
+//!   Faster, it spends a store of distance it can only cover above that speed (the critical
+//!   speed model: Monod and Scherrer 1965; in horses, Lauderdale and Hinchcliff 1999). The store
+//!   is what lets it run flat out for its kind's `run_s` seconds. Once spent, the body can go no
+//!   faster than its critical speed. Below it the store fills again, the faster the slower it
+//!   goes: standing, spent distance halves in about four minutes (a time constant of six
+//!   minutes, as in people: Skiba et al. 2012; no measure in wild animals yet).
+//!
 //! Numbers for elephants, hippos and crocodiles' speeding up and turning, and the width of legs,
 //! have no field measurement yet; they are marked where set.
 //!
@@ -57,6 +66,8 @@ const LEG_SHARE: f32 = 0.85;
 const MUSCLE_EFFICIENCY: f32 = 0.25;
 /// How fast a standing or slow body can swing round, rad/s.
 const SPIN_RAD_S: f32 = 3.0;
+/// Time constant of getting breath back below critical speed, s (people: Skiba et al. 2012).
+const RECOVER_S: f32 = 360.0;
 /// Longest time step a body takes at once, s; longer steps are cut into these.
 const STEP_S: f32 = 0.25;
 /// Water, kg/m³.
@@ -147,6 +158,11 @@ pub struct Locomotion {
     pub stand_w_kg: f32,
     /// A day's energy, J (field metabolic rate).
     pub day_j: f32,
+    /// Fastest it can keep up for hours, m/s: the top of its trot or amble, or of its walk if
+    /// it has neither below a gallop.
+    pub critical: f32,
+    /// Distance it can cover above its critical speed before it is out of breath, m.
+    pub reserve_m: f32,
 }
 
 /// Rounds a worked-out number so every machine keeps the same one.
@@ -184,7 +200,14 @@ impl Locomotion {
             ),
         };
         let (power, grip, brake) = drive(s);
+        let critical = match (trot, gallop) {
+            (Some(tr), Some(_)) => tr.1,
+            _ => walk.1,
+        };
+        let reserve_m = keep((top - critical as f64).max(0.0) * t.run_s);
         Locomotion {
+            critical,
+            reserve_m,
             kg: keep(kg),
             leg_m: keep(leg),
             walk,
@@ -308,6 +331,8 @@ pub struct Body {
     pub dir: (f32, f32),
     /// Speed, m/s.
     pub speed: f32,
+    /// Distance run above critical speed and not yet got back, m (0 is fresh).
+    pub spent_m: f32,
 }
 
 /// What a stretch of moving cost and did.
@@ -366,6 +391,7 @@ impl Body {
             y,
             dir: unit(dir).unwrap_or((1.0, 0.0)),
             speed: 0.0,
+            spent_m: 0.0,
         }
     }
 
@@ -387,6 +413,7 @@ impl Body {
         };
         let to = unit(want.dir);
         let mut left = seconds.max(0.0);
+        let spare = |spent: f32| (l.reserve_m - spent).max(0.0);
         let mut under = ground(self.x, self.y);
         // Lifting the body: paid for what it climbs, not paid back going down.
         let climb = |from: &Ground, to: &Ground| {
@@ -399,7 +426,9 @@ impl Body {
                 to.is_none_or(|d| (d.0 - self.dir.0).abs() + (d.1 - self.dir.1).abs() < 1e-4);
             let v = self.speed;
             let drag = l.drag(under.depth_m, v);
-            if facing && (v - target).abs() < 1e-4 && l.accel(v, 0.0) * l.kg >= drag {
+            // Above critical speed, only while its breath lasts the whole stretch.
+            let lasts = v <= l.critical || spare(self.spent_m) >= (v - l.critical) * left;
+            if facing && (v - target).abs() < 1e-4 && l.accel(v, 0.0) * l.kg >= drag && lasts {
                 let end = ground(
                     self.x + self.dir.0 * v * left,
                     self.y + self.dir.1 * v * left,
@@ -409,6 +438,7 @@ impl Body {
                 e.metres += v * left;
                 e.joules +=
                     (l.cost_w(v) + drag * v / MUSCLE_EFFICIENCY) * left + climb(&under, &end);
+                self.breathe(l, v, left);
                 break;
             }
             let dt = left.min(STEP_S);
@@ -427,6 +457,12 @@ impl Body {
             // Speed up or slow toward the target; water holds the legs back.
             let v0 = self.speed;
             let drag = l.drag(under.depth_m, v0);
+            // Out of breath: no faster than it can keep up.
+            let target = if spare(self.spent_m) <= 0.0 {
+                target.min(l.critical)
+            } else {
+                target
+            };
             if target >= v0 {
                 let a = l.accel(v0, side) - drag / l.kg;
                 self.speed = (v0 + a * dt).min(target).max(0.0);
@@ -434,6 +470,7 @@ impl Body {
                 self.speed = (v0 - (l.brake + drag / l.kg) * dt).max(target);
             }
             let v = 0.5 * (v0 + self.speed);
+            self.breathe(l, v, dt);
             self.x += self.dir.0 * v * dt;
             self.y += self.dir.1 * v * dt;
             e.metres += v * dt;
@@ -446,6 +483,28 @@ impl Body {
             }
         }
         e
+    }
+
+    /// Spend breath running `seconds` at `v` above critical speed, or get it back below.
+    fn breathe(&mut self, l: &Locomotion, v: f32, seconds: f32) {
+        if v > l.critical {
+            self.spent_m = (self.spent_m + (v - l.critical) * seconds).min(l.reserve_m);
+        } else {
+            // Refills fastest standing and not at all at critical speed itself (recovery is
+            // quicker the further below it: Skiba et al. 2012). Stepped so a long stretch
+            // never overshoots.
+            let below = 1.0 - v / l.critical.max(1e-3);
+            self.spent_m /= 1.0 + below * seconds / RECOVER_S;
+        }
+    }
+
+    /// How much breath it has left, 0 (spent) to 1 (fresh).
+    pub fn breath(&self, l: &Locomotion) -> f32 {
+        if l.reserve_m <= 0.0 {
+            1.0
+        } else {
+            1.0 - self.spent_m / l.reserve_m
+        }
     }
 }
 
@@ -800,5 +859,71 @@ mod tests {
             (b.x.to_bits(), b.y.to_bits(), b.speed.to_bits())
         };
         assert_eq!(run(7), run(7));
+    }
+
+    #[test]
+    fn running_flat_out_spends_the_breath_and_rest_brings_it_back() {
+        let flat_out = |dir| Intent {
+            dir,
+            gait: Gait::Gallop,
+            pace: 1.0,
+        };
+        for s in walkers() {
+            let l = Locomotion::of(s);
+            let run_s = s.traits().run_s as f32;
+            let mut b = Body::new(0.0, 0.0, (1.0, 0.0));
+            // Flat out until it can no longer go faster than it can keep up.
+            let mut fast = 0.0;
+            for _ in 0..(4.0 * run_s / 0.25) as usize {
+                b.act(&l, &flat_out((1.0, 0.0)), 0.25, &flat);
+                if b.speed > l.critical + 0.01 {
+                    fast += 0.25;
+                }
+            }
+            assert!(
+                b.speed <= l.critical + 1e-3,
+                "{} still above its critical speed after {} s",
+                s.name(),
+                4.0 * run_s
+            );
+            if l.reserve_m > 0.0 {
+                assert!(b.breath(&l) < 0.01, "{} kept its breath", s.name());
+                // Near top speed for about its kind's run time (the time to get up to speed
+                // and to slow costs a little of the store).
+                assert!(
+                    fast > 0.7 * run_s && fast < 1.6 * run_s,
+                    "{}: {fast} s above critical, run_s {run_s}",
+                    s.name()
+                );
+            }
+            // Six minutes of standing gets most of it back.
+            for _ in 0..360 {
+                b.act(&l, &Intent::stand(), 1.0, &flat);
+            }
+            assert!(b.breath(&l) > 0.6, "{}: {}", s.name(), b.breath(&l));
+        }
+    }
+
+    #[test]
+    fn the_gait_below_a_gallop_can_be_kept_up_all_day() {
+        for s in walkers() {
+            let l = Locomotion::of(s);
+            let mut b = Body::new(0.0, 0.0, (1.0, 0.0));
+            // A trot, or a walk for kinds whose faster gait is an amble or a gallop.
+            let trot = Intent {
+                dir: (1.0, 0.0),
+                gait: if l.gallop.is_some() && l.trot.is_some() {
+                    Gait::Trot
+                } else {
+                    Gait::Walk
+                },
+                pace: 1.0,
+            };
+            for _ in 0..12 {
+                b.act(&l, &trot, 3600.0, &flat);
+            }
+            assert_eq!(b.breath(&l), 1.0, "{}", s.name());
+            assert!((b.speed - l.critical).abs() < 1e-3, "{}", s.name());
+        }
     }
 }
