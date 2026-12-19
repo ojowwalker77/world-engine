@@ -19,6 +19,10 @@
 //! warnings, checks against real-world ranges) into DIR; `--check` makes a failed check fail
 //! the run. See `report.rs` and `health.rs`.
 //!
+//! `--seeds A..B --survey DIR` grows every seed from A to B with the same inputs, runs each for
+//! `--years N`, measures what the sim made and ranks the seeds (`--jobs N` at a time, default 2);
+//! see `seeds.rs`.
+//!
 //! Prints the final tick, the world hash and one hash per plugin. Two runs with the same seed
 //! (or a run and the replay of its log) must print the same hashes on every machine.
 
@@ -35,6 +39,7 @@ use we_world::weather::{Weather, WeatherPlugin};
 mod health;
 mod map;
 mod report;
+mod seeds;
 mod sound;
 
 struct Args {
@@ -55,6 +60,9 @@ struct Args {
     report: Option<String>,
     years: u32,
     check: bool,
+    seeds: Option<(u64, u64)>,
+    survey: Option<String>,
+    jobs: usize,
 }
 
 fn parse() -> Result<Args, String> {
@@ -76,6 +84,9 @@ fn parse() -> Result<Args, String> {
         report: None,
         years: 30,
         check: false,
+        seeds: None,
+        survey: None,
+        jobs: 2,
     };
     let mut it = std::env::args().skip(1);
     while let Some(flag) = it.next() {
@@ -101,10 +112,18 @@ fn parse() -> Result<Args, String> {
             "--sound" => a.sound = Some(val()?),
             "--report" => a.report = Some(val()?),
             "--check" => a.check = true,
+            "--seeds" => {
+                let v = val()?;
+                let (lo, hi) = v.split_once("..").ok_or("--seeds: write it A..B")?;
+                let p = |s: &str| s.parse::<u64>().map_err(|e| format!("--seeds: {e}"));
+                a.seeds = Some((p(lo)?, p(hi)?));
+            }
+            "--survey" => a.survey = Some(val()?),
+            "--jobs" => a.jobs = val()?.parse().map_err(|e| format!("--jobs: {e}"))?,
             "--years" => a.years = val()?.parse().map_err(|e| format!("--years: {e}"))?,
             "-h" | "--help" => {
                 return Err("usage: we-headless [--seed N] [--ticks N] [--drifters N] \
-                            [--land N] [--valley] [--rift] [--rift-floor] [--plants YEARS] [--latitude DEG] [--upstream HA] [--map DIR] [--record FILE] [--replay FILE] [--sound DIR] [--report DIR [--years N] [--check]]"
+                            [--land N] [--valley] [--rift] [--rift-floor] [--plants YEARS] [--latitude DEG] [--upstream HA] [--map DIR] [--record FILE] [--replay FILE] [--sound DIR] [--report DIR [--years N] [--check]] [--seeds A..B --survey DIR [--jobs N]]"
                     .into());
             }
             other => return Err(format!("unknown argument {other}")),
@@ -164,6 +183,10 @@ fn main() -> ExitCode {
         }
     };
 
+    if let Some(dir) = &args.survey {
+        return survey(dir, &args);
+    }
+
     let started = Instant::now();
     let mut sim = if let Some(path) = &args.replay {
         let log = match CommandLog::<NoGame>::load(path) {
@@ -185,15 +208,7 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
         let mut sim = build(args.seed, &args);
-        let name = if args.rift {
-            "rift coast"
-        } else if args.valley {
-            "valley"
-        } else if args.rift_floor {
-            "rift floor"
-        } else {
-            "patch"
-        };
+        let name = land_name(&args);
         let (r, start, end) = report::run(&mut sim, args.years, name);
         if let Err(e) = report::write(dir, &r, &start, &end) {
             eprintln!("{dir}: {e}");
@@ -380,5 +395,61 @@ fn main() -> ExitCode {
         secs,
         ticks as f64 / secs
     );
+    ExitCode::SUCCESS
+}
+
+fn land_name(a: &Args) -> &'static str {
+    if a.rift {
+        "rift coast"
+    } else if a.valley {
+        "valley"
+    } else if a.rift_floor {
+        "rift floor"
+    } else {
+        "patch"
+    }
+}
+
+/// `--seeds A..B --survey DIR`: grow, measure and rank many seeds. See `seeds.rs`.
+fn survey(dir: &str, args: &Args) -> ExitCode {
+    let Some((lo, hi)) = args.seeds else {
+        eprintln!("--survey needs --seeds A..B");
+        return ExitCode::from(2);
+    };
+    if args.land == 0 || hi < lo {
+        eprintln!("--survey needs a land (--land N) and A <= B");
+        return ExitCode::from(2);
+    }
+    let started = Instant::now();
+    let name = land_name(args);
+    let make = |seed| build(seed, args);
+    let measured = seeds::survey(lo..=hi, args.years, name, &make, args.jobs);
+    let ranked = seeds::rank(&measured);
+    let maps: Vec<_> = ranked
+        .iter()
+        .take(5)
+        .map(|r| {
+            let mut sim = build(r.seed.seed, args);
+            // Same run as the survey's, so the maps show the world that was measured.
+            let _ = report::run(&mut sim, args.years, name);
+            (r.seed.seed, seeds::maps(&sim))
+        })
+        .collect();
+    let setup = format!(
+        "{name}, {} x {} cells, seeds {lo} to {hi}, each grown then run {} years.",
+        args.land, args.land, args.years
+    );
+    if let Err(e) = seeds::write(dir, &ranked, &setup, &maps) {
+        eprintln!("{dir}: {e}");
+        return ExitCode::FAILURE;
+    }
+    println!(
+        "survey    {dir}/survey.md ({} seeds, {:.0}s)",
+        ranked.len(),
+        started.elapsed().as_secs_f64()
+    );
+    for (k, r) in ranked.iter().take(5).enumerate() {
+        println!("  {}. seed {:<6} total {:.0}", k + 1, r.seed.seed, r.total);
+    }
     ExitCode::SUCCESS
 }

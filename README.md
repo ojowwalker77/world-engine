@@ -228,6 +228,7 @@ cargo run --release -p we-headless -- --replay run.welog   # prints the same has
 cargo run --release -p we-headless -- --seed 1 --ticks 24 --sound sounds  # how footsteps mix here
 cargo run --release -p we-headless -- --seed 3 --ticks 0 --map maps   # pictures
 cargo run --release -p we-headless -- --rift-floor --land 136 --years 30 --report out --check  # balance report
+cargo run --release -p we-headless -- --rift-floor --land 136 --seeds 1..300 --years 3 --survey seeds --jobs 3  # rank seeds
 cargo build -p we-view                       # the Godot extension (slow first build)
 ```
 
