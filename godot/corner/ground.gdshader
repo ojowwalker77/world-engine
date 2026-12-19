@@ -3,6 +3,12 @@
 shader_type spatial;
 uniform bool painted = false;
 uniform bool scarp_surface = false;
+uniform sampler2D strata : filter_nearest, repeat_disable;
+uniform vec3 rock_palette[8];
+uniform sampler2D stand_field : filter_linear, repeat_disable;
+uniform vec2 map_origin;
+uniform float bed_zero;
+uniform vec2 strike;
 render_mode cull_back, specular_disabled;
 #define PAINTED_TURF
 #include "res://corner/look.gdshaderinc"
@@ -248,6 +254,12 @@ vec3 grass_top(vec3 c) {
 	// flicker. From farther off the grass reads by its clumps instead.
 	vec2 t = floor(px_snap(wp.xz, 0.05) / max(0.05, px_m));
 	float n = hash(t);
+	if (scarp_surface) {
+		vec2 field_size = vec2(textureSize(stand_field, 0)) * 4.0;
+		vec4 stand = texture(stand_field, (wp.xz - map_origin) / field_size);
+		c.rg = stand.ra;
+		n = mix(0.5, n, 0.28);
+	}
 	float speck = (painted ? 0.035 : 0.14) * resolves(0.1);
 	float patch = vnoise(wp.xz * 0.45) * 0.65 + vnoise(wp.xz * 1.7) * 0.35;
 	vec3 base = mix(dry_grass, lush_grass, clamp(c.g * 1.1 - 0.05, 0.0, 1.0));
@@ -260,40 +272,70 @@ vec3 grass_top(vec3 c) {
 	// Bare ground where the grass is thin: the sim's soil, or its rock where soil is thin,
 	// in the grain of its soil kind.
 	vec3 ground = soil_face(texture(soil_tex, (wp.xz - origin) / span).rgb, c.b, n);
-	float bare = soil_only > 0.5 ? 1.0 : smoothstep(0.35, 0.05, c.r + (n - 0.5) * 0.15);
+	float cover_noise = scarp_surface ? (patch - 0.5) * 0.38 : (n - 0.5) * 0.15;
+	float bare = soil_only > 0.5 ? 1.0 : 1.0 - smoothstep(0.05, 0.35, c.r + cover_noise);
 	col = mix(col, ground, bare);
 	return col;
 }
 
 // Exposed beds on a continuous slope. Keep fractures aligned across
 // changes in the normal, including where a shelf turns into its top.
-vec3 scarp_rock(vec3 base, vec2 cover) {
+vec3 scarp_rock(vec3 turf) {
 	vec2 xz = px_snap(wp.xz, 0.055);
 	float y = floor(wp.y * 18.0) / 18.0;
 	float wear = vnoise(xz * 1.6 + y * 0.27);
-	float broad = vnoise(xz * 0.36);
-	vec3 c = base * mix(0.76, 1.16, broad) * mix(0.88, 1.12, wear);
-	if (kind > 0.77) {
-		// Jointed basalt, with warm light along the shoulders.
-		float joint;
-		vec3 face = basalt_face(base, joint);
-		c = mix(c, face, (1.0 - smoothstep(0.2,0.86,wn.y)) * 0.78);
-		c += vec3(0.13,0.09,0.055) * smoothstep(0.32,0.92,wn.y) * wear;
-	} else if (kind < 0.72) {
-		// Ash partings thin and disappear as the bed turns upward.
-		float stratum = y * 3.4 + broad * 0.65 + wear * 0.14;
-		float line = 1.0 - smoothstep(0.0, 0.19, fract(stratum));
-		c *= 1.0 + (hash(vec2(floor(stratum), 5.0)) - 0.5)*0.24 - line*0.22*(1.0-wn.y);
-	} else {
-		float gap;
-		c = mix(c, stone_face(base,gap), 0.62*(1.0-wn.y));
+	float flakes = vnoise(xz * 6.8 + vec2(y * 2.1, -y * 4.3));
+	float bare = 1.0 - smoothstep(0.34, 0.87, wn.y + (wear - 0.5) * 0.19 + (flakes - 0.5) * 0.067);
+	if (bare <= 0.0) return turf;
+
+	ivec2 cell = ivec2(floor((wp.xz - map_origin) * 0.25));
+	int rock_id = -1;
+	for (int i = 0; i < 8; i++) {
+		vec2 layer = texelFetch(strata, ivec2(cell.x * 8 + i, cell.y), 0).rg;
+		if (wp.y + bed_zero > layer.x) {
+			rock_id = int(round(layer.y));
+			break;
+		}
 	}
-	vec2 dist = abs(wp.xz - origin - span * 0.5);
-	// The soil texture includes one extra 4 m cell on each side.
-	float edge = span * 0.5 - 4.0 - max(dist.x, dist.y);
-	float turf = smoothstep(0.35, 0.86, wn.y + (wear - 0.5) * 0.18);
-	turf = mix(1.0, turf, smoothstep(0.0, 5.0, edge));
-	return mix(c, grass_top(vec3(cover, 0.0)), turf);
+	if (rock_id < 0 || rock_id >= 8) return turf;
+	vec3 base = rock_palette[rock_id];
+	float broad = vnoise(xz * 0.36);
+	vec3 c = base * mix(0.84, 1.18, broad) * mix(0.87, 1.12, wear);
+	// Staggered cross fractures interrupt the long cooling joints in lava.
+	// The softer ash beds split into shallow steps along the bedding.
+	bool lava = rock_id == 4;
+	bool ash = rock_id == 7;
+	float along = dot(xz - map_origin, strike);
+	float bend = vnoise(vec2(along * 0.48, y * 0.31));
+	float u = along + 0.42 * bend + 0.11 * wear + 0.035 * flakes;
+	// Let the spacing widen and narrow across each run of columns.
+	u += 0.42 * vnoise(vec2(along * 0.81, 3.0));
+	float v = y + 0.46 * broad + 0.18 * wear + 0.045 * flakes;
+	vec2 q = vec2(u, v) / (lava ? vec2(0.76, 1.98) : vec2(1.12, 0.57));
+	if (lava) {
+		float offset = hash(vec2(floor(q.x), 7.0));
+		q.y = q.y * (0.72 + 0.63 * offset) + offset;
+	}
+	else q.x += hash(vec2(floor(q.y), 3.0));
+	vec2 f = fract(q);
+	float slab_tone = hash(floor(q));
+	float split = 1.0 - smoothstep(0.0, 0.085, min(f.x, 1.0 - f.x));
+	float seam = 1.0 - smoothstep(0.0, 0.065, f.y);
+	float lip = smoothstep(0.75, 0.98, f.y);
+	float joint = max(split * (ash ? 0.41 : 0.92), seam);
+	joint *= smoothstep(0.06, 0.42, flakes + 0.23 * wear);
+	float facets = floor(4.0 * flakes + 1.4 * wear) * 0.25;
+	c *= 0.91 + 0.15 * facets;
+	float bevel = (1.0 - smoothstep(0.06, 0.25, f.x)) * (1.0 - split);
+	c += vec3(0.17, 0.12, 0.075) * bevel * (0.28 + 0.72 * bend);
+	c *= mix(0.90, 1.06, smoothstep(0.0, 0.45, f.y));
+	c *= 0.82 + slab_tone * 0.32 + lip * 0.16 - joint * (0.25 + 0.24 * wear);
+	c += vec3(0.11,0.077,0.042) * (1.0 - joint) * (lip + 0.64 * wn.y) * wear;
+	if (ash) c *= 0.95 + 0.10 * smoothstep(0.0, 0.37, fract(v * 4.5));
+	// Broken slivers of the lip catch sun above a darker recess.
+	float rim = 4.0 * bare * (1.0 - bare);
+	c += vec3(0.13, 0.09, 0.054) * rim * smoothstep(0.4, 0.78, flakes);
+	return mix(turf, c, bare);
 }
 
 void fragment() {
@@ -304,7 +346,9 @@ void fragment() {
 		col = salt_crust();
 	} else if (kind < 0.25) {
 		col = grass_top(c);
-		if (wn.y < 0.5) {
+		if (scarp_surface) {
+			col = scarp_rock(col);
+		} else if (wn.y < 0.5) {
 			// The turf edge of a low step: lit like the ground above it, so a gentle slope of
 			// many small steps reads as one slope from far off. Close up, where a step is several
 			// pixels tall, it shows as a slightly darker band.
@@ -361,31 +405,27 @@ void fragment() {
 		}
 	} else if (kind < 0.9) {
 		// Stone ledge face. UV.x is the height of the top it hangs from, UV.y its foot.
-		if (scarp_surface) {
-			col = scarp_rock(c,UV);
+		// The vertex alpha says which bed it cuts: 0.7 ash, 0.8 lava, else stacked stone.
+		float gap;
+		if (kind > 0.77 && kind < 0.85) {
+			col = basalt_face(c, gap);
+		} else if (kind < 0.72) {
+			col = tuff_face(c);
+			gap = 0.0;
 		} else {
-			// The vertex alpha says which bed it cuts: 0.7 ash, 0.8 lava, else stacked stone.
-			float gap;
-			if (kind > 0.77 && kind < 0.85) {
-				col = basalt_face(c, gap);
-			} else if (kind < 0.72) {
-				col = tuff_face(c);
-				gap = 0.0;
-			} else {
-				col = stone_face(c, gap);
-			}
-			float run = abs(wn.x) > 0.5 ? wp.z : wp.x;
-			float below_top = UV.x - wp.y;
-			float lip = 0.08 + 0.25 * vnoise(vec2(run * 3.0, 1.0));
-			float spot = hash(floor(vec2(run, wp.y) / 0.1));
-			// Moss: a ragged lip hanging from the top, and in the gaps near it.
-			if (moss_on > 0.5 && below_top < lip) col = moss * (0.85 + 0.3 * spot);
-			else if (moss_on > 0.5 && gap > 0.5 && below_top < lip + 0.7 && spot > 0.45) col = moss * 0.7;
-			// Darker toward the foot.
-			col *= mix(0.72, 1.0, smoothstep(0.0, 0.5, wp.y - UV.y));
-			// The low steps of a salt flat are crusted mud, not stone.
-			if (salt > 0.5 && UV.x - UV.y < 0.5) col = mix(salt_dust, salt_white, 0.35) * mix(0.8, 1.0, smoothstep(0.0, 0.2, wp.y - UV.y));
+			col = stone_face(c, gap);
 		}
+		float run = abs(wn.x) > 0.5 ? wp.z : wp.x;
+		float below_top = UV.x - wp.y;
+		float lip = 0.08 + 0.25 * vnoise(vec2(run * 3.0, 1.0));
+		float spot = hash(floor(vec2(run, wp.y) / 0.1));
+		// Moss: a ragged lip hanging from the top, and in the gaps near it.
+		if (moss_on > 0.5 && below_top < lip) col = moss * (0.85 + 0.3 * spot);
+		else if (moss_on > 0.5 && gap > 0.5 && below_top < lip + 0.7 && spot > 0.45) col = moss * 0.7;
+		// Darker toward the foot.
+		col *= mix(0.72, 1.0, smoothstep(0.0, 0.5, wp.y - UV.y));
+		// The low steps of a salt flat are crusted mud, not stone.
+		if (salt > 0.5 && UV.x - UV.y < 0.5) col = mix(salt_dust, salt_white, 0.35) * mix(0.8, 1.0, smoothstep(0.0, 0.2, wp.y - UV.y));
 	} else {
 		// The cut sides of the block: soil over rock.
 		float below_top = UV.x - wp.y;

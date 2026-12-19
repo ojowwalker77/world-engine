@@ -225,14 +225,16 @@ func distant(kind: String, leaf: Vector2, key: int, bush: bool) -> ArrayMesh:
 	return _finish()
 
 # Unequal bevels keep the bank stones broad at the waterline.
-func stone() -> ArrayMesh:
-	rng.seed = 47
+func stone(key := 47) -> ArrayMesh:
+	rng.seed = key
 	for j in 4:
 		for i in 8:
 			var d := _radial(TAU * i / 8.0)
 			var w: float = [0.81, 1.0, 0.84, 0.48][j]
 			var y: float = [-0.68, 0.06, 0.62, 0.77][j]
 			var p := d * w * (0.97 + sin(34.0*i)*0.21)
+			if key != 47:
+				p *= rng.randf_range(0.77, 1.14)
 			p.y = y + rng.randf_range(-0.1, 0.1)*w + d.z*0.13
 			var n := (d * w + Vector3.UP * y).normalized()
 			_point(p, n, Color.WHITE * (0.48 + 0.18*j))

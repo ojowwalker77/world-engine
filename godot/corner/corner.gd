@@ -96,6 +96,8 @@ var land_inputs := {}
 ## Which land the sim starts from: "patch" or "rift_floor".
 var land_name := "rift_floor"
 var chan := PackedByteArray()          ## 1 where a stream bed runs, wet or dry
+var scarp_beds: ImageTexture
+var scarp_cover: ImageTexture
 var scarp_vertices := PackedFloat32Array()
 var rocky_s := PackedFloat32Array()   ## bare bedrock per sim cell (margin included); empty for specimens
 var level_s := PackedFloat32Array()   ## water over ground per sim cell, metres; empty for specimens
@@ -873,6 +875,9 @@ func _build_corner() -> void:
 	land_relief = hi_all - lo_all
 	var t1 := Time.get_ticks_msec()
 	_make_fine_grid(hs, ws, cs, gs, bs, ms)
+	scarp_cover = null
+	if not scarp_vertices.is_empty():
+		scarp_cover = ImageTexture.create_from_image(Image.create_from_data(n, n, false, Image.FORMAT_RGBA8, frame))
 	var t2 := Time.get_ticks_msec()
 
 	# On a quake day the whole corner is a body the ground's shaking moves, stones rolling off it.
@@ -1352,7 +1357,9 @@ func _make_fine_grid(hs: PackedFloat32Array, ws: PackedFloat32Array, cs: PackedF
 	if not level_s.is_empty():
 		feet = _ground_and_water_from_levels(raw, tier, lo, hs)
 	scarp_vertices.clear()
-	if painted and specimen == "" and relief > DRAWN_MAX and not wet.has(1) and not chan.has(1) and not rocky_s.is_empty():
+	scarp_beds = null
+	var has_beds := map_n > 0 and beds.size() == map_n * map_n * 16
+	if painted and has_beds and relief > DRAWN_MAX and not wet.has(1) and not chan.has(1) and not rocky_s.is_empty():
 		_scarp_surface(hs, raw, noise)
 	# Distance from the bank and churn below falls, for the water's colour.
 	bank_d.resize(F * F)
@@ -1481,6 +1488,7 @@ func _build_far(root: Node3D, n: int, heights: PackedFloat32Array, frame: Packed
 		var sv := snow_cells[i] / 255.0 if i < snow_cells.size() else 0.0
 		snow_full.set_pixel(i % n, i / n, Color(sv, 1.0 if frame[i * 4 + 1] == 80 else 0.0, frame[i * 4 + 2] / 255.0))
 	var gm := _mat("res://corner/ground.gdshader")
+	_bind_scarp(gm)
 	gm.set_shader_parameter("soil_tex", ImageTexture.create_from_image(soil_full))
 	gm.set_shader_parameter("soil_kind_tex", ImageTexture.create_from_image(kind_full))
 	gm.set_shader_parameter("snow_tex", ImageTexture.create_from_image(snow_full))
@@ -1516,6 +1524,16 @@ func _build_far(root: Node3D, n: int, heights: PackedFloat32Array, frame: Packed
 						k += 1
 			corner_h[vz * m + vx] = sum / k
 	far_h = corner_h
+	# Central slopes at shared corners carry light across the coarse cells.
+	var slopes := PackedVector3Array()
+	if not scarp_vertices.is_empty():
+		slopes.resize(m * m)
+		for z in m:
+			for x in m:
+				var j := z * m + x
+				var dx := corner_h[j + mini(1, n - x)] - corner_h[j - mini(1, x)]
+				var dz := corner_h[j + m * mini(1, n - z)] - corner_h[j - m * mini(1, z)]
+				slopes[j] = Vector3(-dx, 8.0, -dz).normalized()
 	var dirs := [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]
 	for cz0 in range(0, n, FAR_CHUNK):
 		for cx0 in range(0, n, FAR_CHUNK):
@@ -1534,6 +1552,8 @@ func _build_far(root: Node3D, n: int, heights: PackedFloat32Array, frame: Packed
 					var pc := Vector3(x0 + 4.0, hs[2], z0 + 4.0)
 					var pd := Vector3(x0, hs[3], z0 + 4.0)
 					var nrm := (pd - pa).cross(pb - pa).normalized()
+					if not scarp_vertices.is_empty():
+						nrm = (pd - pb).cross(pc - pa).normalized()
 					var w: int = frame[i * 4 + 1]
 					var open := w >= 128
 					var rc := Color(side_rgb[i * 3] / 255.0, side_rgb[i * 3 + 1] / 255.0, side_rgb[i * 3 + 2] / 255.0)
@@ -1541,6 +1561,12 @@ func _build_far(root: Node3D, n: int, heights: PackedFloat32Array, frame: Packed
 					var kind := 0.4 if open else (0.5 if (w >= 16 and w < 48) else 0.0)
 					var damp := 1.0 if w == 48 else 0.0
 					q.add(pa, pb, pc, pd, nrm, Color(frame[i * 4] / 255.0, frame[i * 4 + 3] / 255.0, damp, kind))
+					if not slopes.is_empty() and kind == 0.0:
+						var j := cz * m + cx
+						q.nrm[-4] = slopes[j].slerp(nrm, 0.16)
+						q.nrm[-3] = slopes[j + 1].slerp(nrm, 0.16)
+						q.nrm[-2] = slopes[j + m + 1].slerp(nrm, 0.16)
+						q.nrm[-1] = slopes[j + m].slerp(nrm, 0.16)
 					if open:
 						var lv: float = levels[i] if i < levels.size() else 0.0
 						var y := top[i] + maxf(lv, WATER_DEPTH)
@@ -1760,6 +1786,10 @@ func _mat(path: String) -> ShaderMaterial:
 # The wider map joins the four surrounding cell centres at each corner.
 # Match that surface at the perimeter, fading to the fine relief over one cell.
 func _scarp_surface(hs: PackedFloat32Array, raw: PackedFloat32Array, noise: FastNoiseLite) -> void:
+	var talus: Dictionary = view.get_rock_talus()
+	var stability := PackedFloat32Array()
+	for key in ROCK_KEYS:
+		stability.append(talus[key])
 	var corners := PackedFloat32Array()
 	var m := CELLS + 1
 	corners.resize(m * m)
@@ -1782,12 +1812,23 @@ func _scarp_surface(hs: PackedFloat32Array, raw: PackedFloat32Array, noise: Fast
 			var bed := (raw[i] + raw[i - 1] + raw[i - F] + raw[i - F - 1]) * 0.25
 			var exposure := smoothstep(0.25, 0.85, _bilerp(rocky_s, x - 0.5, z - 0.5))
 			var p := Vector2(x * C, z * C) + Vector2(window) * 4.0
-			# Break the exposed rock into shelves. Round their shoulders and
-			# vary the joints in world space so they stay put when panning.
-			var fracture := noise.get_noise_2d(p.x * 6.0, p.y * 6.0)
-			var height := (bed + fracture * LEDGE * 0.23) / LEDGE
-			var shelf := floorf(height) + smoothstep(0.33, 0.67, height - floorf(height))
-			var relief := lerpf(bed, shelf * LEDGE, exposure * 0.80)
+			# The rock cut by this slope sets how strongly a shelf holds.
+			# Keep soft sediment close to the underlying slope.
+			var first := ((window.y + sz) * map_n + window.x + sx) * 16
+			var hold := 0.0
+			for k in range(first, first + 16, 2):
+				if bed + ground_lo > beds[k]:
+					hold = smoothstep(0.12, 1.2, stability[int(beds[k + 1])])
+					break
+			var along := p.dot(Vector2(uphill.y, -uphill.x))
+			var wash := noise.get_noise_2d(along * 3.0, bed * 0.95)
+			var chip := noise.get_noise_2d(p.x * 12.0, p.y * 12.0)
+			var buttress := noise.get_noise_2d(along * 8.0, bed * 0.60)
+			var cut := bed + exposure * LEDGE * (wash * 0.29 + chip * 0.064 + buttress * hold * 0.095)
+			var spacing := LEDGE * 0.62
+			var height := (cut + ground_lo) / spacing
+			var shelf := floorf(height) + smoothstep(0.24, 0.76, height - floorf(height))
+			var relief := lerpf(cut, shelf * spacing - ground_lo, exposure * hold * 0.76)
 			scarp_vertices[z * stride + x] = lerpf(coarse, relief, blend)
 	# The centre lies on the diagonal shared by the two triangles. Use that
 	# same height for the roots, loose stones and ground cover.
@@ -1797,23 +1838,35 @@ func _scarp_surface(hs: PackedFloat32Array, raw: PackedFloat32Array, noise: Fast
 			H[z * F + x] = (scarp_vertices[i] + scarp_vertices[i + stride + 1]) * 0.5
 
 
+# Both levels of detail read the same eight (base elevation, rock type)
+# pairs per cell. Upload the original field once when the slope is built.
+func _bind_scarp(mat: ShaderMaterial) -> void:
+	if scarp_vertices.is_empty():
+		return
+	if scarp_beds == null:
+		var field := Image.create_from_data(map_n * 8, map_n, false, Image.FORMAT_RGF, beds.to_byte_array())
+		scarp_beds = ImageTexture.create_from_image(field)
+	var palette := PackedVector3Array()
+	for col in bed_cols:
+		palette.append(Vector3(col.r, col.g, col.b))
+	mat.set_shader_parameter("scarp_surface", true)
+	mat.set_shader_parameter("strata", scarp_beds)
+	mat.set_shader_parameter("stand_field", scarp_cover)
+	mat.set_shader_parameter("rock_palette", palette)
+	mat.set_shader_parameter("map_origin", Vector2(window) * -4.0 - Vector2.ONE * L * 0.5)
+	mat.set_shader_parameter("bed_zero", ground_lo)
+	mat.set_shader_parameter("strike", Vector2(uphill.y, -uphill.x))
+
+
 func _scarp_mesh(q: Quads) -> void:
 	var stride := F + 1
-	# Sample each shared vertex once so a bed change crosses a face smoothly.
-	var colors := PackedColorArray()
 	var normals := PackedVector3Array()
 	for z in stride:
 		for x in stride:
 			var j := z * stride + x
-			var h := scarp_vertices[j]
 			var dx := scarp_vertices[j + mini(1, F - x)] - scarp_vertices[j - mini(1, x)]
 			var dz := scarp_vertices[j + stride * mini(1, F - z)] - scarp_vertices[j - stride * mini(1, z)]
 			normals.append(Vector3(-dx, 2.0 * C, -dz).normalized())
-			var p := Vector3(x * C - L * 0.5, h, z * C - L * 0.5)
-			var band: Array = _bands(p, h, h - 0.01)[0]
-			var col: Color = band[2]
-			col.a = 0.80 if band[3] == 4 else (0.70 if band[3] == 7 else 0.75)
-			colors.append(col)
 	for z in F:
 		for x in F:
 			var i := z * stride + x
@@ -1824,10 +1877,7 @@ func _scarp_mesh(q: Quads) -> void:
 			var d := Vector3(a.x, scarp_vertices[i + stride], a.z + C)
 			var n := (d - b).cross(c - a).normalized()
 			var start := q.col.size()
-			q.add(a, b, c, d, n, colors[i], Vector2(cover[k], green[k]))
-			q.col[start + 1] = colors[i + 1]
-			q.col[start + 2] = colors[i + stride + 1]
-			q.col[start + 3] = colors[i + stride]
+			q.add(a, b, c, d, n, Color(cover[k], green[k], marsh[k], 0.0))
 			# Keep a little of each facet while rounding the shoulders.
 			q.nrm[start] = normals[i].slerp(n, 0.18)
 			q.nrm[start + 1] = normals[i + 1].slerp(n, 0.18)
@@ -1988,7 +2038,7 @@ func _build_ground(root: Node3D) -> void:
 	var mi := MeshInstance3D.new()
 	mi.mesh = q.mesh()
 	var gm := _mat("res://corner/ground.gdshader")
-	gm.set_shader_parameter("scarp_surface", not scarp_vertices.is_empty())
+	_bind_scarp(gm)
 	gm.set_shader_parameter("soil_tex", ImageTexture.create_from_image(soil_img))
 	gm.set_shader_parameter("origin", Vector2(-L * 0.5 - 4.0, -L * 0.5 - 4.0))
 	gm.set_shader_parameter("span", 4.0 * (CELLS + 2))
@@ -2621,11 +2671,19 @@ func _place_stone(root: Node3D, vox: Dictionary, p: Vector3) -> void:
 		bounds = bounds.expand(Vector3(k) * VOX)
 	var scale := bounds.size * 0.5 + Vector3.ONE * VOX * 0.5
 	var centre := p + bounds.get_center()
+	if not scarp_vertices.is_empty():
+		# The contact point lies under the centre of the irregular stone.
+		centre.y = _height_at(centre) + 0.18 * scale.y
 	if _wet_at(p):
 		# Seat the stone in the lake bed and darken its wet surface.
 		centre.y -= scale.y * 0.46
 	var xf := Transform3D(Basis(Vector3.UP, p.x + p.z) * Basis.from_scale(scale), centre)
-	_multimesh(root, Painted.new().stone(), [xf], [_img_at(rock_img, p).lerp(Color("52645a") if _wet_at(p) else Color("93887a"), 0.64)], true, PAINT_MAT)
+	var tint := _img_at(rock_img, p).lerp(Color("52645a") if _wet_at(p) else Color("93887a"), 0.64)
+	var shape := Painted.new()
+	if not scarp_vertices.is_empty():
+		var layer: Array = _bands(p, p.y, p.y - 0.01)[0]
+		tint = layer[2]
+	_multimesh(root, shape.stone(47 if scarp_vertices.is_empty() else hash([seed, p])), [xf], [tint], true, PAINT_MAT)
 
 
 # Loose rock collects on a shelf, not halfway down an uninterrupted face.

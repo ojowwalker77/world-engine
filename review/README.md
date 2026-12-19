@@ -37,3 +37,14 @@ These pairs compare the earlier painted ground with the continuous slope from th
 | Close | ![Previous ridge](cliff/ridge-before.png) | ![Updated ridge](cliff/ridge-after.png) |
 | Turned 45° | ![Previous side](cliff/side-before.png) | ![Updated side](cliff/side-after.png) |
 | Wide | ![Previous wide](cliff/wide-before.png) | ![Updated wide](cliff/wide-after.png) |
+
+## Western scarp · rock layers
+
+Both columns use Seed 85 on day 540, centered on the same patch at (34, 26). The right column uses the height of each exposed point to find its rock layer on both sides of the detailed area. The maximum stable slope of that rock determines how sharply the ground steps down.
+
+| View | Previous continuous slope | Shared rock layers |
+| --- | --- | --- |
+| Fault | ![Previous fault](strata/scarp-before.png) | ![Updated fault](scarp-after.png) |
+| Close | ![Previous ridge](strata/ridge-before.png) | ![Updated ridge](cliff/ridge-after.png) |
+| Turned 45° | ![Previous side](strata/side-before.png) | ![Updated side](cliff/side-after.png) |
+| Wide | ![Previous wide](strata/wide-before.png) | ![Updated wide](cliff/wide-after.png) |
