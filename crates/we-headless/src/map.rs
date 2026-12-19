@@ -339,10 +339,35 @@ pub fn plants_pixels(l: &Land, p: &Plants, burn: Option<&[u8]>) -> Vec<u8> {
             [110.0, 118.0, 56.0],
             share(&|k| k.traits().layer == Layer::Shrub).min(1.0) * 0.9,
         );
-        let fever = p.get(Kind::FeverTree, i) as f64 / full;
-        let trees = share(&|k| k.traits().layer == Layer::Canopy && k != Kind::FeverTree);
-        c = mix(c, [60.0, 92.0, 44.0], trees.min(1.0) * 0.95);
-        c = mix(c, [176.0, 190.0, 70.0], fever * 0.95);
+        // Heather purple-brown over the bushes it grows among.
+        let heather = p.get(Kind::Heather, i) as f64 / full;
+        c = mix(c, [128.0, 88.0, 110.0], heather.min(1.0) * 0.8);
+        // Trees each in their own colour, mixed by their share of the canopy: fever trees
+        // yellow-green, birch pale green, oak mid green, pine dark olive, spruce near black
+        // blue-green, the rest dark green.
+        let own = |k: Kind| -> [f64; 3] {
+            match k {
+                Kind::FeverTree => [176.0, 190.0, 70.0],
+                Kind::Birch => [150.0, 196.0, 96.0],
+                Kind::Oak => [78.0, 120.0, 50.0],
+                Kind::ScotsPine => [86.0, 92.0, 40.0],
+                Kind::NorwaySpruce => [26.0, 58.0, 48.0],
+                _ => [60.0, 92.0, 44.0],
+            }
+        };
+        let trees: Vec<(f64, [f64; 3])> = ALL
+            .iter()
+            .filter(|k| k.traits().layer == Layer::Canopy)
+            .map(|&k| (p.get(k, i) as f64 / full, own(k)))
+            .filter(|(v, _)| *v > 0.0)
+            .collect();
+        let total: f64 = trees.iter().map(|(v, _)| v).sum();
+        if total > 0.0 {
+            let tone = trees.iter().fold([0.0; 3], |a, (v, col)| {
+                [0, 1, 2].map(|j| a[j] + col[j] * v / total)
+            });
+            c = mix(c, tone, total.min(1.0) * 0.95);
+        }
         if let Some(b) = burn {
             let b = b[i];
             if b == 255 {
