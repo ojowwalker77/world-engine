@@ -303,4 +303,5 @@ fn golden_world_hash() {
 // Then whole half years began to run wet or dry (the weather keeps each half year's wetness,
 // hashed), and the grass to carry a season's leaf (hashed per cell): grown with the water,
 // cropped, burnt, weathering away when cured.
-const GOLDEN: &str = "d25e47c4469ba2a6";
+// Then the grass leaf began to grow from the water each cell's soil takes in (hashed per cell).
+const GOLDEN: &str = "60bcfda48f8d63c3";

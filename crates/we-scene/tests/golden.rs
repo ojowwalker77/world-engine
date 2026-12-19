@@ -131,4 +131,5 @@ fn golden_look() {
 // Then fires got dice of their own, apart from the sky's (and the guard moved to seed 27).
 // Then whole half years began to run wet or dry, and the grass to carry a season's leaf grown
 // with its water (so its fuel and food swing with the rain); the guard moved to seed 1.
-const GOLDEN_LOOK: &str = "d48ac776b24191f5";
+// Then the grass leaf began to grow from the water each cell's soil takes in.
+const GOLDEN_LOOK: &str = "030be21e7b014321";
