@@ -132,4 +132,5 @@ fn golden_look() {
 // Then whole half years began to run wet or dry, and the grass to carry a season's leaf grown
 // with its water (so its fuel and food swing with the rain); the guard moved to seed 1.
 // Then the grass leaf began to grow from the water each cell's soil takes in.
-const GOLDEN_LOOK: &str = "030be21e7b014321";
+// Then shade-bearing tree seedlings began to take root under a closed canopy.
+const GOLDEN_LOOK: &str = "244c588001742193";

@@ -33,6 +33,10 @@ use we_core::prelude::*;
 
 /// Full cover of a cell by one layer.
 pub const FULL: u16 = 10_000;
+/// Share of a closed canopy's floor that the saplings of a tree bearing deep shade can hold,
+/// waiting to grow up: a spruce wood's floor carries thousands of small spruce per hectare
+/// (Kuuluvainen 1994, Annales Zoologici Fennici 31: gap dynamics in boreal forests).
+const UNDERSTOREY: f64 = 0.25;
 /// Cured grass that carries a fire as well as any, kg of dry matter per m² (a knee-high sward).
 const FINE_FUEL_KG_M2: f64 = 0.3;
 /// Fertility points (0..=255 scale) a gram of nitrogen per m² given back to the soil adds: a
@@ -1533,8 +1537,9 @@ pub const TRAITS: [Traits; KINDS] = [
         },
     },
     // Norway spruce: 20-35 m, shade tolerant, a shallow plate of roots (most within 50-100
-    // cm), wants moist, richer soil, thin bark: fire kills it outright (Caudullo et al. 2016,
-    // European Atlas of Forest Tree Species; Skrøppa 2003, EUFORGEN).
+    // cm), wants moist ground and fairly deep soil, but grows on the poor, acid soils of the
+    // north better than the broadleaves do; thin bark: fire kills it outright (Caudullo et
+    // al. 2016, European Atlas of Forest Tree Species; Skrøppa 2003, EUFORGEN).
     Traits {
         name: "norway_spruce",
         layer: Layer::Canopy,
@@ -1542,8 +1547,8 @@ pub const TRAITS: [Traits; KINDS] = [
         reach: 8,
         sprout: 0.8,
         roots_cm: 100.0,
-        wilts_at: 0.15,
-        thrives_at: 0.45,
+        wilts_at: 0.1,
+        thrives_at: 0.38,
         wet_feet: false,
         needs_table_cm: 0,
         light: 0.1,
@@ -1558,7 +1563,7 @@ pub const TRAITS: [Traits; KINDS] = [
         half_grown_years: 40.0,
         belt: Belt::Temperate,
         salt_ok: 0.0,
-        hungry: 0.6,
+        hungry: 0.35,
         fire_escape_years: 0.0,
         warm_c: (-4.0, 11.0),
         clay_fit: (0.5, 1.0),
@@ -2577,14 +2582,24 @@ impl Plants {
                     } else {
                         1.0 - GRASS_HOLDS_SEEDLINGS * ground * (1.0 - wetness.min(1.0))
                     };
-                    let sprout =
-                        t.sprout * seeded * vigor * paid * sward * room.max(0.0) * full * dt;
+                    // Saplings of a tree that bears shade take root under the canopy too, in
+                    // the light that comes through it, and wait there to grow up into the gap
+                    // when an old tree falls: the wood's next generation (advance
+                    // regeneration). Spruce and beech carpet the floor of their own woods;
+                    // birch, pine and the thorn trees need the open.
+                    let seat = if t.layer == Layer::Canopy {
+                        let under = ((1.0 - 0.75 * canopy) / t.light).min(1.0);
+                        room.max(0.0) + canopy * UNDERSTOREY * under * under
+                    } else {
+                        room.max(0.0)
+                    };
+                    let sprout = t.sprout * seeded * vigor * paid * sward * seat * full * dt;
                     let mut c = b.cover[k as usize][j];
                     let young = if t.layer == Layer::Canopy {
                         // Trees come one sapling at a time, so woods start patchy.
                         let sapling = full * 0.08;
                         if (rng.unit_f32() as f64) < sprout / sapling {
-                            sapling.min(room.max(0.0) * full)
+                            sapling.min(seat * full)
                         } else {
                             0.0
                         }
@@ -2592,8 +2607,8 @@ impl Plants {
                         sprout
                     };
                     dc += young;
-                    // Never past the layer's room.
-                    dc = dc.min(room.max(0.0) * full);
+                    // Never past the room the layer leaves (and the saplings' seat under it).
+                    dc = dc.min(seat * full);
                     c = add(c, dc, &mut rng);
                     b.cover[k as usize][j] = c;
                     // The plants there grew older; the new ones came in at nought, pulling the
