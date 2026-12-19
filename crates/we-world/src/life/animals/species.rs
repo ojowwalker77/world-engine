@@ -131,6 +131,10 @@ pub struct Traits {
     pub run_kmh: f64,
     /// How long it can keep close to top speed, s.
     pub run_s: f64,
+    /// Share of a snow's depth its feet sink through: about all of it for a deer's small
+    /// hooves, little for a hare's broad furred feet (Telfer and Kelsall 1984, Ecology
+    /// 65:1828, by weight on the foot).
+    pub sinks: f64,
     /// How hard it is to kill when cornered, 0..1: kicks, horns, tusks, size, mobbing.
     pub defence: f64,
 
@@ -304,6 +308,7 @@ const PLANT_EATER: Traits = Traits {
     walk_kmh: 4.0,
     run_kmh: 60.0,
     run_s: 60.0,
+    sinks: 0.8,
     defence: 0.0,
     group: (1, 1),
     share: 0.0,
@@ -1086,6 +1091,7 @@ pub const TRAITS: [Traits; SPECIES] = [
         shoulder_m: 1.85,
         walk_kmh: 5.5,
         run_kmh: 56.0,
+        sinks: 0.7,
         run_s: 120.0,
         defence: 0.6,
         group: (1, 3),
@@ -1170,6 +1176,7 @@ pub const TRAITS: [Traits; SPECIES] = [
         birth_kg: 0.12,
         shoulder_m: 0.3,
         run_kmh: 60.0,
+        sinks: 0.15,
         group: (1, 1),
         per_km2: 3.3,
         stay_days: 2.0,
@@ -1213,6 +1220,7 @@ pub const TRAITS: [Traits; SPECIES] = [
         shoulder_m: 0.8,
         walk_kmh: 6.5,
         run_kmh: 60.0,
+        sinks: 0.5,
         run_s: 600.0,
         defence: 0.3,
         group: (2, 7),
