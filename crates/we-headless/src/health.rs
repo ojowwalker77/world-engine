@@ -259,6 +259,34 @@ pub fn verdict(checks: &[Check]) -> (Vec<&Check>, Vec<&Check>) {
     (failed, fixed)
 }
 
+/// The checks as JSON (`checks.json` beside the report), so a run's verdict can be kept and
+/// compared with later runs. `status` is ok, known (fails, and listed in [`KNOWN`]), fail or skip.
+pub fn json(checks: &[Check]) -> String {
+    let list: Vec<_> = checks
+        .iter()
+        .map(|c| {
+            let status = if c.skipped.is_some() {
+                "skip"
+            } else if c.pass() {
+                "ok"
+            } else if c.known().is_some() {
+                "known"
+            } else {
+                "fail"
+            };
+            serde_json::json!({
+                "name": c.name,
+                "value": c.value,
+                "unit": c.unit,
+                "low": c.low,
+                "high": c.high,
+                "status": status,
+            })
+        })
+        .collect();
+    serde_json::to_string_pretty(&list).unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
