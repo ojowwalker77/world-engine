@@ -6,7 +6,7 @@
 //! times the lightning, half the rain, a kind gone), not one that differs from a single field
 //! site.
 
-use we_world::life::herds;
+use we_world::life::animals;
 use we_world::life::tally::What;
 
 use crate::report::Report;
@@ -20,14 +20,11 @@ pub const KNOWN: &[(&str, &str)] = &[
          area and the region's flash density",
     ),
     (
-        "plant-eaters",
-        "only zebra and Grant's gazelle live here so far, a fifth of the plant-eater weight \
-         the rain carries (their shares in the species table add up to 0.2); the rest of the \
-         grazers and browsers are missing",
-    ),
-    (
         "life settles",
-        "the rift's plants wait on animals: sodom apple only takes bare, trampled ground and          sycamore figs need birds, bats and monkeys to carry their seed along the river, and          with a fifth of the plant-eaters neither comes; bowstring hemp still creeps out on its          roots and papyrus still takes deep swamp from the reeds after 20 years",
+        "the rift's plants wait on animals: sodom apple only takes bare, trampled ground and \
+         sycamore figs need birds, bats and monkeys to carry their seed along the river; \
+         aloe and bowstring hemp still creep out on their roots after 20 years; and zebra, \
+         giraffe and jackal are born faster than their mothers could bear",
     ),
 ];
 
@@ -167,14 +164,15 @@ pub fn checks(r: &Report) -> Vec<Check> {
     });
 
     // Plant-eaters on the land against what the country carries.
-    let expected = herds::herbivore_kg_km2(map);
+    let expected = animals::herbivore_kg_km2(map);
     let kg = mean(r.months.iter().map(|m| {
-        herds::ALL_SPECIES
+        animals::ALL_SPECIES
             .iter()
+            .filter(|s| s.plant_share() >= 0.5)
             .map(|s| m.animals[*s as usize] * s.traits().kg)
             .sum::<f64>()
     })) / km2.max(1e-9);
-    let any_wild = herds::ALL_SPECIES
+    let any_wild = animals::ALL_SPECIES
         .iter()
         .any(|s| s.traits().belt.holds(r.latitude));
     out.push(Check {
