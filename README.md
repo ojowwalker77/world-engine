@@ -4,6 +4,24 @@ Every balance report CI makes on main (`we-headless --report --check`), newest f
 Each run's numbers are one line of `runs.jsonl`; the report itself is kept under `runs/`
 whenever its numbers differ from the last one kept. Written by `scripts/sim_history.py`.
 
+## 2026-12-19 05:04 · 0088c46 · Hooves wear the ground they tread (#84)
+
+Seed 3, rift floor, 20 years (0.3 years a second). Checks: 10 ok, 1 known failures. Warnings: 1.
+
+Changed since the run before:
+
+- checks: fire 3.93 → 5.15, plant-eaters 92.7 → 84.1, life settles 2 → 1
+- plants: acacia 31.2 → 30, fever_tree 8.6 → 8.1, red_oat_grass 0.6 → 0.7, salt_grass 4.6 → 4.5, croton 2.4 → 2, toothbrush_bush 26.9 → 22.2, raisin_bush 3.9 → 3.3, aloe 0.4 → 0.3, commiphora 0.6 → 0.5, doum_palm 2.1 → 2, desert_date 8.8 → 8.3
+- animals: wildebeest 0.89 → 0.82, impala 1.07 → 0.92, baboon 0.54 → 0.49
+- warnings 2 → 1
+
+Numbers:
+
+- checks: rain 96.4, drought 14.8, lightning 2.87, fire 5.15, termite mounds 15.7, woody cover 56.5, grass 0.188, plant-eaters 84.1, animal budget 0, food budget 0, life settles 1 (known)
+- plants, % of the land in the last year: grass 0.0, reed 10.2, shrub 0.0, oak 0.0, willow 0.0, acacia 30.0, fever_tree 8.1, red_oat_grass 0.7, star_grass 0.1, guinea_grass 2.6, wire_grass 24.4, salt_grass 4.5, sedge 4.8, papyrus 0.3, sodom_apple 0.0, leleshwa 0.0, croton 2.0, toothbrush_bush 22.2, raisin_bush 3.3, aloe 0.3, sansevieria 0.4, whistling_thorn 0.2, commiphora 0.5, candelabra 17.3, doum_palm 2.0, sycamore_fig 0.9, desert_date 8.3
+- animals on the land, mean: zebra 0.36, wildebeest 0.82, buffalo 0.28, gazelle 0.6, impala 0.92, giraffe 0.05, warthog 0.25, elephant 0.05, hippo 0.04, lion 0.04, leopard 0.02, cheetah 0.01, wild dog 0.0, hyena 0.11, jackal 0.14, baboon 0.49, vulture 0.0, flamingo 0.0, crocodile 0.04
+- report: [runs/2026-12-19-0088c46](runs/2026-12-19-0088c46/report.md), [CI run](https://github.com/ojowwalker77/world-engine/actions/runs/50446759659)
+
 ## 2026-12-19 04:46 · f774a53 · Seed in fruit: animals eat it, carry it off and pass it in their dung (#79)
 
 Seed 3, rift floor, 20 years (0.2 years a second). Checks: 10 ok, 1 known failures. Warnings: 2.
