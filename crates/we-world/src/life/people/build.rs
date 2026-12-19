@@ -29,6 +29,18 @@ pub struct Build {
     /// When in the day its body clock runs, hours: positive is a late riser, negative an
     /// early one. People spread over about ±2 hours (Roenneberg et al. 2007).
     pub chronotype_h: f32,
+    /// How fast a child grows when fed, ×.
+    pub growth: f32,
+    /// How fast the body ages past its prime, ×: frailty, fading strength, death of old age.
+    pub ageing: f32,
+    /// How well it fights off illness, ×: divides the odds that an illness kills.
+    pub immunity: f32,
+    /// How readily a woman conceives, ×.
+    pub fertility: f32,
+    /// Muscle strength, ×.
+    pub strength: f32,
+    /// Endurance, ×: the sugar its muscles store for long work and shivering.
+    pub endurance: f32,
 }
 
 impl Default for Build {
@@ -42,6 +54,12 @@ impl Default for Build {
             fat_store: 1.0,
             sleep_need: 1.0,
             chronotype_h: 0.0,
+            growth: 1.0,
+            ageing: 1.0,
+            immunity: 1.0,
+            fertility: 1.0,
+            strength: 1.0,
+            endurance: 1.0,
         }
     }
 }
