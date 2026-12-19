@@ -1827,13 +1827,17 @@ fn step(a: &mut Animals, h: &Hour, p: &mut Plants, rng: &mut Rng, touched: &mut 
         }
     }
 
-    // Each animal: place, eat, drink, burn, tire.
+    // Each animal: place, eat, drink, burn, tire. One struck down this hour stays where it fell,
+    // so its carcass lies at the kill and not wherever its group walks on to.
     let doing: Vec<Doing> = a.groups.iter().map(|g| g.doing).collect();
     let fear: Vec<f32> = a.groups.iter().map(|g| g.fear).collect();
     for gi in 0..a.groups.len() {
         let g = a.groups[gi].clone();
         let count = members[gi].len();
         for &k in &members[gi] {
+            if deaths.iter().any(|&(id, _)| id == a.list[k].id) {
+                continue;
+            }
             let an = &mut a.list[k];
             place(h, &g, an, count, h.hour);
             let t = an.traits();

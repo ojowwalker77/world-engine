@@ -688,9 +688,16 @@ fn next_day(
     let g = Grid { n: land.size() };
     let n = g.len();
 
-    // Lightning: a storm sends a few strikes, each to the highest of a handful of spots.
+    // Lightning: a storm sends strikes to the ground in proportion to the land's area, each to
+    // the highest of a handful of spots. Many small maps see no strike at all on a storm day.
     if w.storm {
-        let strikes = 1 + rng.below(4);
+        let km2 = n as f64 * land.config.cell_m as f64 * land.config.cell_m as f64 / 1e6;
+        let mean = (GROUND_STRIKES_KM2_STORM_DAY * km2 * 1000.0).round() as u32;
+        // A binomial draw with this mean (permille), so only integer dice are thrown.
+        let trials = mean / 250 + 1;
+        let strikes = (0..trials)
+            .filter(|_| rng.chance(mean, trials * 1000))
+            .count();
         for _ in 0..strikes {
             let mut best = rng.below(n as u32) as usize;
             for _ in 0..7 {
@@ -905,6 +912,11 @@ pub fn fire_danger(dry_days: u32, temperature: i32, wind: u32, rain: u32) -> f64
         + wind as f64 / 10.0 * 4.0
         - rain as f64 / 2.0
 }
+
+/// Lightning reaching the ground on a storm day, strikes per km². Ground flash density runs
+/// about 0.04 × Td^1.25 a year for Td thunder days (Anderson & Eriksson 1980), so about 0.1 a
+/// storm day where storms come 40 to 80 days a year, as in the East African rift.
+pub const GROUND_STRIKES_KM2_STORM_DAY: f64 = 0.1;
 
 /// Fire fronts that reach one km of a map's edge on a day of full danger with the edge's
 /// fuel full and dry. The country beyond the map burns like the map: savanna grass carries a
@@ -1536,7 +1548,7 @@ mod tests {
             })
             .build();
         let mut storms = 0;
-        for _ in 0..DAYS_PER_YEAR {
+        for _ in 0..3 * DAYS_PER_YEAR {
             s.step();
             let w = s.world().resource::<Weather>();
             storms += w
@@ -1551,6 +1563,6 @@ mod tests {
                 assert!(w.haze <= 1000);
             }
         }
-        assert!(storms > 0, "a dry rift year with no dust");
+        assert!(storms > 0, "three dry rift years with no dust");
     }
 }

@@ -13,20 +13,13 @@ use crate::report::Report;
 
 /// Checks known to fail today, each with what has to change. Remove a line when its fix lands;
 /// CI fails if a listed check starts to pass, so the list never goes stale.
-pub const KNOWN: &[(&str, &str)] = &[
-    (
-        "lightning",
-        "a storm sends 1 to 4 strikes whatever the size of the map; strikes should scale with \
-         area and the region's flash density",
-    ),
-    (
-        "life settles",
-        "the rift's plants wait on animals: sodom apple only takes bare, trampled ground and \
+pub const KNOWN: &[(&str, &str)] = &[(
+    "life settles",
+    "the rift's plants wait on animals: sodom apple only takes bare, trampled ground and \
          sycamore figs need birds, bats and monkeys to carry their seed along the river; \
          aloe and bowstring hemp still creep out on their roots after 20 years; and zebra, \
          giraffe and jackal are born faster than their mothers could bear",
-    ),
-];
+)];
 
 /// One check.
 #[derive(Clone, Debug)]
