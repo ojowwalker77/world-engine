@@ -296,4 +296,7 @@ fn golden_world_hash() {
 // and grass on rich ground to carry more leaf.
 // Then dead trees and bushes began to lie as dead wood (hashed) that rots, feeds termites and
 // fires, and gives its nutrients back to the soil.
-const GOLDEN: &str = "2452b43310bb9fe1";
+// Then whole half years began to run wet or dry (the weather keeps each half year's wetness,
+// hashed), and the grass to carry a season's leaf (hashed per cell): grown with the water,
+// cropped, burnt, weathering away when cured.
+const GOLDEN: &str = "0a775a1496d747ac";

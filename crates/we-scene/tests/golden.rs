@@ -126,4 +126,6 @@ fn golden_look() {
 // grass on rich ground to carry more leaf.
 // Then dead trees and bushes began to lie as dead wood that rots, feeds termites and fires,
 // and gives its nutrients back to the soil.
-const GOLDEN_LOOK: &str = "a35086875395182a";
+// Then whole half years began to run wet or dry, and the grass to carry a season's leaf grown
+// with its water (so its fuel and food swing with the rain).
+const GOLDEN_LOOK: &str = "aafbe53eed0f6560";
