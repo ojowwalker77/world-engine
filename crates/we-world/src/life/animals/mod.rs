@@ -2677,7 +2677,14 @@ fn hunt_step(
 
 /// Whether prey sensed as `q` is at the water's edge close enough for a hunter of the water.
 fn ambush_from_water(h: &Hour, q: &Percept, prey: Option<&Animal>) -> bool {
-    q.dist_m <= AQUATIC_CARRION_M && prey.is_some_and(|a| at_water(h, h.cell(a.x, a.y)))
+    q.dist_m <= AQUATIC_CARRION_M && prey.is_some_and(|a| by_deep_water(h, h.cell(a.x, a.y)))
+}
+
+/// Whether cell `i` is, or touches, water deep enough to hide a crocodile: a shallow puddle
+/// nearby is no ambush.
+fn by_deep_water(h: &Hour, i: usize) -> bool {
+    let deep = |j: usize| h.land.water.level[j][h.month] >= fields::FISH_DEPTH_CM;
+    deep(i) || Grid { n: h.n }.around(i).any(|(j, _)| deep(j))
 }
 
 /// Whether cell `i` is water or touches it: where a drinker stands.
