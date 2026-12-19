@@ -174,11 +174,8 @@ pub fn from_bytes(b: &[u8]) -> Option<Vec<f32>> {
     if b.len() != WEIGHTS * 4 {
         return None;
     }
-    Some(
-        b.chunks_exact(4)
-            .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
-            .collect(),
-    )
+    let (chunks, _) = b.as_chunks::<4>();
+    Some(chunks.iter().map(|c| f32::from_le_bytes(*c)).collect())
 }
 
 #[cfg(test)]
