@@ -180,10 +180,25 @@ pub fn climate(land: &Land) -> Climate {
         u16::MAX => cfg.coast_km as f64,
         d => d as f64 * cell_m / 1000.0 + cfg.coast_km as f64,
     };
-    let inland = |i: usize| (km(i) / 20.0).min(1.0);
+    // How far the sea's hold on the weather reaches. Up to 40° the inland heat builds within
+    // about 20 km. Further north the westerlies carry sea air far inland, so the change is
+    // spread over about 100 km by 60° (western Norway: Bergen on the coast, Voss 80 km up the
+    // fjords and Lillehammer behind the mountains run from a 6 °C to a 12 °C swing).
+    let north = ((lat.abs() - 40.0) / 20.0).clamp(0.0, 1.0);
+    let reach_km = 20.0 + 80.0 * north;
+    let inland = |i: usize| (km(i) / reach_km).min(1.0);
 
-    // Heat.
-    let sea_level_mean = 29.0 - 0.33 * lat;
+    // Heat. Sea-level yearly mean by latitude: about 29 °C less a third of a degree per degree
+    // up to 40°, then cooling faster toward the pole (Naples 16 °C at 41°, Brussels 10.5 °C at
+    // 51°, Bergen 7.6 °C and Oslo 6.3 °C at 60°; WMO 1991-2020 normals). Inland ground runs a
+    // degree warmer in the warm belt, but in the north its long winters make it colder
+    // (Voss 5.6 °C, Lillehammer 3.6 °C, both near 61°).
+    let sea_level_mean = if lat.abs() <= 40.0 {
+        29.0 - 0.33 * lat
+    } else {
+        29.0 - 0.33 * 40.0 - 0.52 * (lat.abs() - 40.0)
+    };
+    let inland_warmth = 1.0 - 1.5 * north;
     let mut temp = vec![0.0; g.len()];
     let mut swing = vec![0.0; g.len()];
     for i in 0..g.len() {
@@ -192,7 +207,7 @@ pub fn climate(land: &Land) -> Climate {
         } else {
             land.height_m(i)
         };
-        temp[i] = sea_level_mean - 0.0065 * h + 1.0 * inland(i);
+        temp[i] = sea_level_mean - 0.0065 * h + inland_warmth * inland(i);
         // Inland summers and winters drift apart, but only where the sun's height changes much
         // through the year: on the equator the months stay alike even far from the sea.
         swing[i] = 0.12 * lat + 1.8 + 5.0 * inland(i) * (lat / 30.0).min(1.0);
