@@ -1333,6 +1333,14 @@ fn walk(h: &Hour, g: &Group, a: &mut Animal, members: usize) -> Effort {
     }
     let l = Locomotion::sized(a.species, a.mass_share());
     let ok = |x: f32, y: f32| walkable(h.land, a.species, h.cell(x, y), h.month);
+    // The ground under its feet: height, and water standing on it.
+    let ground = |x: f32, y: f32| {
+        let i = h.cell(x, y);
+        body::Ground {
+            height_m: h.land.height_m(i) as f32,
+            depth_m: h.land.water.level[i][h.month] as f32 / 100.0,
+        }
+    };
     let side = h.side_m() - 0.1;
     // Whether the straight way from one point to another stays on ground it can stand on.
     let clear = |from: (f32, f32), to: (f32, f32)| {
@@ -1421,7 +1429,7 @@ fn walk(h: &Hour, g: &Group, a: &mut Animal, members: usize) -> Effort {
         let Some(&to) = way.get(k) else {
             // At its spot: it pulls up and stands.
             let before = (b.x, b.y);
-            e.add(b.act(&l, &Intent::stand(), HOUR_S - t));
+            e.add(b.act(&l, &Intent::stand(), HOUR_S - t, &ground));
             if !clear(before, (b.x, b.y)) {
                 (b.x, b.y, b.speed) = (before.0, before.1, 0.0);
             }
@@ -1433,7 +1441,7 @@ fn walk(h: &Hour, g: &Group, a: &mut Animal, members: usize) -> Effort {
         let v = pace.min((2.0 * l.brake * left.max(d)).sqrt()).max(0.2);
         let dt = (d / v).clamp(1.0, 60.0).min(HOUR_S - t);
         let before = (b.x, b.y);
-        let step = b.act(&l, &l.toward((dx, dy), v), dt);
+        let step = b.act(&l, &l.toward((dx, dy), v), dt, &ground);
         e.add(step);
         t += dt;
         if !clear(before, (b.x, b.y)) {

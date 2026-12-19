@@ -29,8 +29,17 @@
 //!   of 25%. A day's budget is the field metabolic rate of mammals, 4.82 × grams^0.734 kJ
 //!   (Nagy, Girard and Brown 1999).
 //!
-//! Numbers for elephants, hippos and crocodiles' speeding up and turning have no field
-//! measurement yet; they are marked where set.
+//! - Ground. Climbing costs the work of lifting the body, m × g × height gained, at the same 25%
+//!   muscle efficiency: it costs the same to lift a kg a metre whatever the size (Taylor,
+//!   Caldwell and Rowntree 1972), so hills tax small runners little and big ones much over their
+//!   cost of going on the flat. Going down is not paid back. Water holds back the legs in it as
+//!   drag on four upright cylinders, ½ × ρ × Cd × area × speed², area the depth up to the leg
+//!   times the leg's width: wading slowly costs little more than walking, and faster costs
+//!   steeply more (Halsey, Tyler and Kuliukas 2014, people wading to mid-thigh), and nothing
+//!   gallops through deep water.
+//!
+//! Numbers for elephants, hippos and crocodiles' speeding up and turning, and the width of legs,
+//! have no field measurement yet; they are marked where set.
 //!
 //! Determinism: the per-kind numbers are worked out once with `powf` and rounded, and a body
 //! moves using only `+ - * /` and `sqrt`, which round the same on every machine. Directions are
@@ -50,6 +59,26 @@ const MUSCLE_EFFICIENCY: f32 = 0.25;
 const SPIN_RAD_S: f32 = 3.0;
 /// Longest time step a body takes at once, s; longer steps are cut into these.
 const STEP_S: f32 = 0.25;
+/// Water, kg/m³.
+const WATER_KG_M3: f32 = 1000.0;
+/// Drag coefficient of a leg, an upright cylinder in a flow.
+const LEG_DRAG: f32 = 1.0;
+/// Width of a leg as a share of its length (not measured: a horse's cannon bone is about 7%).
+const LEG_WIDTH_SHARE: f32 = 0.08;
+
+/// What the ground is like at a point, as the body meets it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Ground {
+    /// Height of the ground, m.
+    pub height_m: f32,
+    /// Water standing on it, m.
+    pub depth_m: f32,
+}
+
+/// Level dry ground everywhere.
+pub fn flat(_x: f32, _y: f32) -> Ground {
+    Ground::default()
+}
 
 /// How a body moves its legs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -100,6 +129,8 @@ impl Intent {
 pub struct Locomotion {
     /// Weight, kg.
     pub kg: f32,
+    /// Leg length (hip height), m.
+    pub leg_m: f32,
     /// Slowest and fastest speed of each gait, m/s; `None` for a gait it does not have.
     pub walk: (f32, f32),
     pub trot: Option<(f32, f32)>,
@@ -155,6 +186,7 @@ impl Locomotion {
         let (power, grip, brake) = drive(s);
         Locomotion {
             kg: keep(kg),
+            leg_m: keep(leg),
             walk,
             trot,
             gallop,
@@ -219,6 +251,13 @@ impl Locomotion {
                 0.0
             },
         }
+    }
+
+    /// Pull of water `depth` m deep on its legs at `speed` m/s, N.
+    pub fn drag(&self, depth: f32, speed: f32) -> f32 {
+        let wet = depth.clamp(0.0, self.leg_m);
+        let area = 4.0 * wet * self.leg_m * LEG_WIDTH_SHARE;
+        0.5 * WATER_KG_M3 * LEG_DRAG * area * speed * speed
     }
 
     /// Energy to keep going at `speed` m/s for one second, J.
@@ -330,8 +369,14 @@ impl Body {
         }
     }
 
-    /// Move for `seconds` doing what `want` asks, as far as body `l` allows.
-    pub fn act(&mut self, l: &Locomotion, want: &Intent, seconds: f32) -> Effort {
+    /// Move for `seconds` doing what `want` asks, as far as body `l` allows over `ground`.
+    pub fn act(
+        &mut self,
+        l: &Locomotion,
+        want: &Intent,
+        seconds: f32,
+        ground: &impl Fn(f32, f32) -> Ground,
+    ) -> Effort {
         let mut e = Effort::default();
         let gait = l.gait(want.gait);
         let (lo, hi) = l.range(gait);
@@ -342,16 +387,28 @@ impl Body {
         };
         let to = unit(want.dir);
         let mut left = seconds.max(0.0);
+        let mut under = ground(self.x, self.y);
+        // Lifting the body: paid for what it climbs, not paid back going down.
+        let climb = |from: &Ground, to: &Ground| {
+            (to.height_m - from.height_m).max(0.0) * l.kg * G / MUSCLE_EFFICIENCY
+        };
         while left > 1e-6 {
-            // Steady and facing the way: the rest is one stretch at even speed.
+            // Steady, facing the way and strong enough to hold its speed against any water: the
+            // rest is one stretch at even speed.
             let facing =
                 to.is_none_or(|d| (d.0 - self.dir.0).abs() + (d.1 - self.dir.1).abs() < 1e-4);
-            if facing && (self.speed - target).abs() < 1e-4 {
-                let v = self.speed;
+            let v = self.speed;
+            let drag = l.drag(under.depth_m, v);
+            if facing && (v - target).abs() < 1e-4 && l.accel(v, 0.0) * l.kg >= drag {
+                let end = ground(
+                    self.x + self.dir.0 * v * left,
+                    self.y + self.dir.1 * v * left,
+                );
                 self.x += self.dir.0 * v * left;
                 self.y += self.dir.1 * v * left;
                 e.metres += v * left;
-                e.joules += l.cost_w(v) * left;
+                e.joules +=
+                    (l.cost_w(v) + drag * v / MUSCLE_EFFICIENCY) * left + climb(&under, &end);
                 break;
             }
             let dt = left.min(STEP_S);
@@ -367,18 +424,22 @@ impl Body {
                 let chord = ((1.0 - dot) * 2.0).max(0.0).sqrt();
                 side = (chord / dt * self.speed).min(l.grip);
             }
-            // Speed up or slow toward the target.
+            // Speed up or slow toward the target; water holds the legs back.
             let v0 = self.speed;
-            if target > v0 {
-                self.speed = (v0 + l.accel(v0, side) * dt).min(target);
+            let drag = l.drag(under.depth_m, v0);
+            if target >= v0 {
+                let a = l.accel(v0, side) - drag / l.kg;
+                self.speed = (v0 + a * dt).min(target).max(0.0);
             } else {
-                self.speed = (v0 - l.brake * dt).max(target);
+                self.speed = (v0 - (l.brake + drag / l.kg) * dt).max(target);
             }
             let v = 0.5 * (v0 + self.speed);
             self.x += self.dir.0 * v * dt;
             self.y += self.dir.1 * v * dt;
             e.metres += v * dt;
-            e.joules += l.cost_w(v) * dt;
+            let next = ground(self.x, self.y);
+            e.joules += l.cost_w(v) * dt + climb(&under, &next) + drag * v * dt / MUSCLE_EFFICIENCY;
+            under = next;
             if self.speed > v0 {
                 let work = 0.5 * l.kg * (self.speed * self.speed - v0 * v0);
                 e.joules += work / MUSCLE_EFFICIENCY;
@@ -408,7 +469,7 @@ pub fn table() -> String {
         };
         let mut t = 0.0;
         while b.speed < l.top() * 0.95 && t < 60.0 {
-            b.act(&l, &flat_out, 0.05);
+            b.act(&l, &flat_out, 0.05, &flat);
             t += 0.05;
         }
         let trot = match (l.trot, l.gallop) {
@@ -462,7 +523,7 @@ mod tests {
         };
         let mut t = 0.0;
         while b.speed < l.top() * 0.95 && t < 60.0 {
-            b.act(&l, &flat_out, 0.05);
+            b.act(&l, &flat_out, 0.05, &flat);
             t += 0.05;
         }
         t
@@ -532,7 +593,7 @@ mod tests {
                 pace: 5.0,
             };
             for _ in 0..200 {
-                b.act(&l, &want, 0.5);
+                b.act(&l, &want, 0.5, &flat);
                 assert!(b.speed <= l.top() + 1e-4, "{}", s.name());
             }
         }
@@ -568,6 +629,7 @@ mod tests {
                 pace: 1.0,
             },
             0.5,
+            &flat,
         );
         assert!(b.dir.0 > -0.5, "turned to {:?}", b.dir);
         // A standing one swings round in about a second.
@@ -580,6 +642,7 @@ mod tests {
                 pace: 0.0,
             },
             1.1,
+            &flat,
         );
         assert!(b.dir.0 < -0.99, "turned to {:?}", b.dir);
     }
@@ -602,7 +665,7 @@ mod tests {
         };
         let mut e = Effort::default();
         while e.metres < 10_000.0 {
-            let d = b.act(&z, &walk, 60.0);
+            let d = b.act(&z, &walk, 60.0, &flat);
             e.joules += d.joules - z.stand_w_kg * z.kg * 60.0;
             e.metres += d.metres;
         }
@@ -613,6 +676,102 @@ mod tests {
         );
         // A day's energy for a zebra is in the tens of MJ.
         assert!((30e6..80e6).contains(&z.day_j), "{}", z.day_j);
+    }
+
+    /// Energy to cover `metres` straight east at `gait`/`pace` over `ground`, J, starting at
+    /// that speed.
+    fn cost_over(
+        s: Species,
+        gait: Gait,
+        pace: f32,
+        metres: f32,
+        ground: &impl Fn(f32, f32) -> Ground,
+    ) -> (f32, f32) {
+        let l = Locomotion::of(s);
+        let want = Intent {
+            dir: (1.0, 0.0),
+            gait,
+            pace,
+        };
+        let mut b = Body::new(0.0, 0.0, (1.0, 0.0));
+        let (lo, hi) = l.range(gait);
+        b.speed = lo + (hi - lo) * pace;
+        let mut e = Effort::default();
+        let mut t = 0.0;
+        while b.x < metres && t < 3600.0 {
+            e.add(b.act(&l, &want, 0.5, ground));
+            t += 0.5;
+        }
+        (e.joules, t)
+    }
+
+    #[test]
+    fn climbing_costs_the_work_of_lifting_the_body() {
+        // A 10% grade: 100 m up over a km.
+        let hill = |x: f32, _y: f32| Ground {
+            height_m: x * 0.1,
+            depth_m: 0.0,
+        };
+        let mut extra = Vec::new();
+        for s in [Species::Jackal, Species::Zebra, Species::Elephant] {
+            let (flat_j, _) = cost_over(s, Gait::Walk, 0.6, 1000.0, &flat);
+            let (up_j, _) = cost_over(s, Gait::Walk, 0.6, 1000.0, &hill);
+            let l = Locomotion::of(s);
+            let lift = l.kg * G * 100.0 / MUSCLE_EFFICIENCY;
+            assert!(
+                ((up_j - flat_j) / lift - 1.0).abs() < 0.05,
+                "{} pays {} for {lift}",
+                s.name(),
+                up_j - flat_j
+            );
+            extra.push(up_j / flat_j);
+        }
+        // The same lift is a bigger share of a big body's cost of walking (Taylor et al. 1972).
+        assert!(extra[0] < extra[1] && extra[1] < extra[2], "{extra:?}");
+        // Going down is not paid back, and costs no more than the flat.
+        let down = |x: f32, _y: f32| Ground {
+            height_m: -x * 0.1,
+            depth_m: 0.0,
+        };
+        let (flat_j, _) = cost_over(Species::Zebra, Gait::Walk, 0.6, 1000.0, &flat);
+        let (down_j, _) = cost_over(Species::Zebra, Gait::Walk, 0.6, 1000.0, &down);
+        assert!((down_j - flat_j).abs() / flat_j < 0.01);
+    }
+
+    #[test]
+    fn water_holds_the_legs_back() {
+        let z = Locomotion::of(Species::Zebra);
+        let knee = |_x: f32, _y: f32| Ground {
+            height_m: 0.0,
+            depth_m: 0.4,
+        };
+        // Wading slowly costs little more than walking (Halsey et al. 2014); trotting through
+        // the same water costs far more.
+        let (walk_dry, _) = cost_over(Species::Zebra, Gait::Walk, 0.2, 200.0, &flat);
+        let (walk_wet, _) = cost_over(Species::Zebra, Gait::Walk, 0.2, 200.0, &knee);
+        assert!(walk_wet / walk_dry < 1.25, "wading {}", walk_wet / walk_dry);
+        let (trot_dry, _) = cost_over(Species::Zebra, Gait::Trot, 0.5, 200.0, &flat);
+        let (trot_wet, _) = cost_over(Species::Zebra, Gait::Trot, 0.5, 200.0, &knee);
+        assert!(
+            trot_wet / trot_dry > 2.0,
+            "trotting {}",
+            trot_wet / trot_dry
+        );
+        // Nothing gallops through water up to its knees.
+        let mut b = Body::new(0.0, 0.0, (1.0, 0.0));
+        for _ in 0..40 {
+            b.act(
+                &z,
+                &Intent {
+                    dir: (1.0, 0.0),
+                    gait: Gait::Gallop,
+                    pace: 1.0,
+                },
+                0.5,
+                &knee,
+            );
+        }
+        assert!(b.speed < z.top() * 0.5, "galloped at {} in water", b.speed);
     }
 
     #[test]
@@ -636,7 +795,7 @@ mod tests {
                     gait: GAITS[(z % 4) as usize],
                     pace: 0.5,
                 };
-                b.act(&l, &want, 0.7);
+                b.act(&l, &want, 0.7, &flat);
             }
             (b.x.to_bits(), b.y.to_bits(), b.speed.to_bits())
         };
