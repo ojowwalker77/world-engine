@@ -4,6 +4,7 @@
 //!
 //! Drag to pan, scroll to zoom, Q/E to turn by an eighth, Esc to quit.
 
+#[cfg(not(target_os = "macos"))]
 use std::ffi::c_void;
 use std::time::{Duration, Instant};
 
@@ -70,7 +71,7 @@ impl App {
             _ => return Err("not a Win32 window".into()),
         };
         // SAFETY: the surface is held in `Open` next to the scene, which drops first.
-        let scene = unsafe { iso::open(&self.grown, &shot, surface as *mut c_void) }?;
+        let scene = unsafe { iso::open(&self.grown, &shot, surface) }?;
         Ok(Open {
             scene,
             #[cfg(target_os = "macos")]
@@ -156,12 +157,12 @@ impl ApplicationHandler for App {
                 self.moved();
             }
             WindowEvent::Resized(size) => {
-                if let Some(o) = &mut self.open {
-                    if let Err(e) = o.scene.engine.resize(size.width.max(1), size.height.max(1)) {
-                        self.error = Some(e.to_string());
-                        el.exit();
-                        return;
-                    }
+                if let Some(o) = &mut self.open
+                    && let Err(e) = o.scene.engine.resize(size.width.max(1), size.height.max(1))
+                {
+                    self.error = Some(e.to_string());
+                    el.exit();
+                    return;
                 }
                 self.moved();
             }
