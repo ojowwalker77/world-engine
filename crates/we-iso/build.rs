@@ -36,7 +36,10 @@ fn shader_headers(spirv: &Path, out: &Path) {
         String::from("#pragma once\n#include <cstddef>\n#include <cstdint>\n#include <span>\n\n");
     for name in &names {
         let bytes = std::fs::read(spirv.join(format!("{name}.spv"))).unwrap();
-        assert!(bytes.len().is_multiple_of(4), "{name}.spv is not whole words");
+        assert!(
+            bytes.len().is_multiple_of(4),
+            "{name}.spv is not whole words"
+        );
         let mut h = format!("const uint32_t {name}_spirv[] = {{\n");
         for (i, w) in bytes.chunks_exact(4).enumerate() {
             let v = u32::from_le_bytes([w[0], w[1], w[2], w[3]]);
