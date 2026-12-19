@@ -4,6 +4,24 @@ Every balance report CI makes on main (`we-headless --report --check`), newest f
 Each run's numbers are one line of `runs.jsonl`; the report itself is kept under `runs/`
 whenever its numbers differ from the last one kept. Written by `scripts/sim_history.py`.
 
+## 2026-12-19 04:46 · f774a53 · Seed in fruit: animals eat it, carry it off and pass it in their dung (#79)
+
+Seed 3, rift floor, 20 years (0.2 years a second). Checks: 10 ok, 1 known failures. Warnings: 2.
+
+Changed since the run before:
+
+- checks: rain 105 → 96.4, drought 11.7 → 14.8, lightning 4.39 → 2.87, fire 5.7 → 3.93, woody cover 60.6 → 57.1, plant-eaters 97.2 → 92.7, life settles 3 → 2
+- plants: reed 11 → 10.2, fever_tree 8.4 → 8.6, red_oat_grass 0.7 → 0.6, star_grass 0.2 → 0.1, guinea_grass 3.1 → 2.6, wire_grass 22.2 → 24.4, salt_grass 5 → 4.6, sedge 4.9 → 4.8, papyrus 0.4 → 0.3, croton 2.5 → 2.4, toothbrush_bush 24.8 → 26.9, raisin_bush 4 → 3.9, aloe 0.3 → 0.4, candelabra 18 → 17.5, doum_palm 2 → 2.1, sycamore_fig 1 → 0.9, desert_date 8.3 → 8.8
+- animals: wildebeest 1.09 → 0.89, buffalo 0.36 → 0.29, gazelle 0.56 → 0.62, impala 1.01 → 1.07, baboon 0.69 → 0.54
+- warnings 3 → 2
+
+Numbers:
+
+- checks: rain 96.4, drought 14.8, lightning 2.87, fire 3.93, termite mounds 15.5, woody cover 57.1, grass 0.188, plant-eaters 92.7, animal budget 0, food budget 0, life settles 2 (known)
+- plants, % of the land in the last year: grass 0.0, reed 10.2, shrub 0.0, oak 0.0, willow 0.0, acacia 31.2, fever_tree 8.6, red_oat_grass 0.6, star_grass 0.1, guinea_grass 2.6, wire_grass 24.4, salt_grass 4.6, sedge 4.8, papyrus 0.3, sodom_apple 0.0, leleshwa 0.0, croton 2.4, toothbrush_bush 26.9, raisin_bush 3.9, aloe 0.4, sansevieria 0.4, whistling_thorn 0.2, commiphora 0.6, candelabra 17.5, doum_palm 2.1, sycamore_fig 0.9, desert_date 8.8
+- animals on the land, mean: zebra 0.37, wildebeest 0.89, buffalo 0.29, gazelle 0.62, impala 1.07, giraffe 0.03, warthog 0.24, elephant 0.05, hippo 0.09, lion 0.04, leopard 0.03, cheetah 0.01, wild dog 0.0, hyena 0.12, jackal 0.15, baboon 0.54, vulture 0.0, flamingo 0.0, crocodile 0.04
+- report: [runs/2026-12-19-f774a53](runs/2026-12-19-f774a53/report.md), [CI run](https://github.com/ojowwalker77/world-engine/actions/runs/50445096678)
+
 ## 2026-12-19 04:26 · 2e968ef · Balance report: movement as GPS collars measure it (#82)
 
 Seed 3, rift floor, 20 years (0.4 years a second). Checks: 10 ok, 1 known failures. Warnings: 3.
