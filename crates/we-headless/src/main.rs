@@ -114,6 +114,10 @@ fn parse() -> Result<Args, String> {
             "--sound" => a.sound = Some(val()?),
             "--report" => a.report = Some(val()?),
             "--check" => a.check = true,
+            "--bodies" => {
+                print!("{}", we_world::life::animals::body::table());
+                std::process::exit(0);
+            }
             "--seeds" => {
                 let v = val()?;
                 let (lo, hi) = v.split_once("..").ok_or("--seeds: write it A..B")?;
@@ -132,7 +136,7 @@ fn parse() -> Result<Args, String> {
             "--years" => a.years = val()?.parse().map_err(|e| format!("--years: {e}"))?,
             "-h" | "--help" => {
                 return Err("usage: we-headless [--seed N] [--ticks N] [--drifters N] \
-                            [--land N] [--valley] [--rift] [--rift-floor] [--plants YEARS] [--latitude DEG] [--upstream HA] [--map DIR] [--record FILE] [--replay FILE] [--sound DIR] [--report DIR [--years N] [--check] [--cut animals|fire]..] [--seeds A..B --survey DIR [--jobs N]]"
+                            [--land N] [--valley] [--rift] [--rift-floor] [--plants YEARS] [--latitude DEG] [--upstream HA] [--map DIR] [--record FILE] [--replay FILE] [--sound DIR] [--report DIR [--years N] [--check] [--cut animals|fire]..] [--seeds A..B --survey DIR [--jobs N]] [--bodies]"
                     .into());
             }
             other => return Err(format!("unknown argument {other}")),
