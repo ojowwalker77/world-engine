@@ -40,7 +40,7 @@ pub const LOCI: usize = BODY * BODY_LOCI + MIND * MIND_LOCI + 6 * GIFT_LOCI;
 /// set so a first cousins' child is about 3.5 points more likely to die before growing up than
 /// an unrelated couple's child, the excess Bittles and Black (2010) found over four decades of
 /// family data. The check is `first_cousins_cost_lives` in the tests.
-pub const WEAK_SHARE: f32 = 0.05;
+pub const WEAK_SHARE: f32 = 0.03;
 /// Chance that a child with a matched pair of weak copies at one locus dies before growing up.
 pub const WEAK_COST: f32 = 0.45;
 

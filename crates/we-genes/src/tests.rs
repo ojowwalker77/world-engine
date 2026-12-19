@@ -2,7 +2,7 @@
 
 use we_core::rng::Rng;
 
-use crate::band::{Band, GROW_UP, Person, Rules};
+use crate::band::{Band, Rules, heterozygosity};
 use crate::genome::{Genome, Ids, LOCI, TUNING};
 use crate::traits::{Grown, Trait, Traits, standard};
 
@@ -47,23 +47,21 @@ fn small_groups_lose_variety_at_the_rate_drift_predicts() {
     let mut ratio = 0.0;
     let reps = 200;
     for seed in 0..reps {
-        let mut band = Band::founders(N, seed);
-        let h0 = band.heterozygosity();
+        let mut rng = Rng::from_seed(seed);
+        let mut ids = Ids::default();
+        let mut gs: Vec<Genome> = (0..N)
+            .map(|_| Genome::stranger(&mut rng, &mut ids))
+            .collect();
+        let h0 = heterozygosity(gs.iter());
         for _ in 0..GENS {
-            let mut next = Vec::with_capacity(N);
-            for i in 0..N {
-                let (a, b) = pick_two(N, &mut band.rng);
-                let g = Genome::child(
-                    &band.adults[a].genome,
-                    &band.adults[b].genome,
-                    &mut band.rng,
-                    &mut band.ids,
-                );
-                next.push(Person::new(g, i % 2 == 0, None, &mut band.rng));
-            }
-            band.adults = next;
+            gs = (0..N)
+                .map(|_| {
+                    let (a, b) = pick_two(N, &mut rng);
+                    Genome::child(&gs[a], &gs[b], &mut rng, &mut ids)
+                })
+                .collect();
         }
-        ratio += band.heterozygosity() / h0;
+        ratio += heterozygosity(gs.iter()) / h0;
     }
     ratio /= reps as f32;
     // Two distinct parents make the group behave as if a little bigger than N: Ne = N + 1/2.
@@ -92,8 +90,9 @@ fn first_cousins_cost_lives() {
         let kid = Genome::child(&cousin1, &cousin2, &mut rng, &mut ids);
         let open = Genome::child(&e, &h, &mut rng, &mut ids);
         f += kid.inbreeding();
-        dead_cousin += 1.0 - GROW_UP * kid.weak_survival();
-        dead_open += 1.0 - GROW_UP * open.weak_survival();
+        // Weaknesses kill on top of the usual childhood deaths, about half of children.
+        dead_cousin += 0.5 * (1.0 - kid.weak_survival());
+        dead_open += 0.5 * (1.0 - open.weak_survival());
     }
     let n = reps as f32;
     let f = f / n;
@@ -162,47 +161,123 @@ fn boldness_dulls_fear_and_temper_sharpens_anger() {
 #[test]
 fn the_tuning_layer_does_not_wash_out() {
     const N: usize = 300;
-    let mut band = Band::founders(N, 11);
-    let spread = |b: &Band| {
+    let mut rng = Rng::from_seed(11);
+    let mut ids = Ids::default();
+    let mut gs: Vec<Genome> = (0..N)
+        .map(|_| Genome::stranger(&mut rng, &mut ids))
+        .collect();
+    let spread = |gs: &[Genome]| {
         let mut s = 0.0;
         for i in 0..TUNING {
-            let v: Vec<f32> = b.adults.iter().map(|p| p.genome.tuning()[i]).collect();
+            let v: Vec<f32> = gs.iter().map(|g| g.tuning()[i]).collect();
             let m = v.iter().sum::<f32>() / v.len() as f32;
             s += v.iter().map(|x| (x - m) * (x - m)).sum::<f32>() / v.len() as f32;
         }
         s / TUNING as f32
     };
-    let before = spread(&band);
+    let before = spread(&gs);
     for _ in 0..10 {
-        let mut next = Vec::with_capacity(N);
-        for i in 0..N {
-            let (a, b) = pick_two(N, &mut band.rng);
-            let g = Genome::child(
-                &band.adults[a].genome,
-                &band.adults[b].genome,
-                &mut band.rng,
-                &mut band.ids,
-            );
-            next.push(Person::new(g, i % 2 == 0, None, &mut band.rng));
-        }
-        band.adults = next;
+        gs = (0..N)
+            .map(|_| {
+                let (a, b) = pick_two(N, &mut rng);
+                Genome::child(&gs[a], &gs[b], &mut rng, &mut ids)
+            })
+            .collect();
     }
-    let after = spread(&band);
+    let after = spread(&gs);
     assert!(after > before * 0.8, "tuning spread {before} -> {after}");
 }
 
 #[test]
 fn the_same_seed_lives_the_same_band() {
-    let rules = Rules {
-        room: 30,
-        strangers: 1,
-    };
+    let rules = Rules { strangers: 1.0 };
     let run = || {
         let mut b = Band::founders(11, 42);
-        for _ in 0..6 {
-            b.generation(rules);
+        for _ in 0..4 {
+            b.pass(&[Trait::Patience], rules);
         }
-        serde_json::to_string(&b.adults).unwrap()
+        serde_json::to_string(&b.people).unwrap()
     };
     assert_eq!(run(), run());
+}
+
+/// A lone band of eleven mostly lives through 150 years: losing it should be rare bad luck,
+/// not the usual end.
+#[test]
+fn a_lone_band_mostly_lives() {
+    let rules = Rules { strangers: 0.0 };
+    let mut alive = 0;
+    for seed in 0..100 {
+        let mut b = Band::founders(11, seed);
+        for _ in 0..10 {
+            b.pass(&[], rules);
+        }
+        alive += !b.people.is_empty() as u32;
+    }
+    assert!(alive >= 85, "{alive} of 100 bands alive after 150 years");
+}
+
+/// Children raised bold grow up bolder than children of the same band raised with no pick.
+#[test]
+fn raising_children_toward_a_trait_moves_them() {
+    let rules = Rules { strangers: 0.0 };
+    let (mut raised, mut plain) = (0.0, 0.0);
+    for seed in 0..60 {
+        let mut a = Band::founders(11, seed);
+        let mut b = Band::founders(11, seed);
+        for _ in 0..3 {
+            a.pass(&[Trait::Boldness], rules);
+            b.pass(&[], rules);
+        }
+        raised += a.mean_temperament(Trait::Boldness);
+        plain += b.mean_temperament(Trait::Boldness);
+    }
+    assert!(
+        raised > plain + 0.1 * 60.0,
+        "raised {raised:.2}, plain {plain:.2} over 60 runs"
+    );
+}
+
+/// A child can be raised only toward a gift it carries.
+#[test]
+fn no_one_is_raised_into_a_gift_they_lack() {
+    let mut rng = Rng::from_seed(2);
+    let mut ids = Ids::default();
+    for _ in 0..500 {
+        let g = Genome::stranger(&mut rng, &mut ids);
+        let mut grown = Grown::by_chance(&mut rng);
+        grown.raise(Trait::Sea);
+        let t = Traits::of(&g, &grown);
+        let copies = g.push(Trait::Sea);
+        if copies == 0.0 {
+            assert_eq!(t.gift(Trait::Sea), 1.0);
+        } else {
+            assert_eq!(t.gift(Trait::Sea), 1.25 + 0.25 * copies);
+        }
+    }
+}
+
+/// Picks beyond the number of elders do nothing: with no elders, a band given a pick lives
+/// exactly as one given none.
+#[test]
+fn one_pick_per_elder() {
+    let young = |seed| {
+        let mut b = Band::founders(11, seed);
+        b.people
+            .retain(|p| p.age < crate::band::ELDER - crate::band::PASS_YEARS);
+        b
+    };
+    let rules = Rules { strangers: 0.0 };
+    let mut births = 0;
+    for seed in 0..10 {
+        let (mut a, mut b) = (young(seed), young(seed));
+        a.pass(&[Trait::Boldness], rules);
+        b.pass(&[], rules);
+        assert_eq!(
+            serde_json::to_string(&a.people).unwrap(),
+            serde_json::to_string(&b.people).unwrap()
+        );
+        births += a.people.iter().filter(|p| p.mother.is_some()).count();
+    }
+    assert!(births > 0);
 }
