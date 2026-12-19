@@ -33,8 +33,13 @@ fn vs(@location(0) pos: vec3<f32>, @location(1) normal: vec3<f32>, @location(2) 
 @fragment
 fn fs(i: Out) -> @location(0) vec4<f32> {
     let n = normalize(i.normal);
-    let light = 0.42 + 0.58 * max(dot(n, frame.sun.xyz), 0.0);
-    return vec4<f32>(i.colour * light, 1.0);
+    // Warm low sun, cool sky from above, a little warm bounce from the ground below.
+    let sun = vec3<f32>(1.0, 0.86, 0.64) * 1.25 * max(dot(n, frame.sun.xyz), 0.0);
+    let sky = mix(vec3<f32>(0.30, 0.24, 0.17), vec3<f32>(0.42, 0.50, 0.62), n.y * 0.5 + 0.5);
+    let lit = i.colour * (sun + sky);
+    // Gentle filmic curve so bright crowns roll off instead of clipping.
+    let mapped = lit * (1.0 + lit / 4.0) / (1.0 + lit);
+    return vec4<f32>(mapped * 1.35, 1.0);
 }
 "#;
 
@@ -45,11 +50,11 @@ struct FrameUniform {
     sun: [f32; 4],
 }
 
-/// Sky behind the land, linear RGB.
+/// The warm haze behind the diorama, linear RGB.
 const SKY: wgpu::Color = wgpu::Color {
-    r: 0.52,
-    g: 0.62,
-    b: 0.70,
+    r: 0.56,
+    g: 0.47,
+    b: 0.36,
     a: 1.0,
 };
 

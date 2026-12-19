@@ -25,6 +25,7 @@ struct Args {
     shot: Option<PathBuf>,
     width: u32,
     height: u32,
+    zoom: f32,
 }
 
 fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
@@ -33,6 +34,7 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
         shot: None,
         width: 1280,
         height: 720,
+        zoom: 1.0,
     };
     while let Some(arg) = it.next() {
         let mut value = |name: &str| it.next().ok_or(format!("{name} needs a value"));
@@ -52,6 +54,11 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
                     .parse()
                     .map_err(|e| format!("--days: {e}"))?
             }
+            "--zoom" => {
+                a.zoom = value("--zoom")?
+                    .parse()
+                    .map_err(|e| format!("--zoom: {e}"))?
+            }
             "--shot" => a.shot = Some(PathBuf::from(value("--shot")?)),
             "--size" => {
                 let v = value("--size")?;
@@ -61,7 +68,7 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
             }
             "-h" | "--help" => {
                 return Err(
-                    "world [--seed N] [--land CELLS] [--days N] [--size WxH] [--shot out.png]"
+                    "world [--seed N] [--land CELLS] [--days N] [--size WxH] [--zoom X] [--shot out.png]"
                         .into(),
                 );
             }
@@ -92,8 +99,20 @@ fn run(args: Args) -> Result<(), String> {
         t.elapsed().as_secs_f32(),
         grown.hash
     );
+    // What the sim grew, in stems per hectare: the drawing places exactly these.
+    let ha = (grown.scene.size as f64 * grown.scene.cell_m as f64).powi(2) / 10_000.0;
+    let mut tally = std::collections::BTreeMap::new();
+    for s in mesh::stems(&grown.scene, &grown.day) {
+        *tally.entry(format!("{:?}", s.kind)).or_insert(0usize) += 1;
+    }
+    let per_ha: Vec<String> = tally
+        .iter()
+        .map(|(k, n)| format!("{k} {:.0}", *n as f64 / ha))
+        .collect();
+    eprintln!("stems per hectare: {}", per_ha.join(", "));
     let (lo, hi) = mesh.bounds();
-    let camera = Camera::framing(lo, hi);
+    let mut camera = Camera::framing(lo, hi);
+    camera.half_height /= args.zoom.max(0.1);
     match args.shot {
         Some(path) => {
             let rgba = gpu::still(&mesh, &camera, args.width, args.height)?;

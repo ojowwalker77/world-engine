@@ -5,8 +5,8 @@
 //! world finally looks is the renderer's business and is not decided here.
 
 use bytemuck::{Pod, Zeroable};
-use we_scene::{Day, Scene, Stand, water_class};
-use we_world::life::plants::{Kind, Layer};
+use we_scene::{Day, Scene, water_class};
+use we_world::life::plants::{ALL, Kind, Layer};
 
 /// One corner of a triangle, in metres: x east, y up, z south.
 #[repr(C)]
@@ -87,26 +87,115 @@ fn ground_colour(scene: &Scene, frame: &[u8], snow: u8, i: usize) -> [f32; 3] {
     let bare = scene.top[i].map(|v| v as f32);
     let cover = frame[i * 4] as f32 / 255.0;
     let green = frame[i * 4 + 3] as f32 / 255.0;
-    let leaf = mix([196.0, 164.0, 92.0], [92.0, 128.0, 60.0], green);
-    let mut c = mix(bare, leaf, cover * 0.9);
+    // Summer meadow green to late-summer straw.
+    let leaf = mix([214.0, 176.0, 88.0], [118.0, 156.0, 62.0], green);
+    // Forest floor and moss show through where little grass grows.
+    let floor = mix(bare, [96.0, 108.0, 58.0], 0.55);
+    let mut c = mix(floor, leaf, cover);
     let water = frame[i * 4 + 1];
     if (water_class::MARSH..water_class::SALT).contains(&water) {
-        c = mix(c, [70.0, 96.0, 70.0], 0.6);
+        c = mix(c, [86.0, 120.0, 70.0], 0.6);
     }
     if snow > 0 {
-        c = mix(c, [236.0, 240.0, 244.0], 0.4 + 0.6 * snow as f32 / 255.0);
+        c = mix(c, [240.0, 242.0, 248.0], 0.4 + 0.6 * snow as f32 / 255.0);
     }
     c
 }
 
 fn stand_colour(kind: Kind, layer: Layer) -> [f32; 3] {
     match kind {
-        Kind::Birch => [128.0, 150.0, 70.0],
-        Kind::ScotsPine => [52.0, 78.0, 48.0],
-        Kind::NorwaySpruce => [34.0, 60.0, 42.0],
-        _ if layer == Layer::Canopy => [62.0, 92.0, 50.0],
-        _ => [104.0, 112.0, 62.0],
+        Kind::Birch => [150.0, 176.0, 64.0],
+        Kind::ScotsPine => [70.0, 112.0, 72.0],
+        Kind::NorwaySpruce => [36.0, 78.0, 58.0],
+        Kind::Oak => [96.0, 130.0, 44.0],
+        Kind::Willow => [148.0, 170.0, 110.0],
+        _ if layer == Layer::Canopy => [86.0, 124.0, 52.0],
+        _ => [120.0, 128.0, 60.0],
     }
+}
+
+/// Plants taller than this get their own stems; lower ones only colour the ground.
+const STEM_MIN_M: f64 = 1.0;
+
+/// A small fixed hash (SplitMix64) for scattering stems inside a cell. Drawing only: the
+/// same world always scatters the same way, and nothing here feeds back into the sim.
+fn scatter(mut z: u64) -> f32 {
+    z = z.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    ((z ^ (z >> 31)) >> 40) as f32 / (1u64 << 24) as f32
+}
+
+/// One plant standing on the land: where, what, and how big from its kind and age.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Stem {
+    pub kind: Kind,
+    pub at: [f32; 3],
+    pub tall_m: f32,
+    pub wide_m: f32,
+}
+
+/// The stems of a day: on each cell, as many plants of each kind as its cover holds at the
+/// crown width its age gives, scattered inside the cell.
+pub fn stems(scene: &Scene, day: &Day) -> Vec<Stem> {
+    let Some(p) = &day.plants else {
+        return Vec::new();
+    };
+    let n = scene.size;
+    let cell = scene.cell_m as f64;
+    let mut out = Vec::new();
+    for kind in ALL {
+        let layer = kind.traits().layer;
+        if layer == Layer::Ground || kind.traits().tall_m < STEM_MIN_M {
+            continue;
+        }
+        let cover: Vec<u8> = p.cover[kind as usize].iter().collect();
+        let age: Vec<u8> = p.age[kind as usize].iter().collect();
+        for i in 0..n * n {
+            let share = *cover.get(i).unwrap_or(&0) as f64 / 255.0;
+            if share <= 0.0 {
+                continue;
+            }
+            let (tall, wide) = kind.size_at(*age.get(i).unwrap_or(&0) as f64);
+            if tall < STEM_MIN_M {
+                continue;
+            }
+            // Crowns that fill `share` of the cell's ground.
+            let crown = std::f64::consts::PI * (wide / 2.0).powi(2);
+            let want = share * cell * cell / crown.max(0.05);
+            let seed = (i as u64) << 8 | kind as u64;
+            let count = want.floor() as u64 + u64::from((scatter(seed) as f64) < want.fract());
+            let (r, c) = (i / n, i % n);
+            for j in 0..count.min(64) {
+                let k = seed << 8 | j;
+                let x = (c as f64 + scatter(k * 3 + 1) as f64 - 0.5) * cell;
+                let z = (r as f64 + scatter(k * 3 + 2) as f64 - 0.5) * cell;
+                let vary = 0.85 + 0.3 * scatter(k * 3 + 3) as f64;
+                out.push(Stem {
+                    kind,
+                    at: [x as f32, ground_at(scene, x as f32, z as f32), z as f32],
+                    tall_m: (tall * vary) as f32,
+                    wide_m: (wide * vary) as f32,
+                });
+            }
+        }
+    }
+    out
+}
+
+/// Ground height anywhere, metres, read smoothly between cell centres.
+fn ground_at(scene: &Scene, x: f32, z: f32) -> f32 {
+    let n = scene.size;
+    let cell = scene.cell_m as f32;
+    let fx = (x / cell).clamp(0.0, (n - 1) as f32);
+    let fz = (z / cell).clamp(0.0, (n - 1) as f32);
+    let (c0, r0) = (fx.floor() as usize, fz.floor() as usize);
+    let (c1, r1) = ((c0 + 1).min(n - 1), (r0 + 1).min(n - 1));
+    let (tx, tz) = (fx - c0 as f32, fz - r0 as f32);
+    let h = |r: usize, c: usize| scene.height[r * n + c];
+    let top = h(r0, c0) + (h(r0, c1) - h(r0, c0)) * tx;
+    let bot = h(r1, c0) + (h(r1, c1) - h(r1, c0)) * tx;
+    top + (bot - top) * tz
 }
 
 /// Build the triangles for one day.
@@ -119,30 +208,33 @@ pub fn build(scene: &Scene, day: &Day) -> Mesh {
         s.resize(n * n, 0);
         s
     };
+    let heath: Vec<u8> = low_shrub_cover(scene, day);
     let month = day.month as usize % 12;
-    let at = |r: usize, c: usize| -> [f32; 3] {
-        [c as f32 * cell, scene.height[r * n + c], r as f32 * cell]
-    };
     let mut mesh = Mesh::default();
 
-    // Ground: a vertex on each cell centre, two triangles between each four.
+    // Ground: one shared vertex on each cell centre, normals from the slope around it, so the
+    // land reads as one smooth surface.
+    let h = |r: usize, c: usize| scene.height[r.min(n - 1) * n + c.min(n - 1)];
+    for r in 0..n {
+        for c in 0..n {
+            let i = r * n + c;
+            let dx = h(r, c + 1) - h(r, c.saturating_sub(1));
+            let dz = h(r + 1, c) - h(r.saturating_sub(1), c);
+            let span = 2.0 * cell;
+            let mut colour = ground_colour(scene, &frame, snow[i], i);
+            colour = mix(colour, [138.0, 86.0, 112.0], heath[i] as f32 / 255.0 * 0.55);
+            mesh.vertices.push(Vertex {
+                pos: [c as f32 * cell, scene.height[i], r as f32 * cell],
+                normal: unit([-dx / span, 1.0, -dz / span]),
+                colour: linear(colour),
+            });
+        }
+    }
     for r in 0..n.saturating_sub(1) {
         for c in 0..n.saturating_sub(1) {
-            let quad = [(r, c), (r + 1, c), (r + 1, c + 1), (r, c + 1)];
-            for tri in [[0, 1, 2], [0, 2, 3]] {
-                let p = tri.map(|k| at(quad[k].0, quad[k].1));
-                let normal = unit(cross(sub(p[1], p[0]), sub(p[2], p[0])));
-                let v = |k: usize| {
-                    let (rr, cc) = quad[tri[k]];
-                    let i = rr * n + cc;
-                    Vertex {
-                        pos: p[k],
-                        normal,
-                        colour: linear(ground_colour(scene, &frame, snow[i], i)),
-                    }
-                };
-                mesh.push_tri(v(0), v(1), v(2));
-            }
+            let a = (r * n + c) as u32;
+            let b = a + n as u32;
+            mesh.indices.extend([a, b, b + 1, a, b + 1, a + 1]);
         }
     }
 
@@ -158,7 +250,11 @@ pub fn build(scene: &Scene, day: &Day) -> Mesh {
             let y = scene.height[i] + depth;
             let (x, z, h) = (c as f32 * cell, r as f32 * cell, cell / 2.0);
             let deep = (class - water_class::OPEN) as f32 / 127.0;
-            let colour = linear(mix([86.0, 120.0, 138.0], [40.0, 70.0, 96.0], deep));
+            let colour = linear(mix(
+                [70.0, 128.0, 138.0],
+                [22.0, 62.0, 92.0],
+                deep.max(depth / 6.0).min(1.0),
+            ));
             let v = |dx: f32, dz: f32| Vertex {
                 pos: [x + dx, y, z + dz],
                 normal: [0.0, 1.0, 0.0],
@@ -169,54 +265,278 @@ pub fn build(scene: &Scene, day: &Day) -> Mesh {
         }
     }
 
-    // Bushes and trees: a four-sided cone per stand, as tall as its kind grows times its cover.
-    for s in scene.stands(day) {
-        push_stand(&mut mesh, scene, s);
+    push_skirt(&mut mesh, scene);
+    push_rocks(&mut mesh, scene);
+    push_reeds(&mut mesh, scene, day);
+    for s in stems(scene, day) {
+        push_stem(&mut mesh, s);
     }
     mesh
 }
 
-fn push_stand(mesh: &mut Mesh, scene: &Scene, s: Stand) {
-    let n = scene.size;
-    let cell = scene.cell_m as f32;
-    let i = s.cell as usize;
-    let (r, c) = (i / n, i % n);
-    let traits = s.kind.traits();
-    let grown = 0.4 + 0.6 * s.size as f32 / 255.0;
-    let tall = (traits.tall_m as f32 * grown).max(0.1);
-    let ground = scene.height[i];
-    let (x, z) = (c as f32 * cell, r as f32 * cell);
-    let colour = linear(stand_colour(s.kind, traits.layer));
-    // A crown: a four-sided double pyramid. Trees carry it on a bare trunk (the lower third
-    // left open); low bushes sit on the ground.
-    let tree = traits.layer == Layer::Canopy;
-    let (low, high) = if tree {
-        (ground + tall * 0.35, ground + tall)
-    } else {
-        (ground, ground + tall)
+/// Cover of bushes too low to stand up on their own (heather, bilberry), 0..=255 per cell.
+fn low_shrub_cover(scene: &Scene, day: &Day) -> Vec<u8> {
+    let cells = scene.size * scene.size;
+    let mut out = vec![0u8; cells];
+    let Some(p) = &day.plants else { return out };
+    for kind in ALL {
+        let t = kind.traits();
+        if t.layer == Layer::Ground || t.tall_m >= STEM_MIN_M {
+            continue;
+        }
+        for (o, v) in out.iter_mut().zip(p.cover[kind as usize].iter()) {
+            *o = o.saturating_add(v);
+        }
+    }
+    out
+}
+
+/// The outline of a kind's crown: radius (as a share of half its crown width) at heights (as
+/// shares of its height), from the crown's foot to its top. Below the foot is bare trunk.
+fn profile(kind: Kind) -> &'static [(f32, f32)] {
+    match kind {
+        // A narrow, rounded crown over a long white trunk.
+        Kind::Birch => &[
+            (0.3, 0.2),
+            (0.45, 0.75),
+            (0.7, 0.8),
+            (0.9, 0.45),
+            (1.0, 0.0),
+        ],
+        // A bare trunk and a flat, spreading crown high up.
+        Kind::ScotsPine => &[(0.62, 0.3), (0.72, 1.0), (0.88, 0.85), (1.0, 0.0)],
+        // A dark cone from near the ground to a sharp top.
+        Kind::NorwaySpruce => &[
+            (0.05, 0.0),
+            (0.1, 1.0),
+            (0.45, 0.62),
+            (0.8, 0.25),
+            (1.0, 0.0),
+        ],
+        // A broad round crown on a short trunk.
+        Kind::Oak => &[
+            (0.3, 0.3),
+            (0.45, 1.0),
+            (0.75, 0.95),
+            (0.95, 0.4),
+            (1.0, 0.0),
+        ],
+        // A wide, low dome hanging down.
+        Kind::Willow => &[(0.2, 0.7), (0.45, 1.0), (0.8, 0.85), (1.0, 0.0)],
+        k if k.traits().layer == Layer::Canopy => {
+            &[(0.3, 0.3), (0.5, 1.0), (0.85, 0.6), (1.0, 0.0)]
+        }
+        // Bushes: a low mound from the ground.
+        _ => &[(0.0, 0.6), (0.4, 1.0), (1.0, 0.0)],
+    }
+}
+
+/// A trunk and a crown turned from the kind's profile, eight-sided.
+fn push_stem(mesh: &mut Mesh, s: Stem) {
+    let [x, y, z] = s.at;
+    let prof = profile(s.kind);
+    let r = s.wide_m / 2.0;
+    // No two trees quite alike: each stem's own shade and warmth, from where it stands.
+    let seed = (s.at[0].to_bits() as u64) << 32 | s.at[2].to_bits() as u64;
+    let shade = 0.8 + 0.4 * scatter(seed);
+    let warm = scatter(seed ^ 0x5bd1) - 0.5;
+    let base = stand_colour(s.kind, s.kind.traits().layer);
+    let colour = linear([
+        (base[0] * shade * (1.0 + 0.25 * warm)).min(255.0),
+        (base[1] * shade).min(255.0),
+        (base[2] * shade * (1.0 - 0.3 * warm)).min(255.0),
+    ]);
+    // Each kind's crown is a little lighter on top, so the sun reads on it.
+    let crown_top = colour.map(|c| (c * 1.25).min(1.0));
+    let sides = 8;
+    let ring = |h: f32, w: f32| -> Vec<[f32; 3]> {
+        (0..sides)
+            .map(|k| {
+                let a =
+                    (k as f32 + 0.5 * (s.at[0] * 7.0).sin()) * std::f32::consts::TAU / sides as f32;
+                [x + r * w * a.cos(), y + s.tall_m * h, z + r * w * a.sin()]
+            })
+            .collect()
     };
-    let widest = low + (high - low) * if tree { 0.35 } else { 0.25 };
-    let half = cell * 0.55 * grown;
-    let ring = [
-        [x - half, widest, z],
-        [x, widest, z + half],
-        [x + half, widest, z],
-        [x, widest, z - half],
-    ];
-    for tip in [[x, high, z], [x, low, z]] {
-        for k in 0..4 {
-            let (a, b) = (ring[k], ring[(k + 1) % 4]);
-            let mut normal = unit(cross(sub(b, a), sub(tip, a)));
-            if tip[1] < widest {
+    let rings: Vec<Vec<[f32; 3]>> = prof.iter().map(|&(h, w)| ring(h, w)).collect();
+    for (j, pair) in rings.windows(2).enumerate() {
+        let shade = mix(colour, crown_top, (j as f32 + 1.0) / rings.len() as f32);
+        for k in 0..sides {
+            let (a, b) = (pair[0][k], pair[0][(k + 1) % sides]);
+            let (c, d) = (pair[1][(k + 1) % sides], pair[1][k]);
+            let centre = [x, (a[1] + c[1]) / 2.0, z];
+            let mid = [
+                (a[0] + b[0] + c[0] + d[0]) / 4.0,
+                0.0,
+                (a[2] + b[2] + c[2] + d[2]) / 4.0,
+            ];
+            let mut normal = unit(cross(sub(b, a), sub(d, a)));
+            let out = sub([mid[0], centre[1], mid[2]], centre);
+            if normal[0] * out[0] + normal[2] * out[2] < 0.0 {
                 normal = normal.map(|v| -v);
             }
             let v = |p: [f32; 3]| Vertex {
                 pos: p,
                 normal,
-                colour,
+                colour: shade,
             };
-            mesh.push_tri(v(a), v(b), v(tip));
+            mesh.push_tri(v(a), v(b), v(c));
+            mesh.push_tri(v(a), v(c), v(d));
         }
+    }
+    // Close the crown's foot from below.
+    let foot = &rings[0];
+    let base = [x, foot[0][1], z];
+    for k in 0..sides {
+        let v = |p: [f32; 3]| Vertex {
+            pos: p,
+            normal: [0.0, -1.0, 0.0],
+            colour,
+        };
+        mesh.push_tri(v(foot[(k + 1) % sides]), v(foot[k]), v(base));
+    }
+    // The trunk under the crown.
+    let low = foot[0][1];
+    if low - y > 0.3 {
+        let t = (s.wide_m * 0.035).clamp(0.08, 0.35);
+        let bark = linear(match s.kind {
+            Kind::Birch => [236.0, 232.0, 220.0],
+            Kind::ScotsPine => [176.0, 96.0, 56.0],
+            _ => [96.0, 74.0, 56.0],
+        });
+        let corners = [[-t, -t], [t, -t], [t, t], [-t, t]];
+        for k in 0..4 {
+            let (p, q) = (corners[k], corners[(k + 1) % 4]);
+            let normal = unit([(p[0] + q[0]) / 2.0, 0.0, (p[1] + q[1]) / 2.0]);
+            let v = |px: f32, pz: f32, py: f32| Vertex {
+                pos: [x + px, py, z + pz],
+                normal,
+                colour: bark,
+            };
+            mesh.push_tri(v(p[0], p[1], y), v(q[0], q[1], y), v(q[0], q[1], low));
+            mesh.push_tri(v(p[0], p[1], y), v(q[0], q[1], low), v(p[0], p[1], low));
+        }
+    }
+}
+
+/// Bare rock at the surface as a few boulders per cell, grey from the rock itself.
+fn push_rocks(mesh: &mut Mesh, scene: &Scene) {
+    let n = scene.size;
+    let cell = scene.cell_m as f32;
+    for i in 0..n * n {
+        if !scene.outcrop[i] {
+            continue;
+        }
+        let (r, c) = (i / n, i % n);
+        let colour = linear(mix(
+            scene.side[i].map(|v| v as f32),
+            [128.0, 126.0, 120.0],
+            0.5,
+        ));
+        for j in 0..3u64 {
+            let k = (i as u64) << 4 | j;
+            let size = 0.5 + 1.3 * scatter(k * 5 + 1);
+            let x = (c as f32 + scatter(k * 5 + 2) - 0.5) * cell;
+            let z = (r as f32 + scatter(k * 5 + 3) - 0.5) * cell;
+            let y = ground_at(scene, x, z) - size * 0.3;
+            let tilt = scatter(k * 5 + 4) * 6.0;
+            // A squat, faceted lump: a ring of six around a low top.
+            let ring: Vec<[f32; 3]> = (0..6)
+                .map(|m| {
+                    let a = m as f32 * std::f32::consts::TAU / 6.0 + tilt;
+                    let w = size * (0.8 + 0.4 * scatter(k * 31 + m as u64));
+                    [x + w * a.cos(), y + size * 0.35, z + w * a.sin()]
+                })
+                .collect();
+            let top = [x, y + size * 0.9, z];
+            for m in 0..6 {
+                let (a, b) = (ring[m], ring[(m + 1) % 6]);
+                for (tip, up) in [(top, true), ([x, y - size * 0.2, z], false)] {
+                    let mut normal = unit(cross(sub(b, a), sub(tip, a)));
+                    if up != (normal[1] > 0.0) {
+                        normal = normal.map(|v| -v);
+                    }
+                    let v = |p: [f32; 3]| Vertex {
+                        pos: p,
+                        normal,
+                        colour,
+                    };
+                    mesh.push_tri(v(a), v(b), v(tip));
+                }
+            }
+        }
+    }
+}
+
+/// Reeds in shallow water and wet ground: tufts of thin blades, as many as their cover.
+fn push_reeds(mesh: &mut Mesh, scene: &Scene, day: &Day) {
+    let Some(p) = &day.plants else { return };
+    let n = scene.size;
+    let cell = scene.cell_m as f32;
+    let colour = linear([178.0, 164.0, 74.0]);
+    let month = day.month as usize % 12;
+    for (i, v) in p.reed.iter().enumerate().take(n * n) {
+        // Reeds stand in the shallows; where the water is deeper than they are tall, none show.
+        let depth = scene.level[i][month] as f32 / 100.0;
+        if depth > 1.2 {
+            continue;
+        }
+        let tufts = (v as f32 / 255.0 * 10.0) as u64;
+        let (r, c) = (i / n, i % n);
+        for j in 0..tufts {
+            let k = (i as u64) << 5 | j;
+            let x = (c as f32 + scatter(k * 3 + 1) - 0.5) * cell;
+            let z = (r as f32 + scatter(k * 3 + 2) - 0.5) * cell;
+            let y = ground_at(scene, x, z);
+            let tall = depth.max(0.0) + 0.9 + scatter(k * 3 + 3) * 0.8;
+            let lean = scatter(k * 7) - 0.5;
+            for a in [0.0f32, 2.1, 4.2] {
+                let (dx, dz) = (a.cos() * 0.25, a.sin() * 0.25);
+                let v = |p: [f32; 3]| Vertex {
+                    pos: p,
+                    normal: unit([dz, 0.6, -dx]),
+                    colour,
+                };
+                mesh.push_tri(
+                    v([x - dx, y, z - dz]),
+                    v([x + dx, y, z + dz]),
+                    v([x + lean, y + tall, z]),
+                );
+            }
+        }
+    }
+}
+
+/// The diorama's sides: the land cut down to a flat foot, showing the rock under each edge cell.
+fn push_skirt(mesh: &mut Mesh, scene: &Scene) {
+    let n = scene.size;
+    let cell = scene.cell_m as f32;
+    let floor = scene.height.iter().copied().fold(f32::MAX, f32::min) - 4.0;
+    let edge = (n - 1) as f32 * cell;
+    let mut side = |a: (usize, usize), b: (usize, usize), normal: [f32; 3]| {
+        let (ia, ib) = (a.0 * n + a.1, b.0 * n + b.1);
+        let colour = linear(mix(
+            scene.side[ia].map(|v| v as f32),
+            [70.0, 52.0, 40.0],
+            0.55,
+        ));
+        let pa = [a.1 as f32 * cell, scene.height[ia], a.0 as f32 * cell];
+        let pb = [b.1 as f32 * cell, scene.height[ib], b.0 as f32 * cell];
+        let v = |p: [f32; 3]| Vertex {
+            pos: p,
+            normal,
+            colour,
+        };
+        let (fa, fb) = ([pa[0], floor, pa[2]], [pb[0], floor, pb[2]]);
+        mesh.push_tri(v(pa), v(pb), v(fb));
+        mesh.push_tri(v(pa), v(fb), v(fa));
+    };
+    let _ = edge;
+    for k in 0..n - 1 {
+        side((0, k), (0, k + 1), [0.0, 0.0, -1.0]);
+        side((n - 1, k), (n - 1, k + 1), [0.0, 0.0, 1.0]);
+        side((k, 0), (k + 1, 0), [-1.0, 0.0, 0.0]);
+        side((k, n - 1), (k + 1, n - 1), [1.0, 0.0, 0.0]);
     }
 }
 
@@ -264,9 +584,8 @@ mod tests {
             let len: f32 = v.normal.iter().map(|x| x * x).sum::<f32>().sqrt();
             assert!((len - 1.0).abs() < 1e-3);
         }
-        // Ground triangles come first and none of them faces down.
+        // Ground vertices come first, one per cell, and none of them faces down.
         let n = g.scene.size;
-        let ground = (n - 1) * (n - 1) * 6;
-        assert!(m.vertices[..ground].iter().all(|v| v.normal[1] > 0.0));
+        assert!(m.vertices[..n * n].iter().all(|v| v.normal[1] > 0.0));
     }
 }
