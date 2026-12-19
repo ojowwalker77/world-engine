@@ -2,6 +2,30 @@
 
 The lake and the fault scarp are on the same 136 × 136 map on day 540. The comparison tables use the same simulation inputs and camera positions in each row. The number and arrangement of individual plants can vary because the renderers sample each stand differently.
 
+## Lake and woodland beyond the opening view
+
+![Comparison at wide zoom and after panning](landscape/comparison.jpg)
+
+Each pair uses the same day, zoom, position and direction. The right column carries the shoreline, branches and meadow beyond the detailed patch. The central lake and the outer water now share the day's lighting.
+
+| View | Previous | Updated |
+| --- | --- | --- |
+| Opening | [Before](landscape/start-before.png) | [After](landscape/start-after.png) |
+| Widest zoom | [Before](landscape/wide-before.png) | [After](landscape/wide-after.png) |
+| Quarter turn | [Before](landscape/bank-before.png) | [After](landscape/bank-after.png) |
+| 18 m across the bank | [Before](landscape/edge-before.png) | [After](landscape/edge-after.png) |
+| Western fault | [Before](landscape/fault-before.png) | [After](landscape/fault-after.png) |
+
+![The same camera through four hours of the day](landscape/day.jpg)
+
+[Low-light comparison and moonlit view](landscape/night.jpg)
+
+The wider terrain and plants use 4,655,542 triangles at the opening, down from 7,142,656 at the same position. Both runs placed 47,317 trees and bushes outside the central patch. These totals count generated triangles before camera culling. They do not measure frame time.
+
+The mesh checks cover the wet centre of a shallow pool, the caps of the crowns, and the triangle counts at each plant detail level. After building the view, run `godot --headless --path godot --script ../scripts/check-corner-meshes.gd` from the repository root.
+
+## Classic and painted views
+
 | Camera | Classic | Painted |
 | --- | --- | --- |
 | Southern shore | ![Classic shore](lake-before.png) | ![Painted shore](lake-after.png) |

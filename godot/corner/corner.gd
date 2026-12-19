@@ -204,6 +204,9 @@ var live_flood: Node3D             ## today's flood water, risen from below its 
 var live_flood_rise := 0.0         ## how far it rises, metres as drawn
 var live_flood_at := Vector3.ZERO  ## the middle of the flooded ground
 var lake_material: ShaderMaterial
+var outer_water: ShaderMaterial
+var turf_material: ShaderMaterial
+var root_shade := PackedByteArray()
 var live_plants: Array = []        ## [plant node, spring stiffness] for every tree and bush drawn
 var fps_label: Label
 var ui_scale := 1.0                  ## screen points to pixels, for the text and controls
@@ -607,6 +610,21 @@ func _relight() -> void:
 	env.ambient_light_color = light.sky_colour
 	env.ambient_light_energy = light.sky_energy * (1.15 if painted else 1.0)
 	env.background_color = light.horizon
+	if painted:
+		# The lake reflects the same sky and key light as the banks, even
+		# when stepping the hour without rebuilding the terrain.
+		var daylight := smoothstep(-8.0, 16.0, light.elevation)
+		var dark := 1.0 - smoothstep(-10.0, 0.0, light.elevation)
+		post.set_shader_parameter("night_adaptation", dark * (1.0 - 0.65 * float(light.key_energy)))
+		var intensity := lerpf(0.22, 0.75, daylight) + 0.25 * float(light.key_energy)
+		var colour: Color = light.key_colour
+		var sky: Color = light.horizon
+		for mat in [lake_material, outer_water]:
+			if mat != null:
+				mat.set_shader_parameter("light_k", intensity)
+				mat.set_shader_parameter("sky_tint", Vector3(sky.r, sky.g, sky.b))
+				mat.set_shader_parameter("glint_tint", Vector3(colour.r, colour.g, colour.b))
+				mat.set_shader_parameter("glint_energy", light.key_energy)
 	var g: Dictionary = light.grade
 	post.set_shader_parameter("lut", SkyLight.lut(g))
 	post.set_shader_parameter("has_lut", true)
@@ -884,6 +902,7 @@ func _build_corner() -> void:
 	var root: Node3D = AnimatableBody3D.new() if float(view.get_day(day).get("quake", 0.0)) > 0.0 else Node3D.new()
 	sub.add_child(root)
 	corner_root = root
+	root_shade.clear()
 	_build_ground(root)
 	var current: PackedByteArray = view.get_current(day)
 	var speeds := _sample(n, func(i): return current[i] / 255.0)
@@ -905,6 +924,8 @@ func _build_corner() -> void:
 	_build_dust(root, n, wind_cells)
 	var t_far := Time.get_ticks_msec()
 	_build_far(root, n, heights, frame, levels, snow_cells, stands)
+	if painted and not bare and not soil_only:
+		_meadow_fringe(root, frame, outcrop, snow_cells, grass_age, wind_cells)
 	t_far = Time.get_ticks_msec() - t_far
 	_relight()
 	_build_herds()
@@ -1501,11 +1522,32 @@ func _build_far(root: Node3D, n: int, heights: PackedFloat32Array, frame: Packed
 	gm.set_shader_parameter("span", n * 4.0)
 	gm.set_shader_parameter("drought", 1.0 if bool(view.get_day(day).get("drought", false)) else 0.0)
 	var wm := _mat("res://corner/water.gdshader")
+	outer_water = wm
 	# Each cell's ground, as drawn, from where the corner's ground starts.
 	var top := PackedFloat32Array()
 	top.resize(n * n)
 	for i in n * n:
 		top[i] = heights[i] - ground_lo
+	# A shared water vertex is the mean surface of the wet cells around it.
+	# The shader follows the same interpolated wet fraction as the close bank.
+	var shore := painted and levels.size() == n * n
+	gm.set_shader_parameter("outer_bank", shore)
+	var lake := PackedFloat32Array()
+	var lake_weight := PackedFloat32Array()
+	if shore:
+		lake.resize((n + 1) * (n + 1))
+		lake_weight.resize(lake.size())
+		for i in n * n:
+			if frame[i * 4 + 1] < 128 or levels[i] <= 0.0:
+				continue
+			var vertex := (i / n) * (n + 1) + i % n
+			for j in [vertex, vertex + 1, vertex + n + 1, vertex + n + 2]:
+				lake[j] += top[i] + levels[i]
+				lake_weight[j] += 0.25
+		for i in lake.size():
+			if lake_weight[i] > 0.0:
+				lake[i] /= lake_weight[i] * 4.0
+		wm.set_shader_parameter("outer_bank", true)
 	# Heights at cell corners, the mean of the cells meeting there, so slopes run smooth from
 	# cell to cell (as the corner's soft ground does) instead of stepping in 4 m columns.
 	var m := n + 1
@@ -1560,18 +1602,62 @@ func _build_far(root: Node3D, n: int, heights: PackedFloat32Array, frame: Packed
 					# Bare rock shows through where cover is thin: the ground colour is the rock's there.
 					var kind := 0.4 if open else (0.5 if (w >= 16 and w < 48) else 0.0)
 					var damp := 1.0 if w == 48 else 0.0
+					var vertex := cz * m + cx
+					var corners := [vertex, vertex + 1, vertex + m + 1, vertex + m]
+					var margin := false
+					if shore:
+						for j in corners:
+							if lake_weight[j] > 0.0 and lake_weight[j] < 1.0:
+								margin = true
+								break
+					var bank := margin and (kind == 0.0 or open)
 					q.add(pa, pb, pc, pd, nrm, Color(frame[i * 4] / 255.0, frame[i * 4 + 3] / 255.0, damp, kind))
+					if bank:
+						var height_sum := 0.0
+						var samples := 0
+						for j in corners:
+							if lake_weight[j] > 0.0:
+								height_sum += lake[j]
+								samples += 1
+						wq.add(pa, pb, pc, pd, Vector3.UP, Color.WHITE)
+						for k in 4:
+							var j: int = corners[k]
+							var level := lake[j] if lake_weight[j] > 0.0 else height_sum / samples
+							var depth := level - corner_h[j]
+							# A full wet neighbourhood is open water even in a shallow lake.
+							var distance := lake_weight[j] - 0.43
+							if lake_weight[j] < 1.0:
+								distance = minf(distance, depth - 0.02 - 0.45 * (1.0 - lake_weight[j]))
+							wq.v[k - 4].y = level
+							wq.uv[k - 4] = Vector2(distance, 0.0)
+							wq.col[k - 4] = Color(clampf(distance * 3.1, 0, 1), 0, clampf(depth, 0, 1), 1)
+							q.uv[k - 4] = Vector2(distance, -2.0)
 					if not slopes.is_empty() and kind == 0.0:
 						var j := cz * m + cx
 						q.nrm[-4] = slopes[j].slerp(nrm, 0.16)
 						q.nrm[-3] = slopes[j + 1].slerp(nrm, 0.16)
 						q.nrm[-2] = slopes[j + m + 1].slerp(nrm, 0.16)
 						q.nrm[-1] = slopes[j + m].slerp(nrm, 0.16)
-					if open:
+					if bank and open and levels[i] > 0.0:
+						# Preserve a wet centre even when all four corners of a small
+						# pool or a narrow stream are dry. No added depth.
+						var mid := Vector3(x0 + 2.0, top[i], z0 + 2.0)
+						var depth := levels[i]
+						var reach := clampf(depth, 0.07, 0.58)
+						q.split_top(mid, q.col[-1], Vector2(reach, -2.0))
+						wq.split_top(mid + Vector3.UP * depth,
+							Color(minf(reach * 3.1, 1.0), 0.0, minf(depth, 1.0), 1.0), Vector2(reach, 0.0))
+					if open and not bank:
 						var lv: float = levels[i] if i < levels.size() else 0.0
 						var y := top[i] + maxf(lv, WATER_DEPTH)
 						wq.add(Vector3(x0, y, z0), Vector3(x0 + 4.0, y, z0), Vector3(x0 + 4.0, y, z0 + 4.0), Vector3(x0, y, z0 + 4.0),
 							Vector3.UP, Color(1.0, 0.0, clampf(lv, 0.0, 1.0), 1.0))
+						if shore:
+							for k in 4:
+								var j: int = corners[k]
+								if lake_weight[j] > 0.0:
+									wq.v[k - 4].y = lake[j]
+								wq.uv[k - 4] = Vector2.ONE
 					# Skirts: down to the foot of the block at the map's edge, and into the hole the
 					# corner fills, so no gap shows between the two.
 					for d in dirs:
@@ -1609,6 +1695,84 @@ func _build_far(root: Node3D, n: int, heights: PackedFloat32Array, frame: Packed
 	stats["far_tris"] = far_tris
 
 
+# Continue drifts of flowers and grass beyond the detailed ground.
+# Density falls away over six cells. Use a private stream so this band
+# never changes the placement of trees, animals or other ground cover.
+func _meadow_fringe(root: Node3D, frame: PackedByteArray, outcrop: PackedByteArray,
+		snow: PackedByteArray, age: PackedByteArray, wind: PackedFloat32Array) -> void:
+	var inner := Rect2i(window, Vector2i(CELLS, CELLS))
+	var fringe := inner.grow(6).intersection(Rect2i(0, 0, map_n, map_n))
+	var drift := FastNoiseLite.new()
+	drift.seed = seed + 5
+	drift.frequency = 0.25
+	var random := RandomNumberGenerator.new()
+	var tufts := []
+	var paints := []
+	var stems := []
+	var flowers := []
+	var petals := []
+	var heights := []
+	var m := map_n + 1
+	for z in range(fringe.position.y, fringe.end.y):
+		for x in range(fringe.position.x, fringe.end.x):
+			var cell := Vector2i(x, z)
+			var i := z * map_n + x
+			if inner.has_point(cell) or outcrop[i] != 0 or frame[i*4+1] != 0 or frame[i*4+2] != 0:
+				continue
+			var cover_here := frame[i*4] / 255.0
+			if cover_here < 0.08 or (i < snow.size() and snow[i] >= 2):
+				continue
+			var j := z * m + x
+			var a := far_h[j]
+			var b := far_h[j + 1]
+			var c := far_h[j + m + 1]
+			var d := far_h[j + m]
+			if maxf(maxf(a,b),maxf(c,d)) - minf(minf(a,b),minf(c,d)) > 2.8:
+				continue
+			var offset := (cell - cell.clamp(inner.position, inner.end - Vector2i.ONE)).abs()
+			var density := 1.0 - smoothstep(0.0, 7.0, float(maxi(offset.x, offset.y)))
+			var green_here := frame[i*4+3] / 255.0
+			var size: Vector2 = view.get_plant_size("grass", age[i] if i < age.size() else 0)
+			var tall := size.x * (0.3 + 0.7 * cover_here * (0.55 + green_here * 0.45))
+			var tint := Color("dab767").lerp(Color("adba4b"), green_here)
+			random.seed = hash([seed, cell])
+			for k in int(104 * density * cover_here):
+				var u := random.randf()
+				var v := random.randf()
+				# Same diagonal as the two triangles in the map cell.
+				var h := a*(1.0-maxf(u,v)) + c*minf(u,v) + (b if u > v else d)*absf(u-v)
+				var p := Vector3((x-window.x+u)*4.0-L*0.5, h, (z-window.y+v)*4.0-L*0.5)
+				var patch := drift.get_noise_2d(p.x * 1.7 + 100.0, p.z * 1.7)
+				var blade := tall * random.randf_range(0.82, 1.08)
+				if blade > 0.01:
+					tufts.append(Transform3D(Basis.from_scale(Vector3(0.18, blade, 0.18)), p + Vector3.UP*blade*0.5))
+					paints.append(tint)
+					stems.append(Color(blade*0.5, blade, 0.7, 1.0))
+				if patch <= 0.18 or cover_here < 0.2 or random.randf() > (patch - 0.18)*3.0:
+					continue
+				var y := 0.2 + 0.28 * cover_here
+				flowers.append(Transform3D(Basis.IDENTITY.scaled(Vector3.ONE * 0.145), p + Vector3.UP*y))
+				petals.append(_petal(drift, p, patch))
+				heights.append(Color(y, y, 0.8, 1.0))
+	var batches := []
+	if not tufts.is_empty():
+		batches.append(_multimesh(root, Painted.new().blades(), tufts, paints, false, "res://corner/tuft.gdshader", stems))
+	if not flowers.is_empty():
+		batches.append(_multimesh(root, Painted.new().bloom(), flowers, petals, false, "res://corner/tuft.gdshader", heights))
+	if not batches.is_empty() and wind.size() == map_n * map_n:
+		var field := Image.create_from_data(map_n, map_n, false, Image.FORMAT_RF, wind.to_byte_array())
+		var tex := ImageTexture.create_from_image(field)
+		for batch in batches:
+			var mat: ShaderMaterial = batch.material_override
+			mat.set_shader_parameter("wind_tex", tex)
+			mat.set_shader_parameter("wind_origin", -Vector2(window) * 4.0 - Vector2.ONE * L * 0.5)
+			mat.set_shader_parameter("wind_span", 4.0 * map_n)
+	far_tris += tufts.size() * 6 + flowers.size() * 28
+	stats["far_tris"] = far_tris
+	stats["fringe_tufts"] = tufts.size()
+	stats["fringe_flowers"] = flowers.size()
+
+
 ## Trees and bushes outside the corner: as many as each cell's cover holds crowns of the size
 ## the sim's age gives them, from a few shapes per kind turned and scaled, instanced per shape.
 func _build_far_plants(far: Node3D, n: int, corner_h: PackedFloat32Array, frame: PackedByteArray, ox: float, oz: float, hole: Rect2i, stands: Dictionary) -> void:
@@ -1619,8 +1783,12 @@ func _build_far_plants(far: Node3D, n: int, corner_h: PackedFloat32Array, frame:
 		var field: PackedFloat32Array = stands[kind]
 		var ages: PackedByteArray = view.get_age(day, kind)
 		var unit: float = _drawn_m(kind)
-		# Painted stands use a single low-detail mesh per shape. The classic
-		# renderer switches between coarser voxels at the widest stops.
+		# Draw the band around the camera with forked limbs and leaf sprays.
+		# Share each shape across the stand to keep the number of draws low.
+		var nearby := hole.grow(8)
+		var near_xfs: Array = []
+		for _k in FAR_SHAPES:
+			near_xfs.append([])
 		var shapes: Array = []
 		for _k in FAR_SHAPES:
 			var grains: Array[Mesh] = []
@@ -1662,12 +1830,32 @@ func _build_far_plants(far: Node3D, n: int, corner_h: PackedFloat32Array, frame:
 				var fz := prng.randf()
 				# On the ground's smooth surface, between the cell's corners.
 				var m := n + 1
-				var y := lerpf(lerpf(corner_h[cz * m + cx], corner_h[cz * m + cx + 1], fx), lerpf(corner_h[(cz + 1) * m + cx], corner_h[(cz + 1) * m + cx + 1], fx), fz)
+				var j := cz * m + cx
+				var y := lerpf(lerpf(corner_h[j], corner_h[j+1], fx), lerpf(corner_h[j+m], corner_h[j+m+1], fx), fz)
+				if painted:
+					# Place the trunk on the actual triangle beneath its roots.
+					y = corner_h[j]*(1.0-maxf(fx,fz)) + corner_h[j+m+1]*minf(fx,fz)
+					y += corner_h[j + (1 if fx > fz else m)] * absf(fx-fz)
 				var p := Vector3(ox + (cx + fx) * 4.0, y, oz + (cz + fz) * 4.0)
 				var shape := (cz / FAR_PLANT_CHUNK * per + cx / FAR_PLANT_CHUNK) * FAR_SHAPES + prng.randi() % FAR_SHAPES
-				xfs[shape].append(Transform3D(Basis(Vector3.UP, prng.randi_range(0, 3) * PI * 0.5).scaled(dimensions * variation), p))
-				cols[shape].append(Color.WHITE)
+				var xf := Transform3D(Basis(Vector3.UP, prng.randi_range(0, 3) * PI * 0.5).scaled(dimensions * variation), p)
+				if painted and TREE_KINDS.has(kind) and nearby.has_point(Vector2i(cx, cz)):
+					near_xfs[shape % FAR_SHAPES].append(xf)
+				else:
+					xfs[shape].append(xf)
+					cols[shape].append(Color.WHITE)
 				count += 1
+		for k in FAR_SHAPES:
+			var group: Array = near_xfs[k]
+			if group.is_empty():
+				continue
+			var mesh := Painted.new().plant(kind, Vector2.ONE, leaves.get(kind, Vector2(1, 0)),
+				hash([seed, kind, k]), not TREE_KINDS.has(kind), true)
+			var white := []
+			white.resize(group.size())
+			white.fill(Color.WHITE)
+			_multimesh(far, mesh, group, white, true, PAINT_MAT)
+			far_tris += mesh.surface_get_array_index_len(0) / 3 * group.size()
 		for k in xfs.size():
 			if xfs[k].is_empty():
 				continue
@@ -1759,6 +1947,18 @@ class Quads:
 			idx.append_array([base, base + 2, base + 1, base, base + 3, base + 2])
 		else:
 			idx.append_array([base, base + 1, base + 2, base, base + 2, base + 3])
+
+	## Replace the last upward-facing quad's diagonal with four triangles
+	## meeting at a measured centre. Adjacent edges stay untouched.
+	func split_top(centre: Vector3, tint: Color, data: Vector2) -> void:
+		var k := v.size()
+		v.append(centre)
+		nrm.append(nrm[-1])
+		col.append(tint)
+		uv.append(data)
+		idx.resize(idx.size() - 6)
+		for j in 4:
+			idx.append_array([k - 4 + j, k - 4 + (j + 1) % 4, k])
 
 	func mesh(m: Mesh = null) -> ArrayMesh:
 		var am: ArrayMesh = m if m != null else ArrayMesh.new()
@@ -2038,6 +2238,7 @@ func _build_ground(root: Node3D) -> void:
 	var mi := MeshInstance3D.new()
 	mi.mesh = q.mesh()
 	var gm := _mat("res://corner/ground.gdshader")
+	turf_material = gm
 	_bind_scarp(gm)
 	gm.set_shader_parameter("soil_tex", ImageTexture.create_from_image(soil_img))
 	gm.set_shader_parameter("origin", Vector2(-L * 0.5 - 4.0, -L * 0.5 - 4.0))
@@ -2661,6 +2862,29 @@ func _build_trees(root: Node3D, n: int, stands: Dictionary) -> void:
 			count += 1
 		stats[kind] = "%d, %.0f m2 of cover left unplaced" % [count, maxf(total, 0.0)]
 
+	if painted and not placed.is_empty():
+		# Sky occlusion near roots is strongest at the foot of the trunk.
+		# Use each plant's actual position and crown radius on the fine grid.
+		root_shade.resize(F * F)
+		root_shade.fill(0)
+		for plant in placed:
+			var p: Vector3 = plant[0]
+			var r: float = plant[1]
+			var reach := maxf(C, r * 0.86)
+			var centre := Vector2i((p.x + L*0.5) / C, (p.z + L*0.5) / C)
+			var steps := ceili(reach / C)
+			for z in range(maxi(centre.y-steps, 0), mini(centre.y+steps+1, F)):
+				for x in range(maxi(centre.x-steps, 0), mini(centre.x+steps+1, F)):
+					var i := z*F+x
+					if wet[i]:
+						continue
+					var delta := _pos(x,z) + Vector3.UP * H[i] - p
+					var t := clampf(delta.length_squared() / (reach * reach), 0.0, 1.0)
+					root_shade[i] = maxi(root_shade[i], roundi(255.0 * (1.0-t) / (1.0+7.0*t)))
+		var shade := Image.create_from_data(F, F, false, Image.FORMAT_R8, root_shade)
+		turf_material.set_shader_parameter("root_shade", ImageTexture.create_from_image(shade))
+		turf_material.set_shader_parameter("root_span", L)
+
 
 func _place_stone(root: Node3D, vox: Dictionary, p: Vector3) -> void:
 	if not painted:
@@ -2887,6 +3111,13 @@ func _multimesh(root: Node3D, mesh: Mesh, xf: Array, cols: Array, shadows: bool,
 	return mi
 
 
+func _petal(noise: FastNoiseLite, p: Vector3, drift: float) -> Color:
+	var petals := [Color(0.80, 0.42, 0.94), Color(0.98, 0.56, 0.80), Color(1.0, 0.97, 0.86), Color(1.0, 0.86, 0.22)]
+	if noise.get_noise_2d(p.x * 0.6, p.z * 0.6 + 50.0) > 0.25:
+		return petals[3]
+	return petals[0 if drift > 0.42 else (2 if drift < 0.28 else 1)]
+
+
 func _build_scatter(root: Node3D, grass: PackedFloat32Array, rock := PackedFloat32Array()) -> void:
 	var noise := FastNoiseLite.new()
 	noise.seed = seed + 5
@@ -2915,7 +3146,6 @@ func _build_scatter(root: Node3D, grass: PackedFloat32Array, rock := PackedFloat
 		dry = Color("dab767")
 		lush = Color("c7bf58")
 		deep = Color("9aab47")
-	var petals := [Color(0.80, 0.42, 0.94), Color(0.98, 0.56, 0.80), Color(1.0, 0.97, 0.86), Color(1.0, 0.86, 0.22)]
 	for z in F:
 		for x in F:
 			var i := z * F + x
@@ -2999,6 +3229,8 @@ func _build_scatter(root: Node3D, grass: PackedFloat32Array, rock := PackedFloat
 				var blade := dry.lerp(lush, green[i])
 				blade = blade.lerp(gold, (1.0 - patch) * (1.0 - growth) * 0.48)
 				blade = blade.lerp(deep, patch * growth * 0.68)
+				if painted and root_shade.size() == F * F:
+					blade = blade.lerp(blade * Color("789497"), root_shade[i] / 255.0)
 				blade = blade.lerp(SNOW, 1.0 - exposed)
 				# Ash settles on the blades: a few mm greys them, a couple of cm buries their colour.
 				if ash_img != null and specimen == "":
@@ -3019,16 +3251,14 @@ func _build_scatter(root: Node3D, grass: PackedFloat32Array, rock := PackedFloat
 			var drift := noise.get_noise_2d(p.x * 1.7 + 100.0, p.z * 1.7)
 			if drift > 0.18 and rng.randf() < (drift - 0.18) * 3.0 and cv > 0.2 and specimen == "" and sn < 2.0:
 				var s := rng.randf_range(0.07, 0.11)
-				var kind := 0 if drift > 0.42 else (2 if drift < 0.28 else 1)
-				if noise.get_noise_2d(p.x * 0.6, p.z * 0.6 + 50.0) > 0.25:
-					kind = 3
+				var petal := _petal(noise, p, drift)
 				var fy := rng.randf_range(0.14, 0.26)
 				if painted:
 					fy += 0.28 * cv * exposed
 					s *= 1.42
 				flower_xf.append(Transform3D(Basis.from_scale(Vector3(s, s, s)), p + Vector3(rng.randf_range(-0.1, 0.1), h + fy, rng.randf_range(-0.1, 0.1))))
 				flower_s.append(Color(fy, fy, 0.8, 1.0))
-				flower_c.append(petals[kind] * (0.9 + 0.2 * rng.randf()))
+				flower_c.append(petal * (0.9 + 0.2 * rng.randf()))
 				if painted and drift > 0.34 and room > 0.5:
 					# A smaller flower on the same tuft, leaning out of its shade.
 					var head: Transform3D = flower_xf[-1]
@@ -3036,7 +3266,7 @@ func _build_scatter(root: Node3D, grass: PackedFloat32Array, rock := PackedFloat
 					head.origin += Vector3(cos(i), -0.32, sin(i)) * s * 1.25
 					flower_xf.append(head)
 					flower_s.append(Color(fy - s * 0.4, fy, 0.8, 1.0))
-					flower_c.append(petals[kind].lerp(Color("fff6d4"), 0.40))
+					flower_c.append(petal.lerp(Color("fff6d4"), 0.40))
 	var reed_shader := "res://corner/tuft.gdshader" if painted else "res://corner/voxel.gdshader"
 	var blades: Mesh = Painted.new().blades() if painted else box
 	_multimesh(root, blades, tuft_xf, tuft_c, false, "res://corner/tuft.gdshader", tuft_s)

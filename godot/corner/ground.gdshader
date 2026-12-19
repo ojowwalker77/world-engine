@@ -2,6 +2,9 @@
 // their lips, a pebbly brook bed, and soil on the cut sides of the block.
 shader_type spatial;
 uniform bool painted = false;
+uniform bool outer_bank = false;
+uniform sampler2D root_shade : hint_default_black, filter_linear, repeat_disable;
+uniform float root_span = 0.0;
 uniform bool scarp_surface = false;
 uniform sampler2D strata : filter_nearest, repeat_disable;
 uniform vec3 rock_palette[8];
@@ -275,6 +278,10 @@ vec3 grass_top(vec3 c) {
 	float cover_noise = scarp_surface ? (patch - 0.5) * 0.38 : (n - 0.5) * 0.15;
 	float bare = soil_only > 0.5 ? 1.0 : 1.0 - smoothstep(0.05, 0.35, c.r + cover_noise);
 	col = mix(col, ground, bare);
+	if (root_span > 0.0) {
+		float occlusion = texture(root_shade, wp.xz / root_span + 0.5).r;
+		col *= mix(vec3(1.0), vec3(0.42, 0.54, 0.67), occlusion);
+	}
 	return col;
 }
 
@@ -341,10 +348,15 @@ vec3 scarp_rock(vec3 turf) {
 void fragment() {
 	vec3 c = COLOR.rgb;
 	vec3 col;
+	// The outer bank carries signed distance to the water in UV.x.
+	float material = kind;
+	if (outer_bank && UV.y < -1.99 && kind < 0.45) {
+		material = UV.x > -0.055 ? 0.4 : 0.0;
+	}
 	float salt = texture(snow_tex, (wp.xz - origin) / span).g;
-	if (kind < 0.25 && salt > 0.5) {
+	if (material < 0.25 && salt > 0.5) {
 		col = salt_crust();
-	} else if (kind < 0.25) {
+	} else if (material < 0.25) {
 		col = grass_top(c);
 		if (scarp_surface) {
 			col = scarp_rock(col);
@@ -356,7 +368,7 @@ void fragment() {
 			NORMAL = normalize((VIEW_MATRIX * vec4(0.0, 1.0, 0.0, 0.0)).xyz);
 			col *= 1.0 - 0.12 * steps;
 		}
-	} else if (kind < 0.45) {
+	} else if (material < 0.45) {
 		// Brook bed: pebbles under the water.
 		vec2 t = floor(px_snap(wp.xz, 0.12) / 0.12);
 		float n = hash(t);
@@ -390,7 +402,7 @@ void fragment() {
 			float shoulder = 0.86 - 0.38*delta.y - 0.28*nearest;
 			col = mix(bed*0.56,gravel*shoulder,rim*resolves(0.24));
 		}
-	} else if (kind < 0.6) {
+	} else if (material < 0.6) {
 		// A dry stream bed: pale gravel and cobbles of the ground around.
 		vec2 t = floor(px_snap(wp.xz, 0.1) / 0.1);
 		float n = hash(t);
@@ -403,13 +415,13 @@ void fragment() {
 			// The crust's bright rims are the cracks here: dark gaps between pale plates.
 			col = mix(vec3(0.62, 0.50, 0.37) * (0.9 + 0.15 * n), vec3(0.24, 0.17, 0.11), step(0.97, lum));
 		}
-	} else if (kind < 0.9) {
+	} else if (material < 0.9) {
 		// Stone ledge face. UV.x is the height of the top it hangs from, UV.y its foot.
 		// The vertex alpha says which bed it cuts: 0.7 ash, 0.8 lava, else stacked stone.
 		float gap;
-		if (kind > 0.77 && kind < 0.85) {
+		if (material > 0.77 && material < 0.85) {
 			col = basalt_face(c, gap);
-		} else if (kind < 0.72) {
+		} else if (material < 0.72) {
 			col = tuff_face(c);
 			gap = 0.0;
 		} else {
@@ -440,11 +452,11 @@ void fragment() {
 	// Snow: on level ground it covers once a few mm lie and hides everything past ~30 mm; on a
 	// ledge face it only caps the lip and fills the gaps near the top.
 	float snow_mm = texture(snow_tex, (wp.xz - origin) / span).r * 255.0;
-	if (snow_mm > 1.0 && kind < 0.9) {
+	if (snow_mm > 1.0 && material < 0.9) {
 		vec2 st = floor(px_snap(wp.xz, 0.05) / 0.05);
 		float sn = hash(st + 7.0);
 		vec3 white = mix(snow_shade, snow_lit, 0.55 + 0.45 * sn);
-		if (wn.y > 0.5 && kind < 0.45 && kind >= 0.25) {
+		if (wn.y > 0.5 && material < 0.45 && material >= 0.25) {
 			// Under water: no snow on the brook bed.
 		} else if (wn.y > 0.5) {
 			float cover_s = smoothstep(0.0, 14.0, snow_mm + (sn - 0.5) * 8.0 + (vnoise(wp.xz * 0.8) - 0.5) * 10.0);
@@ -458,7 +470,7 @@ void fragment() {
 	// Volcanic ash: a grey layer over the ground that hides it once a couple of centimetres lie,
 	// speckled with darker grains; on a ledge face only its lip, and none under the brook.
 	float ash_mm = texture(ash_tex, (wp.xz - origin) / span).r * 255.0;
-	if (ash_mm > 0.3 && kind < 0.9 && !(kind >= 0.25 && kind < 0.45)) {
+	if (ash_mm > 0.3 && material < 0.9 && !(material >= 0.25 && material < 0.45)) {
 		vec2 at = floor(wp.xz / 0.05);
 		float an = hash(at + 31.0);
 		vec3 grey = mix(tephra, tephra_dark, step(0.85, an) * 0.7) * (0.92 + 0.12 * an);
@@ -473,7 +485,7 @@ void fragment() {
 	// Fire: a burning cell is black stubble with embers; a burnt one goes from char to grey ash,
 	// fading over the 240 days the sim keeps the scar.
 	int burn = int(round(texture(snow_tex, (wp.xz - origin) / span).b * 255.0));
-	if (burn > 0 && kind < 0.9 && !(kind >= 0.25 && kind < 0.45)) {
+	if (burn > 0 && material < 0.9 && !(material >= 0.25 && material < 0.45)) {
 		vec2 bt = floor(px_snap(wp.xz, 0.06) / 0.06);
 		float bn = hash(bt + 13.0);
 		float patch = vnoise(wp.xz * 0.9);

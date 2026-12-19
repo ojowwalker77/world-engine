@@ -73,17 +73,27 @@ func _wood(path: Array, radii: Array, sides: int) -> void:
 # beyond its silhouette, with normals following the whole crown.
 func _spray(c: Vector3, extent: Vector3, tint: Color, detail: int) -> void:
 	var start := points.size()
-	var sides := 6 if detail == 0 else 8
-	for j in 5:
-		var y := j * 0.5 - 1.0
+	# One cap triangle per side. Shared poles avoid both collapsed faces
+	# and duplicate vertices on the thousands of distant crowns.
+	var sides := 5 if detail == 0 else 8
+	var rings := 2 if detail == 0 else 3
+	_point(c - Vector3.UP * extent.y * 0.74, Vector3.DOWN, Color("163c34"), true)
+	for j in rings:
+		var y := 2.0 * (j + 1) / (rings + 1) - 1.0
 		for i in sides:
 			var n := _radial(TAU * i / sides + 0.37 * j) * sqrt(1.0 - y*y) + Vector3.UP * y
 			var col := Color("163c34").lerp(tint, clampf(0.18 + y * 0.48, 0, 1))
 			_point(c + n * extent * rng.randf_range(0.54, 0.87), n, col, true)
-			if j > 0:
-				var a := start + j * sides + i
-				var b := start + j * sides + (i + 1) % sides
+			var a := start + 1 + j * sides + i
+			var b := start + 1 + j * sides + (i + 1) % sides
+			if j == 0:
+				indices.append_array(PackedInt32Array([start, b, a]))
+			else:
 				_quad(a - sides, b - sides, b, a)
+	var cap := points.size()
+	_point(c + Vector3.UP * extent.y * 0.77, Vector3.UP, tint * 0.78, true)
+	for i in sides:
+		indices.append_array(PackedInt32Array([cap - sides + i, cap - sides + (i + 1) % sides, cap]))
 	for i in detail:
 		# Space sprays around the crown with a golden-angle spiral. A little
 		# jitter keeps neighbouring fans from lining up in rows.
@@ -103,7 +113,7 @@ func _spray(c: Vector3, extent: Vector3, tint: Color, detail: int) -> void:
 		_point(p - side, normal, col, true)
 		_quad(k, k+1, k+2, k+3)
 
-func plant(kind: String, size: Vector2, leaf: Vector2, key: int, bush := false) -> ArrayMesh:
+func plant(kind: String, size: Vector2, leaf: Vector2, key: int, bush := false, middle := false) -> ArrayMesh:
 	rng.seed = key
 	var h := size.x
 	var r := size.y * 0.5
@@ -145,7 +155,7 @@ func plant(kind: String, size: Vector2, leaf: Vector2, key: int, bush := false) 
 				[girth*0.71, girth*0.51, girth*0.24, girth*0.06], 6)
 	# Stretch the crown along its lean. Vary the height of each fork with
 	# its reach so the longest limbs sweep out below the crown.
-	var arms := 4 if bush else 7
+	var arms := 4 if bush else (5 if middle else 7)
 	var phase := rng.randf() * TAU
 	var leader := fork
 	if not bush:
@@ -176,8 +186,8 @@ func plant(kind: String, size: Vector2, leaf: Vector2, key: int, bush := false) 
 				[girth*0.25, girth*0.12, girth*0.012], 5)
 		var limb := girth * (0.66 + reach * 0.36)
 		_wood([joint, crook, elbow, end], [limb*0.59, limb*0.48, limb*0.29, limb*0.08], 7)
-		for j in (2 if bush else 4):
-			var tip := end + side * r * (j - 1.5) * 0.17 + Vector3.UP * h * rng.randf_range(-0.048, 0.04)
+		for j in (2 if bush else (3 if middle else 4)):
+			var tip := end + side * r * (j - (1.0 if middle else 1.5)) * 0.17 + Vector3.UP * h * rng.randf_range(-0.048, 0.04)
 			if j == 1:
 				tip = end.lerp(elbow, 0.45) + Vector3.UP * h * 0.11
 			if j == 3:
@@ -188,13 +198,15 @@ func plant(kind: String, size: Vector2, leaf: Vector2, key: int, bush := false) 
 			if rng.randf() < leaf.x:
 				var extent := Vector3(r*0.27, h*(0.27 if bush else 0.064), r*0.23)
 				extent *= Vector3(rng.randf_range(0.86,1.22), rng.randf_range(0.65,1.1), rng.randf_range(0.84,1.14))
+				if middle:
+					extent *= 1.22
 				if thorn:
 					extent.y *= 0.63
 				if willow:
 					extent.y *= 2.4
 				var sun := clampf((tip.y / maxf(h, 0.01) - 0.60) * 3.3, 0.0, 1.0)
 				var colour := Color("387333").lerp(tint, sun) * rng.randf_range(0.85, 1.09)
-				_spray(tip, extent, colour, 12 if bush else 58)
+				_spray(tip, extent, colour, (5 if bush else 16) if middle else (12 if bush else 58))
 	return _finish()
 
 # A few solid leaf masses share the silhouette and seasonal cover of the
@@ -208,6 +220,10 @@ func distant(kind: String, leaf: Vector2, key: int, bush: bool) -> ArrayMesh:
 	var thorn := kind in ["acacia", "whistling_thorn"]
 	var centre := Vector3.UP * h * (0.48 if bush else (0.88 if thorn else 0.72))
 	var tint := Color("afbe3a") if kind == "oak" else Color("87ae45")
+	if pale_bark:
+		tint = Color("bfbd37")
+	elif thorn:
+		tint = Color("9caa37")
 	if leaf.y > 0.5:
 		tint = Color("dc833c")
 	if not bush:
@@ -260,6 +276,15 @@ func blades(reed := false) -> ArrayMesh:
 
 # A cluster of petals with a pale centre, seen from above or from the side.
 func bloom() -> ArrayMesh:
+	# Two narrow crossing stems. The tuft shader stretches the bottom
+	# vertices to the ground using the measured head height.
+	for side in [Vector3.RIGHT, Vector3.FORWARD]:
+		var k := points.size()
+		for corner in [Vector2(-1,-1), Vector2(1,-1), Vector2(1,0), Vector2(-1,0)]:
+			_point(side * corner.x * 0.052 + Vector3.UP * corner.y, Vector3.UP, Color.WHITE)
+			tags[-1] = Vector2(-1, 0)
+		_quad(k, k+1, k+2, k+3)
+		_quad(k+3, k+2, k+1, k)
 	for i in 5:
 		var d := _radial(TAU * i / 5.0)
 		var side := d.cross(Vector3.UP) * 0.33

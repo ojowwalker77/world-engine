@@ -3,6 +3,7 @@
 // brine_tex holds the sim's salt per cell: R = sqrt(g/L / 300), G = 1 where the salt is soda.
 shader_type spatial;
 uniform bool painted = false;
+uniform bool outer_bank = false;
 render_mode cull_back, specular_disabled, ambient_light_disabled, blend_mix, depth_draw_opaque;
 #include "res://corner/pixel.gdshaderinc"
 
@@ -10,6 +11,9 @@ uniform vec3 shallow : source_color = vec3(0.32, 0.78, 0.65);
 uniform vec3 deep : source_color = vec3(0.035, 0.28, 0.33);
 uniform vec3 foam : source_color = vec3(0.92, 0.98, 0.91);
 uniform float light_k = 1.0;
+uniform vec3 sky_tint = vec3(0.93, 0.8, 0.55);
+uniform vec3 glint_tint = vec3(1.0);
+uniform float glint_energy = 1.0;
 uniform sampler2D brine_tex : filter_linear, repeat_disable;
 uniform vec2 origin = vec2(0.0);
 uniform float span = 0.0;
@@ -56,13 +60,14 @@ void fragment() {
 	vec2 p = px_snap(world_xz, 1.0 / 16.0);
 	float depth = floor(smoothstep(0.0, 0.92, max(COLOR.r, COLOR.b)) * 5.0 + 0.5) / 5.0;
 	float churn = COLOR.g;
-	float running = smoothstep(0.0, 0.32, length(UV));
+	vec2 flow = outer_bank ? vec2(0.0) : UV;
+	float running = smoothstep(0.0, 0.32, length(flow));
 
 	// Crossfade two short drifts. Reset each only while hidden so adjacent
 	// currents can turn at different speeds without stretching over time.
 	float a = fract(TIME * 0.5);
 	float b = fract(a + 0.5);
-	vec2 drift = 2.0 * UV;
+	vec2 drift = 2.0 * flow;
 	float wave = mix(crest(p - drift * a), crest(p - drift * b), abs(2.0 * a - 1.0));
 	float lip = step(0.52, wave) * running;
 	float glint = step(0.86, wave) * running;
@@ -106,7 +111,12 @@ void fragment() {
 		float arc = smoothstep(0.69, 0.98, ripple);
 		float broken = smoothstep(-0.4,0.5,crest(p*1.59 - TIME*0.06));
 		float sparkle = arc * smoothstep(0.32,0.78,swell) * broken;
-		pool = mix(pool,vec3(0.96,1.0,0.88), sparkle);
+		// Long wave faces carry the horizon. The small crests catch
+		// sunlight or moonlight, fading when neither reaches the lake.
+		float sheen = smoothstep(0.25, 0.89, swell) * (1.0 - reflection) * waterline;
+		pool = mix(pool, sky_tint, 0.085 * sheen);
+		vec3 shine = mix(vec3(0.98,1.0,0.95), glint_tint, 0.58);
+		pool = mix(pool, shine, sparkle * clamp(glint_energy, 0.0, 1.0));
 		pool += vec3(0.04,0.07,0.06) * arc;
 		// Broken highlights where short waves touch the bank.
 		float rim = 1.0 - smoothstep(0.012,0.065,COLOR.r);
@@ -148,6 +158,10 @@ void fragment() {
 	vec3 direct = painted ? vec3(0.74,0.55,0.39) : vec3(0.0);
 	EMISSION = col * light_k * (1.0 - direct);
 	ALBEDO = col * light_k * direct;
+	if (outer_bank) {
+		float shoreline = UV.x + 0.047 * crest(p * 0.72);
+		alpha *= smoothstep(-0.03, 0.025, shoreline);
+	}
 	ALPHA = alpha;
 }
 

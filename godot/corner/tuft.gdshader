@@ -13,6 +13,10 @@ varying float tip;
 varying float clump;
 
 void vertex() {
+	if (painted && UV.x < -0.5) {
+		VERTEX.y *= INSTANCE_CUSTOM.x / max(0.001, length(MODEL_MATRIX[1].xyz));
+		COLOR.rgb = vec3(0.28, 0.40, 0.105);
+	}
 	tip = VERTEX.y + 0.5;
 	// The clump this blade grows in, the same clumps the ground under it is drawn with.
 	vec3 root = (MODEL_MATRIX * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
