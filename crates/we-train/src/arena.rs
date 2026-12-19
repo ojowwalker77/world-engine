@@ -268,7 +268,7 @@ pub fn run(world: &Frozen, setup: &Setup, drivers: &[Driver], seed: u64) -> Vec<
         let cy = ((y.max(0.0) / cell_m) as usize).min(n - 1);
         cy * n + cx
     };
-    let ground = |x: f32, y: f32| ground_at(land, month, cell(x, y));
+    let ground = |x: f32, y: f32| ground_at(land, &world.weather.snow, month, cell(x, y));
 
     // Arrive scattered along the edges, each facing into the land.
     let mut herd: Vec<One> = Vec::new();
@@ -454,6 +454,11 @@ pub fn run(world: &Frozen, setup: &Setup, drivers: &[Driver], seed: u64) -> Vec<
                         cell_m,
                         hours,
                         1.0,
+                        world
+                            .weather
+                            .snow
+                            .get(i)
+                            .map_or(0.0, |&mm| we_world::life::animals::snow_depth_m(mm)),
                         &mut touched,
                     )
                 };
