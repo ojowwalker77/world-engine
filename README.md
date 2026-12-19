@@ -158,7 +158,7 @@ kind)` and `get_age(day, kind)` per cell, `get_plant_size(kind, age)`, `get_leav
 `AnimalsPlugin` (`we_world::life::animals`, needs the land and the plants) keeps every animal on
 the land as one body: species, sex, age, weight (growing from birth weight to grown), food in
 the body (days of its needs), water (days before thirst kills it), sleep owed, and whether it
-carries young. Nineteen kinds for now, each a row of field numbers in `species.rs` (weight,
+carries young. Twenty-three kinds for now, each a row of field numbers in `species.rs` (weight,
 speed, group size, what it eats and how much, how often it drinks, when it is about, how far it
 sees, smells and hears, how it hunts and how often that works, when it breeds and how long it
 lives), sources named there:
@@ -171,12 +171,19 @@ lives), sources named there:
 - **birds**: white-backed vulture, lesser flamingo (filters the bloom of salt and soda water)
 - **water**: Nile crocodile (lies in water a metre deep, eats fish and takes drinkers at the
   edge)
+- **the north**: moose (browses up to 3 m, pants from 14 °C), roe deer, mountain hare, wolf
+  (runs prey down; moose calves first)
+
+Each kind lives wild only in its belt and between its latitudes, so a rift land sees only the
+savanna kinds and the north shore only the northern ones.
 
 Kinds in one group will share one way of deciding (a small brain later); for now that is a few
 plain rules each group reads its members' needs into: run, drink, eat at a kill, hunt, feed,
 rest. The land is a corner of a much larger country, so animals come in across the edge in
-groups at the rate the country carries them (plant-eater weight from the rain, Coe et al. 1976;
-hunter weight from the prey, Carbone and Gittleman 2002), stay hours to days and go out again.
+groups at the rate the country carries them (savanna plant-eater weight from the rain, Coe et
+al. 1976; northern plant-eaters from field counts per km², moose 1.3 as in south-east and middle
+Norway, Lavsund et al. 2003; hunter weight from the prey, Carbone and Gittleman 2002, with
+wolves checked against Fuller 1989's packs per moose and deer), stay hours to days and go out again.
 Nothing appears in place; what is born here is born to a mother who walked in.
 
 - **Bodies.** Every hour burns food and water (more running, in the heat, carrying or suckling
@@ -206,14 +213,21 @@ Nothing appears in place; what is born here is born to a mother who walked in.
 - **Carcasses.** Rot by the hour (faster in heat); the strongest group at one eats and the rest
   wait or go (lions hold off a few hyenas, a big clan takes it); vultures soaring by day spot
   them from beyond the edge and drop in; leopards cache theirs in trees.
-- **Life cycle.** Mothers conceive in their season when in condition, carry for their kind's
+- **Life cycle.** Mothers conceive in their season (any month, the rains, or set months: the
+  October rut of moose, the July-August rut of roe deer) when in condition, carry for their kind's
   gestation, bear a litter, suckle (paying for the milk) and space births as their kind does.
   A female walks in somewhere in that round: carrying, or some time after her last young.
 - **Fields** (`fields.rs`): life too small and many to follow one by one, kept per cell.
-  Algae bloom in any water, most in salt and soda water, none past 200 g/L. Fish (tilapia) live
-  in water 30 cm deep and no saltier than 40 g/L, grow on the algae, swim to the next water and
-  come in only down a stream from beyond the edge; when a pool dries they die stranded. Termite
-  colonies hold deep, drained ground that is neither sand nor heavy clay, spread from their
+  Algae bloom in any water, most in salt and soda water, none past 200 g/L. Fish of five kinds
+  (`fish.rs`: tilapia in the tropics; brown trout, Arctic char, perch and pike in the north)
+  live in water deep enough for them, warm enough to grow in and not too warm, no saltier than
+  40 g/L, and in winter only with enough water left under the ice (running water keeps its
+  fish). Each adds young only in a year it found its spawning ground (trout: stream gravel;
+  char: lake bottom deeper than the ice; perch: warm shallows; pike: flooded marsh); pike eat
+  the others. Fish swim to the next water, flee water that turns bad and come in only along
+  streams from beyond the edge; with nowhere to go they die stranded. On the north shore the
+  lake is too shallow to keep perch, pike or char through the winter, so trout in the brook
+  are all it holds. Termite colonies (tropical lands only) hold deep, drained ground that is neither sand nor heavy clay, spread from their
   neighbours' swarms, drown in floods and eat dead grass in the dry months; jackals and baboons
   dig them out. Crocodiles come only where deep water holds fish, flamingos only where salt water
   blooms. On the rift floor test map (seed 3) deep water lasts only in some wet seasons, so a
