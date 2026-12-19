@@ -4,6 +4,24 @@ Every balance report CI makes on main (`we-headless --report --check`), newest f
 Each run's numbers are one line of `runs.jsonl`; the report itself is kept under `runs/`
 whenever its numbers differ from the last one kept. Written by `scripts/sim_history.py`.
 
+## 2026-12-19 02:44 · 292ad43 · Dead wood: fallen trees lie, rot, feed termites and fires, and give back to the soil (#72)
+
+Seed 3, rift floor, 20 years (0.3 years a second). Checks: 9 ok, 1 known failures. Warnings: 3.
+
+Changed since the run before:
+
+- checks: rain 92 → 94.1, drought 21 → 19.1, lightning 4.22 → 3.04, fire 1.03 → 4.95, plant-eaters 92.3 → 83.4, life settles 6 → 3
+- plants: acacia 26.9 → 27.8, fever_tree 9.3 → 7.3, red_oat_grass 1 → 1.2, guinea_grass 2.6 → 3.1, wire_grass 23.1 → 21, salt_grass 4.2 → 4.1, sedge 4.7 → 4.6, croton 2.8 → 1.8, toothbrush_bush 28.1 → 20, raisin_bush 3.3 → 2.4, sansevieria 0.5 → 0.3, whistling_thorn 0.3 → 0.2, commiphora 0.7 → 0.4, candelabra 17.3 → 16.6, doum_palm 2.6 → 2.1, sycamore_fig 2.4 → 1, desert_date 9 → 7.5
+- animals: wildebeest 0.87 → 0.78, buffalo 0.22 → 0.28, impala 0.86 → 0.91
+- warnings 6 → 3
+
+Numbers:
+
+- checks: rain 94.1, drought 19.1, lightning 3.04, fire 4.95, woody cover 56.6, grass 0.21, plant-eaters 83.4, animal budget 0, food budget 0, life settles 3 (known)
+- plants, % of the land in the last year: grass 0.0, reed 11.0, shrub 0.0, oak 0.0, willow 0.0, acacia 27.8, fever_tree 7.3, red_oat_grass 1.2, star_grass 0.1, guinea_grass 3.1, wire_grass 21.0, salt_grass 4.1, sedge 4.6, papyrus 0.4, sodom_apple 0.0, leleshwa 0.0, croton 1.8, toothbrush_bush 20.0, raisin_bush 2.4, aloe 0.0, sansevieria 0.3, whistling_thorn 0.2, commiphora 0.4, candelabra 16.6, doum_palm 2.1, sycamore_fig 1.0, desert_date 7.5
+- animals on the land, mean: zebra 0.37, wildebeest 0.78, buffalo 0.28, gazelle 0.54, impala 0.91, giraffe 0.03, warthog 0.22, elephant 0.06, hippo 0.03, lion 0.04, leopard 0.03, cheetah 0.01, wild dog 0.0, hyena 0.11, jackal 0.11, baboon 0.67, vulture 0.0, flamingo 0.0, crocodile 0.04
+- report: [runs/2026-12-19-292ad43](runs/2026-12-19-292ad43/report.md), [CI run](https://github.com/ojowwalker77/world-engine/actions/runs/50433390171)
+
 ## 2026-12-19 02:23 · a48de96 · Soil: dung, carcasses and ash give nutrients back; rich ground grows lush grazing (#71)
 
 Seed 3, rift floor, 20 years (0.4 years a second). Checks: 9 ok, 1 known failures. Warnings: 6.
