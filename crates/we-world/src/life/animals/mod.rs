@@ -36,9 +36,10 @@ use crate::land::grid::Grid;
 use crate::land::water::kind as water;
 use crate::life::plants::{self, FULL, Layer, Mouth, Plants};
 use crate::life::tally::{Tally, What};
-use crate::weather::{Calendar, Fuel, Weather};
+use crate::weather::{Calendar, DAYS_PER_MONTH, Fuel, Weather};
 use body::{Body, Effort, Intent, Locomotion};
 use fields::Fields;
+use rayon::prelude::*;
 use senses::{Percept, Senses, Thing};
 use std::collections::VecDeque;
 use we_core::prelude::*;
@@ -599,6 +600,8 @@ const WADE_CM: u16 = 80;
 const DRINK_SALT: u16 = 100;
 /// Steeper than this (rise over run), a hoofed animal will not climb.
 const STEEPEST: f64 = 0.8;
+/// How far from where it lies a crocodile goes for prey or a carcass, m (along the water).
+const AQUATIC_CARRION_M: f32 = 30.0;
 /// Fire this close, m, sends a group running.
 const FIRE_M: f32 = 60.0;
 /// Edible meat and bone as shares of a body's weight.
@@ -766,6 +769,17 @@ impl Plugin for AnimalsPlugin {
             ..Animals::default()
         };
         regional(&mut animals, land);
+        // The plants were grown with nothing eating them: grow them on under the plant-eaters
+        // of the country around until they have settled to their grazing and browsing.
+        let mut rng = rng;
+        let (eaters, land_ha) = (animals.regional, land_ha(land));
+        let mut start = Rng::from_seed(rng.next_u64());
+        plants::settle(world, SETTLE_YEARS, &mut start, |p, month| {
+            if month % SETTLE_MONTHS == SETTLE_MONTHS - 1 {
+                country_grazes(p, &eaters, land_ha, SETTLE_MONTHS)
+            }
+        });
+        let land = world.resource::<Land>();
         refresh(&mut animals, land, &world.resource::<Plants>().clone(), 0);
         app.insert_resource(Stream::<AnimalsStream>::new(rng))
             .insert_resource(animals)
@@ -778,6 +792,69 @@ impl Plugin for AnimalsPlugin {
             h.u64(s);
         }
         world.resource::<Animals>().hash_into(h);
+    }
+}
+
+/// Years the plants grow on under the animals of the country around before the first day.
+const SETTLE_YEARS: u32 = 10;
+/// While settling, the animals' eating is taken this many months at a time (it is slow to
+/// work out, and the plants grow only once a month in the spin-up anyway).
+const SETTLE_MONTHS: usize = 3;
+
+/// Land of the map (not sea), ha.
+fn land_ha(land: &Land) -> f64 {
+    let n = land.size() * land.size();
+    let cell_ha = (land.config.cell_m as f64).powi(2) / 10_000.0;
+    (0..n).filter(|&i| !land.is_sea(i)).count() as f64 * cell_ha
+}
+
+/// `months` of what the plant-eaters of the country around (`regional`, animals over an area the
+/// size of the map) take from the plants, spread over the land by what stands on it: grass and
+/// leaves in each kind's share for how dry the grass is, by the same [`Plants::eat`] the animals
+/// use day by day, never more than [`MOST_TAKEN`] of what stands.
+fn country_grazes(p: &mut Plants, regional: &[f64; SPECIES], land_ha: f64, months: usize) {
+    let cells = p.dry.len();
+    let m2 = land_ha * 10_000.0 / cells as f64;
+    let dry = p.dry.iter().map(|&d| d as f64).sum::<f64>() / (255.0 * cells as f64);
+    // What all of them want over the months, kg, by how they feed and how high they reach.
+    let mut wants: Vec<(Mouth, f64, f64)> = Vec::new();
+    for s in ALL_SPECIES {
+        let t = s.traits();
+        let plant = t.plant_share();
+        if regional[s as usize] <= 0.0 || plant <= 0.0 {
+            continue;
+        }
+        let all = (plant + t.forage + t.fish + t.algae).max(1e-6);
+        let kg = regional[s as usize] * t.kg * t.eats_share * plant / all
+            * (months as u32 * DAYS_PER_MONTH) as f64;
+        let b = t.browse.0 + (t.browse.1 - t.browse.0) * dry;
+        for (mouth, reach_m, want) in [
+            (Mouth::Graze, 0.0, kg * (1.0 - b)),
+            (Mouth::Browse, reach(t), kg * b),
+        ] {
+            if want <= 0.0 {
+                continue;
+            }
+            match wants.iter_mut().find(|w| w.0 == mouth && w.1 == reach_m) {
+                Some(w) => w.2 += want,
+                None => wants.push((mouth, reach_m, want)),
+            }
+        }
+    }
+    for (mouth, reach_m, want) in wants {
+        // Worked out side by side, added up in cell order (the same on every machine).
+        let each: Vec<f64> = (0..cells)
+            .into_par_iter()
+            .map(|i| p.food(i, mouth, reach_m).kg_m2)
+            .collect();
+        let stand = each.iter().sum::<f64>() * m2;
+        if stand <= 0.0 {
+            continue;
+        }
+        let share = (want / stand).min(MOST_TAKEN);
+        for i in 0..cells {
+            p.eat(i, mouth, reach_m, share);
+        }
     }
 }
 
@@ -1885,7 +1962,14 @@ fn step(a: &mut Animals, h: &Hour, p: &mut Plants, rng: &mut Rng, touched: &mut 
             h.weather.burn[i] == 255
         });
 
-        let carcass = a_carcass_ok(&a.carcasses, &a.groups, &members, gi, &percepts);
+        // A crocodile takes carrion only close by and where its water reaches it: it does not
+        // cross land to a body.
+        let in_reach = |c: &Carcass| {
+            !t.aquatic
+                || (at_water(h, h.cell(c.x, c.y))
+                    && (c.x - gx).abs() + (c.y - gy).abs() <= AQUATIC_CARRION_M)
+        };
+        let carcass = a_carcass_ok(&a.carcasses, &a.groups, &members, gi, &percepts, in_reach);
         let to_water = a.to_water[here];
         // Its members are at the land's edge: the group can go out over it.
         let at_edge = a.to_edge[here] <= 2
@@ -2027,7 +2111,11 @@ fn step(a: &mut Animals, h: &Hour, p: &mut Plants, rng: &mut Rng, touched: &mut 
             }
             Doing::Eating => {
                 if let Target::Carcass(id) = g.target {
-                    if let Some(c) = a.carcasses.iter().find(|c| c.id == id) {
+                    if let Some(c) = a.carcasses.iter_mut().find(|c| c.id == id) {
+                        if t.aquatic {
+                            // A crocodile drags what it eats into its water.
+                            (c.x, c.y) = (gx, gy);
+                        }
                         let (cx, cy) = (c.x, c.y);
                         if !go_toward(h, g, (cx, cy), walk_m.max(5000.0)) {
                             g.doing = Doing::Walking;
@@ -2253,6 +2341,7 @@ fn a_carcass_ok(
     members: &[Vec<usize>],
     gi: usize,
     percepts: &[Percept],
+    in_reach: impl Fn(&Carcass) -> bool,
 ) -> Option<u32> {
     let g = &groups[gi];
     let t = g.species.traits();
@@ -2278,7 +2367,10 @@ fn a_carcass_ok(
             _ => None,
         })
         .filter(|(_, c)| {
-            c.hours <= t.carrion_h && !c.cached && (c.meat_kg > 2.0 || (t.bone && c.bone_kg > 5.0))
+            c.hours <= t.carrion_h
+                && !c.cached
+                && (c.meat_kg > 2.0 || (t.bone && c.bone_kg > 5.0))
+                && in_reach(c)
         })
         .filter(|(_, c)| {
             // Not if something much stronger holds it.
@@ -2481,7 +2573,7 @@ fn hunt_step(
                 _ => None,
             })
             .filter(|(_, a)| !a.species.is_hunter() && !a.species.soars())
-            // A hunter of the water takes only what comes to the water's edge near it.
+            // A hunter of the water takes only what comes to the edge of its own water.
             .filter(|(q, a)| !t.aquatic || ambush_from_water(h, q, Some(a)))
             .filter(|(_, a)| {
                 let kg = a.mass();
@@ -2537,21 +2629,23 @@ fn hunt_step(
         g.doing = Doing::Stalking;
         let f = (to - pace).max(0.0) / q.dist_m.max(1.0);
         let goal = (q.x - (q.x - g.x) * f, q.y - (q.y - g.y) * f);
-        go_toward(h, g, goal, pace);
+        // A hunter of the water lies still in it and lets prey come.
+        if !t.aquatic {
+            go_toward(h, g, goal, pace);
+        }
         return None;
     }
     g.doing = Doing::Chasing;
-    go_toward(h, g, (q.x, q.y), walk_m);
+    // It lunges from the water; what it takes it drags back in.
+    if !t.aquatic {
+        go_toward(h, g, (q.x, q.y), walk_m);
+    }
     Some(id)
 }
 
-/// Farthest a hunter of the water goes for prey at the edge, m: it lies in wait, it does not
-/// travel over land.
-const AMBUSH_M: f32 = 40.0;
-
 /// Whether prey sensed as `q` is at the water's edge close enough for a hunter of the water.
 fn ambush_from_water(h: &Hour, q: &Percept, prey: Option<&Animal>) -> bool {
-    q.dist_m <= AMBUSH_M && prey.is_some_and(|a| at_water(h, h.cell(a.x, a.y)))
+    q.dist_m <= AQUATIC_CARRION_M && prey.is_some_and(|a| at_water(h, h.cell(a.x, a.y)))
 }
 
 /// Whether cell `i` is water or touches it: where a drinker stands.
@@ -2686,6 +2780,12 @@ fn strike(
         g.target = Target::None;
         g.doing = Doing::Resting;
         return false;
+    }
+    if s.traits().aquatic {
+        // A crocodile drags what it takes into the water: the body lies where it lies.
+        if let Some(p) = a.list.iter_mut().find(|x| x.id == prey) {
+            (p.x, p.y) = (gx, gy);
+        }
     }
     deaths.push((prey, Cause::Killed(s)));
     true

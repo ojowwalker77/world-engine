@@ -119,4 +119,7 @@ fn golden_look() {
 // is not on a cell and cannot take there skips its dice.
 // Then lightning began to strike in proportion to the land's area, and the run moved to seed 14
 // to keep a strike in it.
-const GOLDEN_LOOK: &str = "918f5d394f2a3e22";
+// Then the plants' spin-up began to take the weather's own rain spells and fires, plants to
+// grow only as fast as the water they get, a sward to hold back bush and tree seedlings, and
+// aloes to grow at a succulent's slow pace.
+const GOLDEN_LOOK: &str = "0fc26886c2c58b3e";
