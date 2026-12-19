@@ -15,6 +15,7 @@ path = "src/main.rs"
 we-core.workspace = true
 we-world.workspace = true
 we-scene.workspace = true
+we-iso.workspace = true
 wgpu = "31"
 winit = "0.30"
 pollster = "1"

@@ -1,0 +1,12 @@
+[package]
+name = "we-iso"
+description = "Rust bindings to the iso renderer and TreeGen (vendored from Hearth & Levy, MIT): a path-traced isometric view of heights, soils, water and plants, all made in code."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+links = "iso"
+
+[build-dependencies]
+cc = { version = "1", features = ["parallel"] }

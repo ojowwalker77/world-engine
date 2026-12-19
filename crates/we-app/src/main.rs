@@ -4,12 +4,17 @@
 //! world                              open a window (drag to pan, scroll to zoom, Q/E to turn)
 //! world --shot out.png               draw one still off screen and quit (no window needed)
 //! world --seed 7 --days 200 --size 1280x720 --shot out.png
+//! world --hour 9 --heading 3 --shot out.png  morning light, seen from another side
+//! world --plain --shot out.png       the flat debug look (wgpu) instead
 //! ```
 //!
-//! A plain debug look: flat colours from the sim's numbers and one sun.
+//! Stills are path traced by the iso renderer (`we-iso`): soft sun shadows, sky and bounce
+//! light. `--plain` and the window still use the flat debug look: flat colours and one sun.
 
 mod camera;
 mod gpu;
+mod iso;
+mod look;
 mod mesh;
 mod window;
 mod world;
@@ -26,6 +31,10 @@ struct Args {
     width: u32,
     height: u32,
     zoom: f32,
+    hour: f64,
+    heading: i32,
+    frames: u32,
+    plain: bool,
 }
 
 fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
@@ -35,6 +44,10 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
         width: 1280,
         height: 720,
         zoom: 1.0,
+        hour: 16.0,
+        heading: 1,
+        frames: 400,
+        plain: false,
     };
     while let Some(arg) = it.next() {
         let mut value = |name: &str| it.next().ok_or(format!("{name} needs a value"));
@@ -59,6 +72,22 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
                     .parse()
                     .map_err(|e| format!("--zoom: {e}"))?
             }
+            "--hour" => {
+                a.hour = value("--hour")?
+                    .parse()
+                    .map_err(|e| format!("--hour: {e}"))?
+            }
+            "--heading" => {
+                a.heading = value("--heading")?
+                    .parse()
+                    .map_err(|e| format!("--heading: {e}"))?
+            }
+            "--frames" => {
+                a.frames = value("--frames")?
+                    .parse()
+                    .map_err(|e| format!("--frames: {e}"))?
+            }
+            "--plain" => a.plain = true,
             "--shot" => a.shot = Some(PathBuf::from(value("--shot")?)),
             "--size" => {
                 let v = value("--size")?;
@@ -68,7 +97,7 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
             }
             "-h" | "--help" => {
                 return Err(
-                    "world [--seed N] [--land CELLS] [--days N] [--size WxH] [--zoom X] [--shot out.png]"
+                    "world [--seed N] [--land CELLS] [--days N] [--size WxH] [--zoom X] [--hour H] [--heading 0-7] [--frames N] [--plain] [--shot out.png]"
                         .into(),
                 );
             }
@@ -114,6 +143,20 @@ fn run(args: Args) -> Result<(), String> {
     let mut camera = Camera::framing(lo, hi);
     camera.half_height /= args.zoom.max(0.1);
     match args.shot {
+        Some(path) if !args.plain => {
+            let shot = iso::Shot {
+                width: args.width,
+                height: args.height,
+                hour: args.hour,
+                heading: args.heading,
+                zoom: args.zoom,
+                frames: args.frames,
+            };
+            let rgba = iso::still(&grown, &shot)?;
+            write_png(&path, args.width, args.height, &rgba)?;
+            eprintln!("wrote {}", path.display());
+            Ok(())
+        }
         Some(path) => {
             let rgba = gpu::still(&mesh, &camera, args.width, args.height)?;
             write_png(&path, args.width, args.height, &rgba)?;
