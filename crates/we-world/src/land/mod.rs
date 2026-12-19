@@ -37,6 +37,12 @@ pub enum Template {
     /// The same small lake-shore shape in the north: old granite with a thin skin of slate,
     /// scoured gentle by ice, a cool wet coastal climate with snowy winters.
     NorthShore,
+    /// One designed sandbox on a northern lake (64 x 64 cells of 4 m): granite knolls with a
+    /// small crag, a brook running down a ravine and across a wet meadow into the lake, a sand
+    /// beach, a rocky point, an island, a bog in the south-west hollow and the lake's outlet
+    /// over a rock lip in the east. The layout is drawn on purpose; rivers, soil, water and
+    /// life are left to the sim.
+    Sandbox,
 }
 
 /// What to build. Part of the world, so part of the hash.
@@ -187,6 +193,22 @@ impl LandConfig {
             rain_mm: 1100,
             coast_km: 40,
             upstream_ha: 600,
+        }
+    }
+}
+
+impl LandConfig {
+    /// The designed sandbox (see [`Template::Sandbox`]): the north shore's climate on a
+    /// 256 m map, its brook draining 600 ha of hills to the north.
+    pub fn sandbox() -> Self {
+        Self {
+            template: Template::Sandbox,
+            size: 64,
+            relief_m: 16,
+            // One light round: enough to wear the drawn shapes in, not to undo them.
+            erosion_steps: 1,
+            erodibility: 0.1,
+            ..Self::north_shore()
         }
     }
 }
@@ -612,6 +634,25 @@ mod tests {
         // under it.
         let deepest = l.water.depth.iter().copied().max().unwrap();
         assert!(deepest > 500, "deepest water {deepest} cm");
+    }
+
+    #[test]
+    fn the_sandbox_has_its_lake_brook_island_beach_and_bog() {
+        let l = Land::generate(LandConfig::sandbox(), &mut Rng::from_seed(1));
+        let n = l.size();
+        let cells = 0..n * n;
+        let deep = cells.clone().filter(|&i| l.water.depth[i] >= 300).count();
+        assert!(deep > 100, "{deep} cells of deep lake");
+        assert!(cells.clone().any(|i| l.water.is(i, water::kind::STREAM)));
+        // The island stands dry in the lake's east end.
+        let isle = l.index(
+            (0.80 * (n - 1) as f64) as usize,
+            (0.70 * (n - 1) as f64) as usize,
+        );
+        assert_eq!(l.water.depth[isle], 0, "island under water");
+        let kinds: Vec<_> = cells.map(|i| l.soil.kind[i]).collect();
+        assert!(kinds.contains(&soil::SoilKind::Sand), "no beach");
+        assert!(kinds.contains(&soil::SoilKind::Peat), "no bog");
     }
 
     #[test]

@@ -15,6 +15,8 @@ pub struct WorldSpec {
     pub land: u32,
     /// Days to run before drawing.
     pub days: u32,
+    /// Grow the designed sandbox instead of the north shore (`land` is then ignored).
+    pub sandbox: bool,
 }
 
 impl Default for WorldSpec {
@@ -23,6 +25,7 @@ impl Default for WorldSpec {
             seed: 5,
             land: 48,
             days: 180,
+            sandbox: false,
         }
     }
 }
@@ -38,7 +41,11 @@ pub struct Grown {
 pub fn grow(spec: WorldSpec) -> Grown {
     let mut sim: Sim<NoGame> = SimBuilder::new(spec.seed)
         .add_plugin(LandPlugin {
-            config: LandConfig::north_shore().grown_to(spec.land),
+            config: if spec.sandbox {
+                LandConfig::sandbox()
+            } else {
+                LandConfig::north_shore().grown_to(spec.land)
+            },
         })
         .add_plugin(WeatherPlugin::default())
         .add_plugin(PlantsPlugin::default())
