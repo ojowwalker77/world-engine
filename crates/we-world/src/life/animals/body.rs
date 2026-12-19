@@ -36,7 +36,11 @@
 //!   drag on four upright cylinders, ½ × ρ × Cd × area × speed², area the depth up to the leg
 //!   times the leg's width: wading slowly costs little more than walking, and faster costs
 //!   steeply more (Halsey, Tyler and Kuliukas 2014, people wading to mid-thigh), and nothing
-//!   gallops through deep water.
+//!   gallops through deep water. Snow holds back a body by how deep it sinks against its leg
+//!   (light-footed hares stay on top; deer sink nearly to the ground): a steady pull of
+//!   [`SNOW_PULL`] × (sunk share)² of its weight, so belly-deep snow costs a walking deer two to
+//!   five times bare ground, as Parker, Robbins and Hanley 1984 measured for deer and elk, and
+//!   slows any run to a flounder.
 //!
 //! - Running out of breath. A body holds any speed up to its critical speed, the top of the
 //!   gait it can keep up for hours (its trot, or its walk for kinds that never gallop), all day.
@@ -74,6 +78,10 @@ const STEP_S: f32 = 0.25;
 const WATER_KG_M3: f32 = 1000.0;
 /// Drag coefficient of a leg, an upright cylinder in a flow.
 const LEG_DRAG: f32 = 1.0;
+/// Pull of snow on a body sunk to the top of its legs, share of its weight.
+pub const SNOW_PULL: f32 = 0.4;
+/// Deepest it sinks, share of its leg: deeper still it lies on the snow and swims.
+const SNOW_SUNK_MOST: f32 = 1.5;
 /// Width of a leg as a share of its length (not measured: a horse's cannon bone is about 7%).
 const LEG_WIDTH_SHARE: f32 = 0.08;
 
@@ -84,6 +92,8 @@ pub struct Ground {
     pub height_m: f32,
     /// Water standing on it, m.
     pub depth_m: f32,
+    /// Snow lying on it, m deep.
+    pub snow_m: f32,
 }
 
 /// Level dry ground everywhere.
@@ -163,6 +173,8 @@ pub struct Locomotion {
     pub critical: f32,
     /// Distance it can cover above its critical speed before it is out of breath, m.
     pub reserve_m: f32,
+    /// Share of the snow's depth its feet sink through.
+    pub sinks: f32,
 }
 
 /// Rounds a worked-out number so every machine keeps the same one.
@@ -208,6 +220,7 @@ impl Locomotion {
         Locomotion {
             critical,
             reserve_m,
+            sinks: keep(t.sinks),
             kg: keep(kg),
             leg_m: keep(leg),
             walk,
@@ -281,6 +294,30 @@ impl Locomotion {
         let wet = depth.clamp(0.0, self.leg_m);
         let area = 4.0 * wet * self.leg_m * LEG_WIDTH_SHARE;
         0.5 * WATER_KG_M3 * LEG_DRAG * area * speed * speed
+    }
+
+    /// How deep in the snow it goes, as a share of its leg: past 1 it ploughs with its chest.
+    pub fn sunk(&self, snow_m: f32) -> f32 {
+        (snow_m * self.sinks / self.leg_m.max(0.05)).min(SNOW_SUNK_MOST)
+    }
+
+    /// Fastest it can go through the snow on `under`, m/s: all of its top speed on bare ground
+    /// or on top of the snow, a fifth of it ploughing chest-deep.
+    pub fn snow_top(&self, under: &Ground) -> f32 {
+        let r = self.sunk(under.snow_m);
+        self.top() * (1.0 - 0.6 * r).max(0.2)
+    }
+
+    /// What holds it back on `under` at `speed` m/s, N: water on its legs, and snow it has to
+    /// lift its legs out of and push through.
+    pub fn resist(&self, under: &Ground, speed: f32) -> f32 {
+        let r = self.sunk(under.snow_m);
+        let snow = if speed > 0.0 {
+            SNOW_PULL * r * r * self.kg * G
+        } else {
+            0.0
+        };
+        self.drag(under.depth_m, speed) + snow
     }
 
     /// Energy to keep going at `speed` m/s for one second, J.
@@ -411,6 +448,8 @@ impl Body {
         } else {
             lo + (hi - lo) * want.pace.clamp(0.0, 1.0)
         };
+        // Sunk in snow it flounders: no faster than a share of its top speed.
+        let target = target.min(l.snow_top(&ground(self.x, self.y)));
         let to = unit(want.dir);
         let mut left = seconds.max(0.0);
         let spare = |spent: f32| (l.reserve_m - spent).max(0.0);
@@ -425,7 +464,7 @@ impl Body {
             let facing =
                 to.is_none_or(|d| (d.0 - self.dir.0).abs() + (d.1 - self.dir.1).abs() < 1e-4);
             let v = self.speed;
-            let drag = l.drag(under.depth_m, v);
+            let drag = l.resist(&under, v);
             // Above critical speed, only while its breath lasts the whole stretch.
             let lasts = v <= l.critical || spare(self.spent_m) >= (v - l.critical) * left;
             if facing && (v - target).abs() < 1e-4 && l.accel(v, 0.0) * l.kg >= drag && lasts {
@@ -456,7 +495,7 @@ impl Body {
             }
             // Speed up or slow toward the target; water holds the legs back.
             let v0 = self.speed;
-            let drag = l.drag(under.depth_m, v0);
+            let drag = l.resist(&under, v0);
             // Out of breath: no faster than it can keep up.
             let target = if spare(self.spent_m) <= 0.0 {
                 target.min(l.critical)
@@ -775,7 +814,7 @@ mod tests {
         // A 10% grade: 100 m up over a km.
         let hill = |x: f32, _y: f32| Ground {
             height_m: x * 0.1,
-            depth_m: 0.0,
+            ..Ground::default()
         };
         let mut extra = Vec::new();
         for s in [Species::Jackal, Species::Zebra, Species::Elephant] {
@@ -796,7 +835,7 @@ mod tests {
         // Going down is not paid back, and costs no more than the flat.
         let down = |x: f32, _y: f32| Ground {
             height_m: -x * 0.1,
-            depth_m: 0.0,
+            ..Ground::default()
         };
         let (flat_j, _) = cost_over(Species::Zebra, Gait::Walk, 0.6, 1000.0, &flat);
         let (down_j, _) = cost_over(Species::Zebra, Gait::Walk, 0.6, 1000.0, &down);
@@ -804,11 +843,61 @@ mod tests {
     }
 
     #[test]
+    fn deep_snow_tires_a_deer_and_barely_a_hare() {
+        // Half a metre of snow.
+        let snow = |_x: f32, _y: f32| Ground {
+            snow_m: 0.5,
+            ..Ground::default()
+        };
+        let ratio = |s: Species| {
+            let (bare, _) = cost_over(s, Gait::Walk, 0.6, 200.0, &flat);
+            let (deep, _) = cost_over(s, Gait::Walk, 0.6, 200.0, &snow);
+            deep / bare
+        };
+        let roe = ratio(Species::RoeDeer);
+        let moose = ratio(Species::Moose);
+        let hare = ratio(Species::MountainHare);
+        // Parker et al. 1984: belly-deep snow costs a deer two to five times bare ground.
+        assert!((2.0..6.0).contains(&roe), "roe deer {roe:.2}");
+        // Long legs: the moose pays less than the roe deer.
+        assert!(moose < roe && moose > 1.1, "moose {moose:.2}");
+        assert!(hare < 1.3, "hare {hare:.2}");
+        // And nothing gallops through it but the hare.
+        let run = |s: Species| {
+            let l = Locomotion::of(s);
+            let mut b = Body::new(0.0, 0.0, (1.0, 0.0));
+            for _ in 0..60 {
+                b.act(
+                    &l,
+                    &Intent {
+                        dir: (1.0, 0.0),
+                        gait: Gait::Gallop,
+                        pace: 1.0,
+                    },
+                    0.5,
+                    &snow,
+                );
+            }
+            b.speed / l.top()
+        };
+        assert!(
+            run(Species::RoeDeer) < 0.7,
+            "roe deer {:.2}",
+            run(Species::RoeDeer)
+        );
+        assert!(
+            run(Species::MountainHare) > 0.8,
+            "hare {:.2}",
+            run(Species::MountainHare)
+        );
+    }
+
+    #[test]
     fn water_holds_the_legs_back() {
         let z = Locomotion::of(Species::Zebra);
         let knee = |_x: f32, _y: f32| Ground {
-            height_m: 0.0,
             depth_m: 0.4,
+            ..Ground::default()
         };
         // Wading slowly costs little more than walking (Halsey et al. 2014); trotting through
         // the same water costs far more.

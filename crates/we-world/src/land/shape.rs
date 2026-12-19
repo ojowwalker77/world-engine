@@ -229,7 +229,9 @@ pub fn shape(cfg: &LandConfig, rng: &mut Rng) -> Shaped {
     }
     floodplain(g, &h, &outlets, &catch, &mut sediment, cell);
     if cfg.template == Template::NorthShore {
-        till(&h, &mut sediment, relief);
+        // The ice dropped its load unevenly: thick banks of till here, thin cover there.
+        let patch = fbm(g.n, rng, &[(g.n / 6, 0.7), (g.n / 12, 0.3)]);
+        till(&h, &mut sediment, relief, &patch);
     }
     for i in 0..g.len() {
         rock[i] = if volcanic[i] {
@@ -270,14 +272,14 @@ pub fn shape(cfg: &LandConfig, rng: &mut Rng) -> Shaped {
 /// (stony clay and sand), lying in the hollows and on the lower slopes as it melted: up to a
 /// couple of metres in the lows, thinning to nothing on the tops. Most of Norway's forest soil
 /// is formed in it.
-fn till(h: &[f64], sediment: &mut [f64], relief: f64) {
+fn till(h: &[f64], sediment: &mut [f64], relief: f64, patch: &[f64]) {
     let lo = h.iter().copied().fold(f64::INFINITY, f64::min);
     let hi = h.iter().copied().fold(f64::NEG_INFINITY, f64::max);
     let span = (hi - lo).max(relief * 0.1);
-    for (s, &z) in sediment.iter_mut().zip(h) {
+    for (i, (s, &z)) in sediment.iter_mut().zip(h).enumerate() {
         let up = ((z - lo) / span).clamp(0.0, 1.0);
         // Below 2 m, so the rock under it still reads as the rock, not river silt.
-        let till = TILL_M * (1.0 - up / 0.8).max(0.0);
+        let till = TILL_M * (1.0 - up / 0.8).max(0.0) * ((patch[i] - 0.4) / 0.25).clamp(0.05, 1.0);
         if *s < 0.2 {
             *s += till;
         }

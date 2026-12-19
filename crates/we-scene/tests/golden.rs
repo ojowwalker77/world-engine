@@ -133,4 +133,5 @@ fn golden_look() {
 // with its water (so its fuel and food swing with the rain); the guard moved to seed 1.
 // Then the grass leaf began to grow from the water each cell's soil takes in.
 // Then shade-bearing tree seedlings began to take root under a closed canopy.
-const GOLDEN_LOOK: &str = "244c588001742193";
+// Then gales began to throw trees as often as meant (the odds had been rounded down to none).
+const GOLDEN_LOOK: &str = "045d749c20c45386";

@@ -1044,12 +1044,24 @@ pub fn meal_kg(an: &Animal, hours: f32) -> f32 {
 }
 
 /// The ground on cell `i` in month `m` as a body meets it: its height and the water on it.
-pub fn ground_at(land: &Land, m: usize, i: usize) -> body::Ground {
+pub fn ground_at(land: &Land, snow: &[u16], m: usize, i: usize) -> body::Ground {
     body::Ground {
         height_m: land.height_m(i) as f32,
         depth_m: land.water.level[i][m] as f32 / 100.0,
+        snow_m: snow.get(i).map_or(0.0, |&mm| snow_depth_m(mm)),
     }
 }
+
+/// Snow lying `swe_mm` deep as water, m deep as snow: settled snow is about a third water.
+pub fn snow_depth_m(swe_mm: u16) -> f32 {
+    swe_mm as f32 / 1000.0 / SNOW_DENSITY
+}
+
+/// Snow this deep, m, hides all the grass under it: grazers paw down through less.
+const SNOW_HIDES_GRASS_M: f64 = 0.5;
+
+/// Share of settled snow that is water.
+const SNOW_DENSITY: f32 = 0.3;
 
 /// How far over its comfort the air pushes a kind, 0..1: nothing at its `heat_c`, all at 5 °C
 /// above it.
@@ -1459,7 +1471,7 @@ fn walk(h: &Hour, g: &Group, a: &mut Animal, members: usize) -> Effort {
     let l = Locomotion::sized(a.species, a.mass_share());
     let ok = |x: f32, y: f32| walkable(h.land, a.species, h.cell(x, y), h.month);
     // The ground under its feet: height, and water standing on it.
-    let ground = |x: f32, y: f32| ground_at(h.land, h.month, h.cell(x, y));
+    let ground = |x: f32, y: f32| ground_at(h.land, &h.weather.snow, h.month, h.cell(x, y));
     let side = h.side_m() - 0.1;
     // Whether the straight way from one point to another stays on ground it can stand on.
     let clear = |from: (f32, f32), to: (f32, f32)| {
@@ -1643,16 +1655,9 @@ fn graze(
     efficiency: f32,
     touched: &mut Vec<usize>,
 ) -> f32 {
-    feed(
-        p,
-        f,
-        a,
-        h.cell(a.x, a.y),
-        h.cell_m,
-        1.0,
-        efficiency,
-        touched,
-    )
+    let i = h.cell(a.x, a.y);
+    let snow = h.weather.snow.get(i).map_or(0.0, |&mm| snow_depth_m(mm));
+    feed(p, f, a, i, h.cell_m, 1.0, efficiency, snow, touched)
 }
 
 /// An animal feeds on cell `i` for `hours` (a share of an hour is fine) at `efficiency`
@@ -1668,6 +1673,7 @@ pub fn feed(
     cell_m: f32,
     hours: f32,
     efficiency: f32,
+    snow_m: f32,
     touched: &mut Vec<usize>,
 ) -> f32 {
     let t = a.traits();
@@ -1685,13 +1691,17 @@ pub fn feed(
     let all = (plant + t.forage + t.fish + t.algae).max(1e-6);
     let want_plant_kg = want_days as f64 * daily * plant / all;
     if want_plant_kg > 0.0 {
+        // Snow hides the grass: what it cannot dig out it seeks in the shrubs and trees.
+        let open = (1.0 - snow_m as f64 / SNOW_HIDES_GRASS_M).clamp(0.0, 1.0);
         let b = browse_share(t, p, i);
+        let b = b + (1.0 - b) * (1.0 - open);
         // Grass.
-        let stand = p.food(i, Mouth::Graze, 0.0).kg_m2 * area;
+        let all_grass = p.food(i, Mouth::Graze, 0.0).kg_m2 * area;
+        let stand = all_grass * open;
         if stand > 0.0 && b < 1.0 {
             let take = (want_plant_kg * (1.0 - b)).min(stand * MOST_TAKEN);
             let quality = grass_quality(t, p, i);
-            swallow(a, p.eat(i, Mouth::Graze, 0.0, take / stand));
+            swallow(a, p.eat(i, Mouth::Graze, 0.0, take / all_grass));
             gained += take * quality;
         }
         // Leaves.
