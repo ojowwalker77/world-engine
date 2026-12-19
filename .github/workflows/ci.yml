@@ -107,9 +107,10 @@ jobs:
           path: maps/
 
   app:
-    # The world in its own window, drawn with wgpu. Tested and built on the three desktops it
-    # must run on; a still is drawn off screen (Metal on the Mac, a software Vulkan on Linux)
-    # and kept as an artifact so every change can be looked at.
+    # The world in its own window. Tested and built on the three desktops it must run on; the
+    # flat-look still is drawn off screen (Metal on the Mac, a software Vulkan on Linux), the
+    # path-traced still on Linux only (the CI Macs have no Vulkan driver), and both are kept as
+    # artifacts so every change can be looked at.
     name: app (${{ matrix.os }})
     strategy:
       fail-fast: false
@@ -127,9 +128,12 @@ jobs:
       - name: Software Vulkan for the still (Linux)
         if: runner.os == 'Linux'
         run: sudo apt-get update -q && sudo apt-get install -y -q mesa-vulkan-drivers
-      - name: Draw a still
+      - name: Draw a still (flat look)
         if: runner.os != 'Windows'
-        run: mkdir -p shots && ./target/release/world --seed 5 --days 180 --shot shots/north-shore.png
+        run: mkdir -p shots && ./target/release/world --seed 5 --days 180 --plain --shot shots/north-shore-plain.png
+      - name: Draw a path-traced still (software Vulkan, so few frames)
+        if: runner.os == 'Linux'
+        run: ./target/release/world --seed 5 --days 180 --size 640x360 --frames 30 --shot shots/north-shore.png
       - uses: actions/upload-artifact@v4
         if: runner.os != 'Windows'
         with:

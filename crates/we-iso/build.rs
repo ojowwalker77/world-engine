@@ -62,20 +62,29 @@ fn shader_headers(spirv: &Path, out: &Path) {
 
 fn cxx() -> cc::Build {
     let mut b = cc::Build::new();
-    b.cpp(true)
-        .std("c++23")
-        .opt_level(3)
-        .warnings(false)
-        // Headers the sources take for granted, which some standard libraries do not pull in.
-        .flag("-include")
-        .flag("cstdint")
-        .flag("-include")
-        .flag("cstring")
-        .flag("-include")
-        .flag("memory")
-        .flag("-include")
-        .flag("utility")
-        .flag("-ffp-contract=off");
+    b.cpp(true).opt_level(3).warnings(false);
+    // Headers the sources take for granted, which some standard libraries do not pull in.
+    let headers = ["cstdint", "cstring", "memory", "utility"];
+    if b.get_compiler().is_like_msvc() {
+        // The same settings the libraries' own Windows build uses.
+        b.flag("/std:c++latest")
+            .flag("/permissive-")
+            .flag("/utf-8")
+            .flag("/fp:precise")
+            .flag("/bigobj")
+            .flag("/EHsc")
+            .define("NOMINMAX", None)
+            .define("WIN32_LEAN_AND_MEAN", None)
+            .define("_CRT_SECURE_NO_WARNINGS", None);
+        for h in headers {
+            b.flag(format!("/FI{h}"));
+        }
+    } else {
+        b.std("c++23").flag("-ffp-contract=off");
+        for h in headers {
+            b.flag("-include").flag(h);
+        }
+    }
     b
 }
 
@@ -106,8 +115,14 @@ fn main() {
         .include(out.join("shaders"))
         .define("ISO_BUILD", None)
         .define("VK_NO_PROTOTYPES", None);
-    if target == "macos" {
-        b.define("VK_USE_PLATFORM_METAL_EXT", None);
+    match target.as_str() {
+        "macos" => {
+            b.define("VK_USE_PLATFORM_METAL_EXT", None);
+        }
+        "windows" => {
+            b.define("VK_USE_PLATFORM_WIN32_KHR", None);
+        }
+        _ => {}
     }
     b.files(&files).compile("iso");
 
