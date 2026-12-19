@@ -968,9 +968,14 @@ fn water_regional(a: &mut Animals, h: &Hour) {
         }
         algae_kg += fields::bloom(a.fields.algae[i]) as f64 * area;
     }
-    a.regional[Species::Crocodile as usize] = deep_ha * CROCODILES_PER_HA;
+    // Only where they live wild: no crocodiles in a Norwegian lake, however many fish it holds.
+    let lat = h.land.config.latitude;
+    let wild = |s: Species| if s.traits().lives_at(lat) { 1.0 } else { 0.0 };
+    a.regional[Species::Crocodile as usize] =
+        deep_ha * CROCODILES_PER_HA * wild(Species::Crocodile);
     let f = Species::Flamingo.traits();
-    a.regional[Species::Flamingo as usize] = algae_kg * ALGAE_CROPPED / (f.kg * f.eats_share);
+    a.regional[Species::Flamingo as usize] =
+        algae_kg * ALGAE_CROPPED / (f.kg * f.eats_share) * wild(Species::Flamingo);
 }
 
 /// Crocodiles a hectare of deep fish water carries.
