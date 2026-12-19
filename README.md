@@ -9,7 +9,7 @@ the engine never imports it.
 ```
 crates/
   we-core/      time and ticks, stable ids, seeded random streams, commands, log, replay, hashes
-  we-world/     shared world plugins: `land` (rock, relief, streams, climate), `weather`, `life` (plants, animals), and `drift`, placeholder walkers
+  we-world/     shared world plugins: `land` (rock, relief, streams, climate), `weather`, `life` (plants, animals, people's bodies), and `drift`, placeholder walkers
   we-headless/  zero-player runner: no game, no graphics; replay tests live here
   we-scene/     what a view draws: per-cell heights and colours, a day-by-day history to scrub
   we-sound/     which recordings play and how, mixed from the ground under them (rules in data/sounds.json)
@@ -230,6 +230,38 @@ function), `get_carcasses(day, hour)` the carcasses, and `animal_species()`, `an
 per species, how many are on the land against what the country carries, body condition, how
 the time is spent, deaths by cause and hunts by hunter and prey (`PUSH=9000` brings ten times the
 animals, `YEARS=N`).
+
+## People
+
+`we_world::life::people` holds human bodies, and nothing that decides for them. A body
+(`people::Body`) is told what it is doing (`Act`: sleep, sit, walk, carry, heavy work, run,
+swim), is given food and water, and is put in the air or water the world has there
+(`Exposure`: air, wind, rain, water, a fire's heat, the clothes it wears). It then does what a
+real body does over that time, in steps of six minutes:
+
+- Food. Resting burn by Schofield's equations (sex, age, weight); each act a multiple of it
+  (FAO/WHO/UNU 2004). Stores: about 500 g of sugar, then fat and lean tissue split as Forbes
+  found, so a lean body loses muscle sooner. Total fasting with water kills in about 45-75 days.
+- Water. Breath (more in cold, dry air and in work), skin, sweat and the least urine; burning
+  food gives a little back. Collapse past 10% of weight lost, death at 15%.
+- Warmth. Heat from the core through tissue, clothes (clo) and the air's own layer; wind and wet
+  thin the clothes; the skin's vessels close, then it shivers (up to 2.5 times resting), then
+  the core falls. Confused below 34 °C, unconscious below 30, dead at 25; heat stroke at 42.5.
+  Water pulls heat about 25 times faster than air (US Coast Guard survival tables).
+- Sleep. Pressure rises awake and falls asleep (Borbély's two-process model), gated by the body
+  clock: lying down to sleep it drops off once tired enough, wakes once rested, and past about a
+  day and a half awake it falls asleep where it stands.
+
+It tells whatever drives it what it feels (`Feel`: hunger, thirst, cold, heat, sleepiness, wet,
+full, weak) and how much of its strength it has (`Body::capacity`). How one person differs from
+another is `people::Build`, a few multipliers filled at birth (size, metabolism, cold
+insulation, shivering, sweating, fat storage, sleep need, body-clock timing); the body reads it
+and never writes it.
+
+`we-headless --north-shore --land 48 --people DIR [--check]` lives a man and a woman through a
+year of the land's own weather by a fixed lab routine (fed, dressed for each hour, working out
+of doors, sleeping in an unheated shelter), plus the coldest night out and a fall into the lake,
+and holds the results against real people (`people.rs`).
 
 ## Determinism rules
 

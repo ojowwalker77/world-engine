@@ -5,5 +5,6 @@
 //! [`tally`] counts what happens to them for the balance report.
 
 pub mod animals;
+pub mod people;
 pub mod plants;
 pub mod tally;
