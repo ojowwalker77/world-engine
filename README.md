@@ -273,6 +273,16 @@ cargo run --release -p we-headless -- --rift-floor --land 136 --seed 3 --years 3
 
 About a year a second on the 136-cell rift floor.
 
+To see what one link does, run the same seed again with it cut and compare the two reports:
+`--cut animals` (no group comes in, so nothing grazes, browses or hunts) or `--cut fire` (fire
+never spreads and no front comes in). The plants' spin-up keeps every link; the cut starts on
+the first day. On the rift floor, seed 85, 20 years: cutting fire lifts woody cover from 65 % to
+76 %; cutting animals moves it by less than a point.
+
+```
+cargo run --release -p we-headless -- --rift-floor --land 136 --seed 85 --years 20 --report cut --cut fire
+```
+
 The headless runner's `--drifters` flag is plugin config, not part of the log yet; pass the same
 value when replaying. Plugin config will move into data packs.
 
