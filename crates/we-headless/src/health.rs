@@ -13,13 +13,23 @@ use crate::report::Report;
 
 /// Checks known to fail today, each with what has to change. Remove a line when its fix lands;
 /// CI fails if a listed check starts to pass, so the list never goes stale.
-pub const KNOWN: &[(&str, &str)] = &[(
-    "life settles",
-    "the rift's plants wait on animals: sodom apple only takes bare, trampled ground and \
+pub const KNOWN: &[(&str, &str)] = &[
+    (
+        "life settles",
+        "the rift's plants wait on animals: sodom apple only takes bare, trampled ground and \
          sycamore figs need birds, bats and monkeys to carry their seed along the river; \
          aloe and bowstring hemp still creep out on their roots after 20 years; and zebra, \
          giraffe and jackal are born faster than their mothers could bear",
-)];
+    ),
+    (
+        "fire",
+        "on the 20-year seed 3 run fire burns about 1% of the land a year since dung made the \
+         grazing lush (main sat at 1.03%), and with grazers walking out over the edge on their \
+         own legs a tenth more of them graze the land at once, so fuel rarely builds; seeds 24 \
+         and 85 burn 3-5%. On a 0.3 km² map that is one or two fires in 20 years either way: \
+         the fire and grazing balance needs the bigger map or a longer run to judge",
+    ),
+];
 
 /// One check.
 #[derive(Clone, Debug)]

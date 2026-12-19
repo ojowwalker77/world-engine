@@ -176,6 +176,16 @@ Nothing appears in place; what is born here is born to a mother who walked in.
 - **Bodies.** Every hour burns food and water (more running, in the heat, carrying or suckling
   young) and adds sleep owed while awake. Out of food it starves, out of water it dies of
   thirst; age, fire, hunters and prey that fights back kill too. Each death leaves a carcass.
+- **Moving** (`body.rs`). Each walking animal has a body with its own heading and speed. What
+  drives it (for now the group's rules, later a learned brain) asks only for a direction and a
+  gait; the body does what a real one could: gaits change where real animals change them (walk
+  to trot at a Froude number of 0.5, trot to gallop at 1.53 × kg^0.24 m/s), speeding up is held
+  by grip and muscle power, turns by grip at speed, braking by the kind, top speeds come from
+  collared wild animals where they exist (Wilson et al. 2018), and every metre is paid for
+  (Taylor et al. 1982) out of a day's field metabolic rate (Nagy et al. 1999). Members walk the
+  way their group went to their own spot, round ground they cannot cross; a group is where its
+  members are and leaves over the edge only once they have walked there. Birds still fly
+  straight. `we-headless --bodies` prints what each body can do.
 - **Eating.** Each animal eats from the plants under its own feet: grass cropped, shoots browsed
   back (saplings set back, grown trees only by elephants), small things found in cover; green
   food gives water too. Group members spread over their own ground, so the weak go short first.
