@@ -35,6 +35,21 @@ use we_core::prelude::*;
 pub const FULL: u16 = 10_000;
 /// Cured grass that carries a fire as well as any, kg of dry matter per m² (a knee-high sward).
 const FINE_FUEL_KG_M2: f64 = 0.3;
+/// Fertility points (0..=255 scale) a gram of nitrogen per m² given back to the soil adds: a
+/// dung patch of a few g/m² (Augustine 2003) makes a cell as rich as good loam.
+const POINTS_PER_G_N: f64 = 8.0;
+/// Most fertility points nutrients given back can add.
+const RICH_POINTS_MOST: f64 = 150.0;
+/// How much more leaf, and more protein in it, a kind that wants rich soil (hungry 1) carries on
+/// the richest ground nutrients given back can make.
+const RICH_MORE_LEAF: f64 = 0.5;
+const RICH_MORE_PROTEIN: f64 = 0.4;
+/// Share of the nutrients given back that plants take up or rain washes out in a year.
+const RICH_LOST_PER_YEAR: f64 = 0.4;
+/// Nitrogen in plant dry matter, and the share of a burnt plant's nutrients its ash keeps
+/// (fire sends most of the nitrogen up as smoke; the phosphorus and the bases stay).
+const PLANT_N: f64 = 0.012;
+const ASH_KEEPS: f64 = 0.2;
 /// Water in the root zone (share of what it holds) at which any plant grows at its full pace.
 const WATER_FOR_FULL_GROWTH: f64 = 0.4;
 /// Share of bush and tree seedlings a full, dry sward keeps from taking.
@@ -1409,6 +1424,13 @@ pub struct Plants {
     pub leafing: [u8; KINDS],
     /// Whether each kind's leaves are turning and falling now (autumn).
     pub turning: [bool; KINDS],
+    /// Nutrients given back to the soil and not yet taken up or washed out, g of nitrogen per
+    /// m²: dung and urine, rotted carcasses, the ash of burnt plants. They feed the soil on top
+    /// of what its rock and humus give.
+    pub rich: Vec<f32>,
+    /// Share of what is given back that reaches the soil (a game may push it; 1 is the world's
+    /// own).
+    pub returns: f32,
 }
 
 impl Plants {
@@ -1465,7 +1487,23 @@ impl Plants {
         for t in self.turning {
             h.u8(t as u8);
         }
+        for v in &self.rich {
+            h.u32(v.to_bits());
+        }
         h.u32(self.days);
+    }
+
+    /// Give `g_m2` grams of nitrogen per m² back to the soil of cell `i` (dung, a rotted
+    /// carcass, ash).
+    pub fn enrich(&mut self, i: usize, g_m2: f64) {
+        if let Some(r) = self.rich.get_mut(i) {
+            *r += (g_m2 * self.returns as f64) as f32;
+        }
+    }
+
+    /// What the nutrients given back add to cell `i`'s soil, fertility points (0..=255 scale).
+    pub fn rich_points(&self, i: usize) -> f64 {
+        (self.rich[i] as f64 * POINTS_PER_G_N).min(RICH_POINTS_MOST)
     }
 }
 
@@ -1713,6 +1751,8 @@ impl Plants {
             leafing: [255; KINDS],
             turning: [false; KINDS],
             water_sum: vec![0; n],
+            rich: vec![0.0; n],
+            returns: 1.0,
         }
     }
 
@@ -1796,6 +1836,11 @@ impl Plants {
                 }
             });
 
+        // What was given back is taken up by roots or washed out.
+        let keep = (1.0 - RICH_LOST_PER_YEAR * day.days as f64 / DAYS_PER_YEAR as f64) as f32;
+        for r in self.rich.iter_mut() {
+            *r *= keep;
+        }
         let mut changed = false;
         if let Some(burn) = burnt {
             changed |= self.burn(burn);
@@ -1829,7 +1874,12 @@ impl Plants {
                     1.0
                 };
                 let c = &mut self.cover[k as usize][i];
-                *c = (*c as f64 * t.survives_fire * grown) as u16;
+                let before = *c as f64;
+                *c = (before * t.survives_fire * grown) as u16;
+                // What burnt leaves its ash.
+                let burnt_kg = (before - *c as f64) / FULL as f64 * t.kg_m2 * t.burns;
+                self.rich[i] +=
+                    (burnt_kg * 1000.0 * PLANT_N * ASH_KEEPS * self.returns as f64) as f32;
                 // Trees live through it in their bark; the rest come back from the roots.
                 if k.traits().layer != Layer::Canopy {
                     self.age[k as usize][i] = 0;
@@ -1878,6 +1928,7 @@ impl Plants {
             .collect();
         let full = FULL as f64;
         let leafing = self.leafing;
+        let back: Vec<f64> = (0..n).map(|i| self.rich_points(i)).collect();
         let base = rng.next_u64();
         let cov = |b: &Band, k: Kind, j: usize| b.cover[k as usize][j] as f64 / full;
         self.bands().into_par_iter().for_each(|mut b| {
@@ -1927,7 +1978,7 @@ impl Plants {
                     // Fresh ash smothers what is short enough to be buried; once it weathers, it
                     // feeds the soil.
                     let buried = (ash_mm / t.layer.buried_by_mm()).clamp(0.0, 1.0);
-                    let vigor = if buried > 0.0 || ash_rich > 0.0 {
+                    let vigor = if buried > 0.0 || ash_rich > 0.0 || back[i] > 0.0 {
                         let mut vigor = Stat::new(home * lit * warm);
                         if buried > 0.0 {
                             vigor.push("buried by ash", Op::Times(1.0 - buried));
@@ -1937,6 +1988,11 @@ impl Plants {
                                 "weathered ash",
                                 Op::Times(richer(t.hungry, s.fertility[i], ash_rich)),
                             );
+                        }
+                        if back[i] > 0.0 {
+                            // Dung, carcasses and the ash of fires, on top of the soil's own.
+                            let soil = (s.fertility[i] as f64 + ash_rich).min(255.0) as u8;
+                            vigor.push("given back", Op::Times(richer(t.hungry, soil, back[i])));
                         }
                         vigor.value()
                     } else {
@@ -2176,13 +2232,18 @@ impl Plants {
         let green = self.green(k, i);
         // Leafless trees and bushes have only twigs left; cured grass still stands.
         let on = if t.cures { 1.0 } else { 0.15 + 0.85 * green };
+        // On ground made rich by dung and carcasses the hungry kinds grow lush and rich in
+        // protein: the grazing lawns herds come back to (McNaughton 1984; Augustine 2003).
+        let lush = t.hungry * self.rich_points(i) / RICH_POINTS_MOST;
         let kg = self.get(k, i) as f64 / FULL as f64
             * t.kg_m2
+            * (1.0 + RICH_MORE_LEAF * lush)
             * t.forage.taste
             * on
             * self.within_reach(k, i, reach_m);
         let f = &t.forage;
-        let protein = f.protein.1 + (f.protein.0 - f.protein.1) * green;
+        let protein =
+            (f.protein.1 + (f.protein.0 - f.protein.1) * green) * (1.0 + RICH_MORE_PROTEIN * lush);
         let digest = f.digest.1 + (f.digest.0 - f.digest.1) * green;
         (kg, protein, digest)
     }
@@ -2640,6 +2701,52 @@ mod tests {
         let buried = grass(&s);
         assert!(buried * 10 < before * 8, "{before} -> {buried}");
         assert!(richer(0.7, 100, 20.0) > 1.05 && richer(0.7, 100, 0.0) == 1.0);
+    }
+
+    #[test]
+    fn what_is_given_back_makes_lush_grazing_and_wears_off() {
+        // Two copies of one world; in one, a patch gets the dung and bones of a herd's resting
+        // place and a carcass (20 g of nitrogen per m²).
+        let mut fed = rift(3, 30);
+        let mut bare = rift(3, 30);
+        let n = fed.world().resource::<Land>().size();
+        let patch: Vec<usize> = (n / 2 - 6..n / 2 + 6)
+            .flat_map(|y| (n / 2 - 6..n / 2 + 6).map(move |x| y * n + x))
+            .collect();
+        {
+            let mut p = fed.world_mut().resource_mut::<Plants>();
+            for &i in &patch {
+                p.enrich(i, 20.0);
+            }
+        }
+        let start: f64 = patch
+            .iter()
+            .map(|&i| fed.world().resource::<Plants>().rich[i] as f64)
+            .sum();
+        let grazing = |s: &Sim<NoGame>| -> f64 {
+            let p = s.world().resource::<Plants>();
+            patch
+                .iter()
+                .map(|&i| p.food(i, Mouth::Graze, 0.0).kg_m2)
+                .sum()
+        };
+        for _ in 0..DAYS_PER_YEAR {
+            fed.step();
+            bare.step();
+        }
+        let (a, b) = (grazing(&fed), grazing(&bare));
+        assert!(a > b * 1.05, "fed {a:.2} against {b:.2}");
+        for _ in 0..DAYS_PER_YEAR * 4 {
+            fed.step();
+        }
+        let left: f64 = patch
+            .iter()
+            .map(|&i| fed.world().resource::<Plants>().rich[i] as f64)
+            .sum();
+        assert!(
+            left < start * 0.2,
+            "{left:.0} of {start:.0} still there after five years"
+        );
     }
 
     /// Share of the ground layer, over the whole map, that kinds passing `keep` make up.
