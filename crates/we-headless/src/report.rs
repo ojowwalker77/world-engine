@@ -25,6 +25,7 @@ use we_world::life::plants::{self, FULL, Layer, Mouth, Plants};
 use we_world::life::tally::What;
 use we_world::weather::{Calendar, DAYS_PER_MONTH, DAYS_PER_YEAR, Weather};
 
+use crate::emergence::{self, Finding, Watch};
 use crate::health::{self, Check};
 use crate::map;
 
@@ -152,6 +153,8 @@ pub struct Report {
     pub final_animals: Vec<u32>,
     /// Links taken out of the world for this run (`--cut`), to compare with a whole run.
     pub cut: Vec<String>,
+    /// Things nobody wrote: patterns real savannas show, and whether this run made them.
+    pub emergence: Vec<Finding>,
 }
 
 /// Run `sim` for `years` years and record it. The sim must have land, weather, plants and animals.
@@ -221,15 +224,31 @@ pub fn run(sim: &mut Sim<NoGame>, years: u32, land_name: &str) -> (Report, Vec<u
         warnings: Vec::new(),
         final_animals: Vec::new(),
         cut: Vec::new(),
+        emergence: Vec::new(),
+    };
+    let mut watch = {
+        let world = sim.world();
+        Watch::new(
+            world.resource::<Land>(),
+            world.resource::<Plants>(),
+            &cells,
+            &rainfed,
+            &on_mound,
+            &around_mound,
+        )
     };
 
     let mut month = Month::default();
     let mut animal_days = [0.0; animals::SPECIES];
     for day in 0..years * DAYS_PER_YEAR {
-        sim.run(per_day);
+        for _ in 0..per_day {
+            sim.run(1);
+            watch.hour(sim.world().resource::<Animals>());
+        }
         let world = sim.world();
         let w = world.resource::<Weather>();
         let h = world.resource::<Animals>();
+        watch.day(w, h, w.month as usize % 12);
         month.rain_mm += w.rain as f64 / 10.0;
         month.temp_c += w.temperature as f64 / 10.0 / DAYS_PER_MONTH as f64;
         month.drought_days += w.drought as u32;
@@ -304,6 +323,12 @@ pub fn run(sim: &mut Sim<NoGame>, years: u32, land_name: &str) -> (Report, Vec<u
                 .map(|d| d / DAYS_PER_MONTH as f64)
                 .collect();
             animal_days.iter_mut().for_each(|d| *d = 0.0);
+            // Dry months: under a third of the month's share of the year's rain.
+            let dry = month.rain_mm < climate_rain / 12.0 / 3.0;
+            watch.month(p, m, dry);
+            if (day + 1) % DAYS_PER_YEAR == 0 {
+                watch.year(p);
+            }
             report.months.push(std::mem::take(&mut month));
         }
     }
@@ -313,6 +338,7 @@ pub fn run(sim: &mut Sim<NoGame>, years: u32, land_name: &str) -> (Report, Vec<u
         report.final_animals = animals::ALL_SPECIES.iter().map(|&s| h.animals(s)).collect();
     }
     report.warnings = warnings(&report);
+    report.emergence = watch.findings(sim.world().resource::<Plants>());
     let end_map = plants_map(sim);
     (report, start_map, end_map)
 }
@@ -655,7 +681,8 @@ pub fn json(r: &Report) -> String {
             json_str(&w.text)
         );
     }
-    s.push_str("]}\n");
+    let _ = write!(s, "],\"emergence\":{}", emergence::json(&r.emergence));
+    s.push_str("}\n");
     s
 }
 
@@ -708,6 +735,7 @@ pub fn markdown(r: &Report) -> String {
     for c in health::checks(r) {
         let _ = writeln!(s, "- {}", check_line(&c));
     }
+    s.push_str(&emergence::markdown(&r.emergence));
     let _ = writeln!(
         s,
         "\n## Plants (cover, % of the land: year 1, middle, last year)\n"
@@ -1088,6 +1116,7 @@ table {{ border-collapse:collapse; font-size:13px; }} td, th {{ padding:2px 12px
         );
     }
     s.push_str("</table>");
+    s.push_str(&emergence::html(&r.emergence, esc));
     s.push_str("<h2>Plants</h2><p class=\"note\">Cover of each kind, percent of the land, at the end of each month.</p><div class=\"grid3\">");
     for (k, kind) in plants::ALL.iter().enumerate() {
         let t = kind.traits();
@@ -1274,6 +1303,7 @@ pub fn write(dir: &str, r: &Report, start: &[u8], end: &[u8]) -> std::io::Result
     std::fs::write(d.join("index.html"), html(r))?;
     std::fs::write(d.join("report.md"), markdown(r))?;
     std::fs::write(d.join("data.json"), json(r))?;
+    std::fs::write(d.join("emergence.json"), emergence::json(&r.emergence))?;
     std::fs::write(d.join("plants-start.png"), start)?;
     std::fs::write(d.join("plants-end.png"), end)?;
     Ok(())

@@ -36,6 +36,7 @@ use we_world::life::animals::{self, AnimalBias, Animals, AnimalsPlugin};
 use we_world::life::plants::{self, Plants, PlantsConfig, PlantsPlugin};
 use we_world::weather::{Weather, WeatherBias, WeatherPlugin};
 
+mod emergence;
 mod health;
 mod map;
 mod report;
