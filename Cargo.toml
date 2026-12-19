@@ -9,7 +9,7 @@ default-members = ["crates/we-core", "crates/we-genes", "crates/we-world", "crat
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.94"
-license = "UNLICENSED"
+license = "MIT"
 publish = false
 
 [workspace.dependencies]
