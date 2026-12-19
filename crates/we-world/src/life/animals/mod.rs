@@ -21,6 +21,7 @@
 //! Same determinism rule as the rest of the world: one seeded stream, fixed order. Bodies are
 //! kept in `f32` using only `+ - * /` and `sqrt`, which round the same on every machine.
 
+pub mod fields;
 pub mod senses;
 pub mod species;
 
@@ -32,6 +33,7 @@ use crate::land::water::kind as water;
 use crate::life::plants::{self, ALL, FULL, Kind, Layer, Plants};
 use crate::life::tally::{Tally, What};
 use crate::weather::{Calendar, Fuel, Weather};
+use fields::Fields;
 use senses::{Percept, Senses, Thing};
 use std::collections::VecDeque;
 use we_core::prelude::*;
@@ -134,6 +136,8 @@ const KILLED_BY: [&str; SPECIES] = [
     "killed by jackal",
     "killed by baboon",
     "killed by vulture",
+    "killed by flamingo",
+    "killed by crocodile",
 ];
 const FOUGHT: [&str; SPECIES] = [
     "fought zebra",
@@ -153,6 +157,8 @@ const FOUGHT: [&str; SPECIES] = [
     "fought jackal",
     "fought baboon",
     "fought vulture",
+    "fought flamingo",
+    "fought crocodile",
 ];
 
 /// One animal.
@@ -225,7 +231,7 @@ impl Animal {
         let t = self.traits();
         let room = t.store_days as f32 - self.energy;
         // Plant-eaters top up all day; meat-eaters gorge and then can go days.
-        let span = if t.meat >= 0.5 {
+        let span = if t.flesh() >= 0.5 {
             t.gut_days as f32
         } else {
             1.0
@@ -452,6 +458,8 @@ pub struct Animals {
     pub died: [u32; SPECIES],
     pub came: [u32; SPECIES],
     pub went: [u32; SPECIES],
+    /// Algae, fish and termites, kept per cell.
+    pub fields: Fields,
 }
 
 impl Animals {
@@ -552,6 +560,7 @@ impl Animals {
         h.u32(self.next_animal);
         h.u32(self.next_group);
         h.u32(self.month);
+        self.fields.hash_into(h);
     }
 }
 
@@ -671,18 +680,34 @@ fn browse_share(t: &Traits, p: &Plants, i: usize) -> f64 {
     t.browse.0 + (t.browse.1 - t.browse.0) * dry
 }
 
-/// How good cell `i` is to feed on for kind `t`, 0..1.
-fn food(t: &Traits, p: &Plants, i: usize) -> f64 {
+/// How good cell `i` is to feed on for kind `t`, 0..1: plants, small things in cover (and
+/// termites under it), fish and algae in the water.
+fn food(t: &Traits, p: &Plants, f: &Fields, i: usize) -> f64 {
     let b = browse_share(t, p, i);
     let plant = (1.0 - b) * grass_here(p, i) * grass_quality(t, p, i) + b * browse_here(p, i, t);
     let found = if t.forage > 0.0 {
-        cover_to_search(p, i)
+        (cover_to_search(p, i) + 0.5 * f.termites[i] as f64).min(1.0)
     } else {
         0.0
     };
-    let plant_share = (1.0 - t.forage - t.meat).max(0.0);
-    (plant_share * plant + t.forage * found) / (plant_share + t.forage).max(1e-6)
+    let fish = if t.fish > 0.0 {
+        (f.fish[i] as f64 / FISH_RICH).min(1.0)
+    } else {
+        0.0
+    };
+    let algae = if t.algae > 0.0 {
+        (fields::bloom(f.algae[i]) as f64 / ALGAE_RICH).min(1.0)
+    } else {
+        0.0
+    };
+    let plant_share = t.plant_share();
+    (plant_share * plant + t.forage * found + t.fish * fish + t.algae * algae)
+        / (plant_share + t.forage + t.fish + t.algae).max(1e-6)
 }
+
+/// Fish and algae a cell holds when it is good to feed on, kg per m².
+const FISH_RICH: f64 = 0.01;
+const ALGAE_RICH: f64 = 0.02;
 
 /// What dry grass is worth to a kind against green, 0..1.
 fn grass_quality(t: &Traits, p: &Plants, i: usize) -> f64 {
@@ -740,6 +765,7 @@ impl Plugin for AnimalsPlugin {
         );
         let mut animals = Animals {
             month: u32::MAX,
+            fields: Fields::settled(land),
             ..Animals::default()
         };
         regional(&mut animals, land);
@@ -784,6 +810,31 @@ fn regional(animals: &mut Animals, land: &Land) {
         animals.regional[s as usize] = kg_km2 / t.kg * km * km;
     }
 }
+
+/// Crocodiles and flamingos the land's own water carries: crocodiles by the deep water that
+/// holds fish (a fed lake keeps about one to three hectares of it), flamingos by the algae
+/// they can crop off the standing crop each day (a lesser flamingo eats about 70 g a day).
+fn water_regional(a: &mut Animals, h: &Hour) {
+    let area = (h.cell_m * h.cell_m) as f64;
+    let mut deep_ha = 0.0;
+    let mut algae_kg = 0.0;
+    for i in 0..h.n * h.n {
+        if h.land.water.level[i][h.month] >= Species::Crocodile.traits().pool_cm
+            && a.fields.fish[i] > 0.0
+        {
+            deep_ha += area / 10_000.0;
+        }
+        algae_kg += fields::bloom(a.fields.algae[i]) as f64 * area;
+    }
+    a.regional[Species::Crocodile as usize] = deep_ha * CROCODILES_PER_HA;
+    let f = Species::Flamingo.traits();
+    a.regional[Species::Flamingo as usize] = algae_kg * ALGAE_CROPPED / (f.kg * f.eats_share);
+}
+
+/// Crocodiles a hectare of deep fish water carries.
+const CROCODILES_PER_HA: f64 = 0.4;
+/// Share of the standing algae the flamingos take in a day without running it down.
+const ALGAE_CROPPED: f64 = 0.05;
 
 /// Work out the month's ways to water, pools, roosts and off the land.
 fn refresh(a: &mut Animals, land: &Land, p: &Plants, month: u32) {
@@ -859,7 +910,7 @@ impl Hour<'_> {
 }
 
 /// An edge cell a group can come in on: for plant-eaters the best fed of a few tried.
-fn entry(h: &Hour, p: &Plants, s: Species, rng: &mut Rng) -> Option<usize> {
+fn entry(h: &Hour, p: &Plants, f: &Fields, s: Species, rng: &mut Rng) -> Option<usize> {
     let n = h.n as u32;
     let mut best: Option<(f64, usize)> = None;
     for _ in 0..8 {
@@ -873,9 +924,9 @@ fn entry(h: &Hour, p: &Plants, s: Species, rng: &mut Rng) -> Option<usize> {
         if !walkable(h.land, s, i, h.month) || h.land.water.level[i][h.month] >= WADE_CM {
             continue;
         }
-        let f = food(s.traits(), p, i);
-        if best.is_none_or(|(b, _)| f > b) {
-            best = Some((f, i));
+        let v = food(s.traits(), p, f, i);
+        if best.is_none_or(|(b, _)| v > b) {
+            best = Some((v, i));
         }
     }
     best.map(|(_, i)| i)
@@ -1114,7 +1165,14 @@ fn place(h: &Hour, g: &Group, a: &mut Animal, members: usize, hour: u32) {
 
 /// An animal eats plants for an hour where it stands: grass cropped, leaves stripped and shoots
 /// browsed back, small things found in cover. Returns days of food gained.
-fn graze(h: &Hour, p: &mut Plants, a: &Animal, efficiency: f32, touched: &mut Vec<usize>) -> f32 {
+fn graze(
+    h: &Hour,
+    p: &mut Plants,
+    f: &mut Fields,
+    a: &Animal,
+    efficiency: f32,
+    touched: &mut Vec<usize>,
+) -> f32 {
     let t = a.traits();
     let i = h.cell(a.x, a.y);
     let room = (t.store_days as f32 - a.energy).max(0.0);
@@ -1128,7 +1186,8 @@ fn graze(h: &Hour, p: &mut Plants, a: &Animal, efficiency: f32, touched: &mut Ve
     let area = (h.cell_m * h.cell_m) as f64;
     let plant = plant_share(t);
     let mut gained = 0.0f64;
-    let want_plant_kg = want_days as f64 * daily * plant / (plant + t.forage).max(1e-6);
+    let all = (plant + t.forage + t.fish + t.algae).max(1e-6);
+    let want_plant_kg = want_days as f64 * daily * plant / all;
     if want_plant_kg > 0.0 {
         let b = browse_share(t, p, i);
         // Grass.
@@ -1158,9 +1217,26 @@ fn graze(h: &Hour, p: &mut Plants, a: &Animal, efficiency: f32, touched: &mut Ve
         touched.push(i);
     }
     // Insects, seeds, roots, mice: found in cover, not counted against the plants.
+    // Termites dug out of their mounds count with them.
     if t.forage > 0.0 {
-        let want = want_days as f64 * daily * t.forage / (plant + t.forage).max(1e-6);
-        gained += want * cover_to_search(p, i);
+        let want = want_days as f64 * daily * t.forage / all;
+        gained += want * (cover_to_search(p, i) + 0.5 * f.termites[i] as f64).min(1.0);
+    }
+    // Fish come out of the water's own stock; flamingos filter only the bloom of salt water,
+    // not the thin green of fresh.
+    let fish = f.fish[i];
+    let bloom = fields::bloom(f.algae[i]);
+    if t.fish > 0.0 && fish > 0.0 {
+        let want = want_days as f64 * daily * t.fish / all;
+        let take = want.min(fish as f64 * area * MOST_TAKEN);
+        f.fish[i] -= (take / area) as f32;
+        gained += take;
+    }
+    if t.algae > 0.0 && bloom > 0.0 {
+        let want = want_days as f64 * daily * t.algae / all;
+        let take = want.min(bloom as f64 * area * MOST_TAKEN);
+        f.algae[i] -= (take / area) as f32;
+        gained += take;
     }
     (gained / daily) as f32
 }
@@ -1246,6 +1322,8 @@ pub(crate) fn live(
             a.yesterday_events = std::mem::take(&mut a.events);
             a.yesterday_spots = std::mem::take(&mut a.spots);
             a.yesterday_carcass_spots = std::mem::take(&mut a.carcass_spots);
+            touched.extend(fields::day(&mut a.fields, &land, &weather, p, m, rng));
+            water_regional(a, &h);
             arrivals(a, &h, p, bias.arrivals, rng);
             daily(a, &h, rng);
         }
@@ -1265,21 +1343,52 @@ fn arrivals(a: &mut Animals, h: &Hour, p: &Plants, bias: i32, rng: &mut Rng) {
     let has_water = a.to_water.contains(&0);
     let has_pool = a.to_pool.contains(&0);
     for s in ALL_SPECIES {
-        if s.flies() {
+        if s.soars() {
             continue;
         }
         let odds = arrival_odds(a, s, h.wet_month, has_water, has_pool, bias);
         if odds == 0 || rng.below(1_000_000) >= odds {
             continue;
         }
-        let Some(cell) = entry(h, p, s, rng) else {
-            continue;
-        };
         let t = s.traits();
         let count = t.group.0 + rng.below((t.group.1 - t.group.0 + 1) as u32) as u16;
+        if s.flies() {
+            // Water birds fly in over the edge nearest the water richest in their food.
+            let Some(goal) = richest_water(&a.fields, h, t) else {
+                continue;
+            };
+            let (x, y) = h.centre(goal);
+            let side = h.side_m();
+            let (ex, ey) = [(0.0, y), (side - 0.1, y), (x, 0.0), (x, side - 0.1)]
+                .into_iter()
+                .min_by(|a, b| {
+                    let da = (a.0 - x).abs() + (a.1 - y).abs();
+                    let db = (b.0 - x).abs() + (b.1 - y).abs();
+                    da.total_cmp(&db)
+                })
+                .unwrap();
+            arrive(a, h, s, ex, ey, count, rng);
+            a.groups.last_mut().unwrap().goal = Some((x, y));
+            continue;
+        }
+        let Some(cell) = entry(h, p, &a.fields, s, rng) else {
+            continue;
+        };
         let (x, y) = h.centre(cell);
         arrive(a, h, s, x, y, count, rng);
     }
+}
+
+/// The water cell holding the most of what a water bird eats, if any holds enough.
+fn richest_water(f: &Fields, h: &Hour, t: &Traits) -> Option<usize> {
+    let mut best: Option<(f32, usize)> = None;
+    for i in 0..h.n * h.n {
+        let v = fields::bloom(f.algae[i]) * t.algae as f32 + f.fish[i] * t.fish as f32;
+        if v > 0.0 && best.is_none_or(|(b, _)| v > b) {
+            best = Some((v, i));
+        }
+    }
+    best.filter(|&(v, _)| v as f64 >= ALGAE_RICH * 0.1).map(|(_, i)| i)
 }
 
 /// Once a day: ageing, carrying, births, death of age.
@@ -1585,7 +1694,7 @@ fn step(a: &mut Animals, h: &Hour, p: &mut Plants, rng: &mut Rng, touched: &mut 
             decide(g, t, &need, active, temp, to_water, carcass)
         };
         // Birds circle over the land until they find food or the day's warm air fails.
-        if s.flies() && !matches!(doing, Doing::Eating | Doing::Leaving) {
+        if s.soars() && !matches!(doing, Doing::Eating | Doing::Leaving) {
             doing = if g.hours >= g.stay_hours || h.hour >= 17 {
                 Doing::Leaving
             } else {
@@ -1655,21 +1764,36 @@ fn step(a: &mut Animals, h: &Hour, p: &mut Plants, rng: &mut Rng, touched: &mut 
                     if a.to_roost[h.cell(g.x, g.y)] > 0 {
                         g.doing = Doing::Walking;
                     }
-                } else if temp > t.heat_c as f32 {
+                } else if temp > t.heat_c as f32 && !t.aquatic {
+                    // (Crocodiles cool off in the water they lie in.)
                     let goal = *g.goal.get_or_insert_with(|| shade(h, p, gx, gy, rng));
                     if !go_toward(h, g, goal, walk_m * 0.3) {
                         g.doing = Doing::Walking;
                     }
                 }
             }
+            Doing::Feeding if t.aquatic && a.to_pool[here] > 0 => {
+                // Out of the water: back to it first.
+                go_down(h, g, &a.to_pool, walk_m);
+            }
             Doing::Feeding => {
                 let at = g
                     .goal
                     .is_none_or(|(x, y)| (x - gx).abs() + (y - gy).abs() < h.cell_m);
                 if at || g.hours.is_multiple_of(4) {
-                    g.goal = Some(pasture(h, p, t, gx, gy, &a.to_water, g.fear, g.threat, rng));
+                    g.goal = Some(pasture(h, p, &a.fields, t, gx, gy, &a.to_water, g.fear, g.threat, rng));
                 }
-                let drift = (walk_m * 0.04).max(h.cell_m * 2.0);
+                let mut drift = (walk_m * 0.04).max(h.cell_m * 2.0);
+                // Water birds with nothing near fly to the richest water.
+                if s.flies() {
+                    let goal = g.goal.unwrap();
+                    if food(t, p, &a.fields, h.cell(goal.0, goal.1)) < 0.05
+                        && let Some(w) = richest_water(&a.fields, h, t)
+                    {
+                        g.goal = Some(h.centre(w));
+                        drift = walk_m;
+                    }
+                }
                 go_toward(h, g, g.goal.unwrap(), drift);
             }
             Doing::Hunting | Doing::Stalking | Doing::Chasing => {
@@ -1722,7 +1846,7 @@ fn step(a: &mut Animals, h: &Hour, p: &mut Plants, rng: &mut Rng, touched: &mut 
             match d {
                 Doing::Feeding if !an.suckling() => {
                     let vigil = 0.3 / (count as f32).sqrt() + 0.3 * fear[gi];
-                    let got = graze(h, p, an, 1.0 - vigil.min(0.8), touched);
+                    let got = graze(h, p, &mut a.fields, an, 1.0 - vigil.min(0.8), touched);
                     an.energy += got;
                     an.water += water_from(t, p, i, got);
                 }
@@ -1942,7 +2066,7 @@ fn decide(
         // No water here: go and find it elsewhere.
         return Doing::Leaving;
     }
-    let plants = plant_share(t) + t.forage > 0.0;
+    let plants = plant_share(t) + t.forage + t.fish + t.algae > 0.0;
     if plants {
         let when = if active { 1.0 } else { 0.5 };
         consider(
@@ -1958,7 +2082,7 @@ fn decide(
             g.target = Target::Carcass(id);
         }
     }
-    if t.hunt != Hunt::None && t.meat >= 0.5 && active && need.hunger >= 0.4 {
+    if t.hunt != Hunt::None && t.flesh() >= 0.5 && active && need.hunger >= 0.4 {
         let keep = matches!(g.doing, Doing::Stalking | Doing::Chasing)
             && matches!(g.target, Target::Animal(_));
         consider(
@@ -1980,6 +2104,7 @@ fn decide(
 fn pasture(
     h: &Hour,
     p: &Plants,
+    f: &Fields,
     t: &Traits,
     x: f32,
     y: f32,
@@ -1991,16 +2116,16 @@ fn pasture(
     let i = h.cell(x, y);
     let r = ((t.walk_kmh * 1000.0 * 0.15) as f32 / h.cell_m).max(3.0) as i32;
     let score = |j: usize| {
-        let mut f = food(t, p, j) as f32;
+        let mut v = food(t, p, f, j) as f32;
         if t.drink_days <= 2.0 && to_water[j] != u16::MAX {
-            f -= to_water[j].min(1000) as f32 * h.cell_m / 20_000.0;
+            v -= to_water[j].min(1000) as f32 * h.cell_m / 20_000.0;
         }
         if fear > 0.1 {
             let (cx, cy) = h.centre(j);
             let d = ((cx - threat.0).powi(2) + (cy - threat.1).powi(2)).sqrt();
-            f -= fear * (300.0 - d).max(0.0) / 300.0;
+            v -= fear * (300.0 - d).max(0.0) / 300.0;
         }
-        f
+        v
     };
     let mut best = (score(i), i);
     for _ in 0..12 {
@@ -2011,7 +2136,14 @@ fn pasture(
             continue;
         }
         let j = cy as usize * h.n + cx as usize;
-        if !walkable(h.land, Species::Zebra, j, h.month) {
+        let ok = if t.brain == Brain::Bird {
+            true
+        } else if t.aquatic {
+            h.land.water.level[j][h.month] >= fields::FISH_DEPTH_CM
+        } else {
+            walkable(h.land, Species::Zebra, j, h.month)
+        };
+        if !ok {
             continue;
         }
         let f = score(j);
@@ -2076,7 +2208,9 @@ fn hunt_step(
                 Thing::Animal(id) => find(id).map(|a| (q, a)),
                 _ => None,
             })
-            .filter(|(_, a)| !a.species.is_hunter() && !a.species.flies())
+            .filter(|(_, a)| !a.species.is_hunter() && !a.species.soars())
+            // A hunter of the water takes only what comes to the water's edge.
+            .filter(|(_, a)| !t.aquatic || at_water(h, h.cell(a.x, a.y)))
             .filter(|(_, a)| {
                 let kg = a.mass();
                 kg >= t.prey_kg.0 && kg <= t.prey_kg.1
@@ -2099,9 +2233,14 @@ fn hunt_step(
             .map(|(_, q)| *q)
     });
     let Some(q) = pick else {
-        // Nothing sensed: roam.
         g.target = Target::None;
         g.doing = Doing::Hunting;
+        // A hunter of the water lies still and waits, taking fish meanwhile.
+        if t.aquatic {
+            g.doing = Doing::Feeding;
+            return None;
+        }
+        // Nothing sensed: roam.
         let side = h.side_m();
         let goal = *g
             .goal
@@ -2132,6 +2271,12 @@ fn hunt_step(
     g.doing = Doing::Chasing;
     go_toward(h, g, (q.x, q.y), walk_m);
     Some(id)
+}
+
+/// Whether cell `i` is water or touches it: where a drinker stands.
+fn at_water(h: &Hour, i: usize) -> bool {
+    let wet = |j: usize| h.land.water.level[j][h.month] > 0;
+    wet(i) || Grid { n: h.n }.around(i).any(|(j, _)| wet(j))
 }
 
 /// A group of hunters makes its rush at `prey`. Whether it kills follows from the hunter's own

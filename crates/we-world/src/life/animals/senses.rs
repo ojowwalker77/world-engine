@@ -248,19 +248,32 @@ impl Senses<'_> {
             }
             let doing = self.animals.doing_of(a);
             let share = a.mass_share();
+            // A crocodile lying in deep water shows only its eyes and nostrils, makes no
+            // sound and gives little scent.
+            let t = a.species.traits();
+            let m = self.weather.month as usize % 12;
+            let under = t.aquatic && self.land.water.level[self.cell(a.x, a.y)][m] >= t.pool_cm;
+            let (kg, tall, loud, scent) = if under {
+                (a.mass() as f32 * 0.01, 0.1, 0.0, 0.3)
+            } else if a.species.soars() {
+                (a.mass() as f32, 50.0, loudness(a.species, doing, self.hour), 1.0)
+            } else {
+                (
+                    a.mass() as f32,
+                    profile_m(a.species, share, doing),
+                    loudness(a.species, doing, self.hour),
+                    1.0,
+                )
+            };
             sense(
                 Thing::Animal(a.id),
                 a.species,
                 a.x,
                 a.y,
-                a.mass() as f32,
-                if a.species.flies() {
-                    50.0
-                } else {
-                    profile_m(a.species, share, doing)
-                },
-                loudness(a.species, doing, self.hour),
-                1.0,
+                kg,
+                tall,
+                loud,
+                scent,
             );
         }
         for c in &self.animals.carcasses {
