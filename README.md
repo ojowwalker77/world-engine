@@ -4,6 +4,24 @@ Every balance report CI makes on main (`we-headless --report --check`), newest f
 Each run's numbers are one line of `runs.jsonl`; the report itself is kept under `runs/`
 whenever its numbers differ from the last one kept. Written by `scripts/sim_history.py`.
 
+## 2026-12-19 02:23 · a48de96 · Soil: dung, carcasses and ash give nutrients back; rich ground grows lush grazing (#71)
+
+Seed 3, rift floor, 20 years (0.4 years a second). Checks: 9 ok, 1 known failures. Warnings: 6.
+
+Changed since the run before:
+
+- checks: rain 103 → 92, drought 12.3 → 21, lightning 4.39 → 4.22, fire 3.71 → 1.03, woody cover 59.7 → 56.4, plant-eaters 84.8 → 92.3, life settles 2 → 6
+- plants: acacia 25.7 → 26.9, fever_tree 8.3 → 9.3, red_oat_grass 0.9 → 1, guinea_grass 2.9 → 2.6, sedge 4.6 → 4.7, croton 2.3 → 2.8, toothbrush_bush 22 → 28.1, raisin_bush 2.9 → 3.3, whistling_thorn 0.2 → 0.3, commiphora 0.6 → 0.7, candelabra 18.4 → 17.3, doum_palm 2.3 → 2.6, desert_date 8.2 → 9
+- animals: impala 0.97 → 0.86, baboon 0.53 → 0.66
+- warnings 2 → 6
+
+Numbers:
+
+- checks: rain 92, drought 21, lightning 4.22, fire 1.03, woody cover 56.4, grass 0.197, plant-eaters 92.3, animal budget 0, food budget 0, life settles 6 (known)
+- plants, % of the land in the last year: grass 0.0, reed 11.0, shrub 0.0, oak 0.0, willow 0.0, acacia 26.9, fever_tree 9.3, red_oat_grass 1.0, star_grass 0.1, guinea_grass 2.6, wire_grass 23.1, salt_grass 4.2, sedge 4.7, papyrus 0.4, sodom_apple 0.0, leleshwa 0.0, croton 2.8, toothbrush_bush 28.1, raisin_bush 3.3, aloe 0.0, sansevieria 0.5, whistling_thorn 0.3, commiphora 0.7, candelabra 17.3, doum_palm 2.6, sycamore_fig 2.4, desert_date 9.0
+- animals on the land, mean: zebra 0.4, wildebeest 0.87, buffalo 0.22, gazelle 0.56, impala 0.86, giraffe 0.05, warthog 0.23, elephant 0.06, hippo 0.08, lion 0.04, leopard 0.02, cheetah 0.01, wild dog 0.0, hyena 0.13, jackal 0.1, baboon 0.66, vulture 0.0, flamingo 0.0, crocodile 0.02
+- report: [runs/2026-12-19-a48de96](runs/2026-12-19-a48de96/report.md), [CI run](https://github.com/ojowwalker77/world-engine/actions/runs/50431294705)
+
 ## 2026-12-19 02:09 · 7129f37 · Plants: the world opens settled under the rules it lives by; water pays for growth (#69)
 
 Seed 3, rift floor, 20 years (0.4 years a second). Checks: 9 ok, 1 known failures. Warnings: 2.
