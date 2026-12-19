@@ -32,9 +32,9 @@ use std::time::Instant;
 use we_core::prelude::*;
 use we_world::drift::Drift;
 use we_world::land::{Land, LandConfig, LandPlugin};
-use we_world::life::animals::{self, Animals, AnimalsPlugin};
+use we_world::life::animals::{self, AnimalBias, Animals, AnimalsPlugin};
 use we_world::life::plants::{self, Plants, PlantsConfig, PlantsPlugin};
-use we_world::weather::{Weather, WeatherPlugin};
+use we_world::weather::{Weather, WeatherBias, WeatherPlugin};
 
 mod health;
 mod map;
@@ -59,6 +59,7 @@ struct Args {
     sound: Option<String>,
     report: Option<String>,
     years: u32,
+    cut: Vec<String>,
     check: bool,
     seeds: Option<(u64, u64)>,
     survey: Option<String>,
@@ -83,6 +84,7 @@ fn parse() -> Result<Args, String> {
         sound: None,
         report: None,
         years: 30,
+        cut: Vec::new(),
         check: false,
         seeds: None,
         survey: None,
@@ -120,16 +122,52 @@ fn parse() -> Result<Args, String> {
             }
             "--survey" => a.survey = Some(val()?),
             "--jobs" => a.jobs = val()?.parse().map_err(|e| format!("--jobs: {e}"))?,
+            "--cut" => {
+                let c = val()?;
+                if !CUTS.contains(&c.as_str()) {
+                    return Err(format!("--cut: one of {}", CUTS.join(", ")));
+                }
+                a.cut.push(c)
+            }
             "--years" => a.years = val()?.parse().map_err(|e| format!("--years: {e}"))?,
             "-h" | "--help" => {
                 return Err("usage: we-headless [--seed N] [--ticks N] [--drifters N] \
-                            [--land N] [--valley] [--rift] [--rift-floor] [--plants YEARS] [--latitude DEG] [--upstream HA] [--map DIR] [--record FILE] [--replay FILE] [--sound DIR] [--report DIR [--years N] [--check]] [--seeds A..B --survey DIR [--jobs N]]"
+                            [--land N] [--valley] [--rift] [--rift-floor] [--plants YEARS] [--latitude DEG] [--upstream HA] [--map DIR] [--record FILE] [--replay FILE] [--sound DIR] [--report DIR [--years N] [--check] [--cut animals|fire]..] [--seeds A..B --survey DIR [--jobs N]]"
                     .into());
             }
             other => return Err(format!("unknown argument {other}")),
         }
     }
+    if a.check && !a.cut.is_empty() {
+        return Err("--check judges the whole world; leave out --cut".into());
+    }
     Ok(a)
+}
+
+/// Links that `--cut` can take out of the world, to see what the world does without them: run
+/// the same seed with and without, and the difference is what that link does.
+const CUTS: [&str; 2] = ["animals", "fire"];
+
+/// Take the `cuts` out of `sim` from its first day on (the plants' spin-up keeps them).
+/// - animals: no group comes in over the edge, so nothing grazes, browses or hunts.
+/// - fire: fire never spreads, and no front comes in from beyond the map.
+fn cut(sim: &mut Sim<NoGame>, cuts: &[String]) {
+    let w = sim.world_mut();
+    for c in cuts {
+        match c.as_str() {
+            "animals" => {
+                if let Some(mut b) = w.get_resource_mut::<AnimalBias>() {
+                    b.arrivals = -1000;
+                }
+            }
+            "fire" => {
+                if let Some(mut b) = w.get_resource_mut::<WeatherBias>() {
+                    b.fire_spread = -1000;
+                }
+            }
+            _ => unreachable!("checked in parse"),
+        }
+    }
 }
 
 fn build(seed: u64, a: &Args) -> Sim<NoGame> {
@@ -167,11 +205,14 @@ fn build(seed: u64, a: &Args) -> Sim<NoGame> {
             })
             .add_plugin(AnimalsPlugin);
     }
-    b.add_plugin(Drift {
-        initial: a.drifters,
-        ..Default::default()
-    })
-    .build()
+    let mut sim = b
+        .add_plugin(Drift {
+            initial: a.drifters,
+            ..Default::default()
+        })
+        .build();
+    cut(&mut sim, &a.cut);
+    sim
 }
 
 fn main() -> ExitCode {
@@ -209,7 +250,8 @@ fn main() -> ExitCode {
         }
         let mut sim = build(args.seed, &args);
         let name = land_name(&args);
-        let (r, start, end) = report::run(&mut sim, args.years, name);
+        let (mut r, start, end) = report::run(&mut sim, args.years, name);
+        r.cut = args.cut.clone();
         if let Err(e) = report::write(dir, &r, &start, &end) {
             eprintln!("{dir}: {e}");
             return ExitCode::FAILURE;
