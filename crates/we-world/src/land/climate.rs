@@ -234,8 +234,15 @@ pub fn climate(land: &Land) -> Climate {
     }
     let rain = blur(g, &rain, (n / 40).max(1));
 
-    // Rain falls mostly in winter at these latitudes (Mediterranean), a bit less so inland.
-    let winter = (0.6 + 0.012 * lat).min(0.95);
+    // Rain falls mostly in winter in the subtropics' edge (Mediterranean, about 30-40°), a bit
+    // less so inland. Poleward of about 45° the westerlies' storms come all year: on a west
+    // coast at 60° (Bergen) a little over half the year's rain falls October to March, and
+    // inland (Oslo) a little under half, as summer showers take over.
+    let winter = if lat <= 40.0 {
+        (0.6 + 0.012 * lat).min(0.95)
+    } else {
+        0.95 - 0.4 * ((lat - 40.0) / 10.0).min(1.0)
+    };
 
     let mut out = Climate {
         temp: temp.iter().map(|&t| (t * 10.0).round() as i16).collect(),

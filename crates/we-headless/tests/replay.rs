@@ -304,4 +304,6 @@ fn golden_world_hash() {
 // hashed), and the grass to carry a season's leaf (hashed per cell): grown with the water,
 // cropped, burnt, weathering away when cured.
 // Then the grass leaf began to grow from the water each cell's soil takes in (hashed per cell).
-const GOLDEN: &str = "60bcfda48f8d63c3";
+// Then the northern kinds came (Scots pine, Norway spruce, birch, heather, bilberry, moss):
+// six more kinds of cover per cell (hashed), able to seed in wherever it is cool enough.
+const GOLDEN: &str = "57b0b8d069fdf7d1";

@@ -352,7 +352,7 @@ pub struct Stand {
 
 /// The plants of one recorded day, one byte per cell per field. Days in a row with the same
 /// plants share one.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PlantFrame {
     /// The whole ground layer (grasses, sedges, reeds, herbs), 0..=255.
     pub ground: Rle,
@@ -369,6 +369,21 @@ pub struct PlantFrame {
     /// Mean age of each kind's plants per cell, whole years (255 and more read as 255), by
     /// kind order.
     pub age: [Rle; KINDS],
+}
+
+// Arrays this long have no derived `Default`.
+impl Default for PlantFrame {
+    fn default() -> Self {
+        Self {
+            ground: Rle::default(),
+            green: Rle::default(),
+            reed: Rle::default(),
+            leafing: [0; KINDS],
+            turning: [false; KINDS],
+            cover: std::array::from_fn(|_| Rle::default()),
+            age: std::array::from_fn(|_| Rle::default()),
+        }
+    }
 }
 
 impl PlantFrame {
