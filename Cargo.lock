@@ -2712,7 +2712,9 @@ dependencies = [
  "bytemuck",
  "png",
  "pollster",
+ "raw-window-metal",
  "we-core",
+ "we-iso",
  "we-scene",
  "we-world",
  "wgpu",
@@ -2747,6 +2749,13 @@ dependencies = [
  "we-core",
  "we-sound",
  "we-world",
+]
+
+[[package]]
+name = "we-iso"
+version = "0.1.0"
+dependencies = [
+ "cc",
 ]
 
 [[package]]
