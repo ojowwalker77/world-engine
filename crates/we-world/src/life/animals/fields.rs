@@ -7,11 +7,13 @@
 //!   blue-green blooms of the rift's soda lakes, Vareschi 1982: tens of g/m²), up to about
 //!   100 g/L of salt; past twice that nothing lives. They grow fast in warmth and light and
 //!   vanish with the water.
-//! - **Fish** (tilapia) live in water 30 cm deep or more and no saltier than 40 g/L, feeding on
-//!   algae: a productive tropical pond holds about 300 kg a hectare and doubles its fish in a
-//!   few months. They come only along water: down a stream from beyond the edge, or from the
-//!   next pool. When a pool dries or turns too salty they die stranded.
-//! - **Termites** (Macrotermes) build in deep, well-drained soil that is neither sand nor heavy
+//! - **Fish** of each kind in [`super::fish`] live in water deep enough for them and no saltier
+//!   than 40 g/L, feeding on algae and the small life they carry (pike on the other fish). They
+//!   come only along water: up or down a stream from beyond the edge, or from the next pool.
+//!   Water that stops suiting a kind (too shallow, too warm, too little left under the ice)
+//!   drives its fish into the next water that does; with none, they die stranded. A kind adds
+//!   young only in a year it found its spawning ground.
+//! - **Termites** (Macrotermes, tropical lands only) build in deep, well-drained soil that is neither sand nor heavy
 //!   clay, and never under standing water; floods drown colonies. New colonies start from the
 //!   flying swarms of neighbouring ones, or from beyond the edge. In the dry months they take
 //!   a share of the dead grass, which is food other grazers cannot use, and eat the dead wood.
@@ -26,10 +28,11 @@
 //!
 //! Same rules as the rest: fixed order, one seeded stream, only `+ - * /`.
 
+use super::fish::{ALL_FISH, FISH, Fish, PIKE_CONVERTS, PIKE_OF_PREY, PIKE_UPKEEP, Spawns};
 use crate::land::Land;
 use crate::land::grid::Grid;
 use crate::land::water::kind as water;
-use crate::life::plants::{Mouth, PLANT_N, Plants, WOOD_N};
+use crate::life::plants::{Belt, Mouth, PLANT_N, Plants, WOOD_N};
 use crate::weather::{DAYS_PER_YEAR, Weather};
 use we_core::prelude::*;
 
@@ -39,17 +42,30 @@ const ALGAE_FRESH: f32 = 0.005;
 const ALGAE_SODA: f32 = 0.05;
 /// Algae grow this much a day at their best, share of what there is.
 const ALGAE_GROWS: f32 = 0.4;
-/// Most fish a square metre holds when fed, kg.
-const FISH_MOST: f32 = 0.03;
-/// Fish grow this much a day at their best (doubling in about four months).
-const FISH_GROWS: f32 = 0.006;
 /// Share of a cell's fish that swims into each neighbouring water with fewer, a day.
 const FISH_SWIM: f32 = 0.02;
-/// Fish carried in by a stream from beyond the edge, kg per m² a day.
-const FISH_INFLOW: f32 = 0.0003;
-/// Water fish need: at least this deep, cm, and no saltier, tenths of g/L.
+/// Water deep enough for the fish that the animals reckon with (crocodiles lying in wait,
+/// birds fishing), cm.
 pub const FISH_DEPTH_CM: u16 = 30;
+/// Fish need water no saltier than this, tenths of g/L.
 const FISH_SALT: u16 = 400;
+/// Lake bottom an autumn spawner can lay on: deep enough that the eggs lie under a metre of
+/// water below the half metre of ice a 60°N winter lays on still water, cm.
+const LAKE_BOTTOM_CM: u16 = 150;
+/// Shallows for spring spawners, at most this deep, cm, and at least this warm, °C.
+const SHALLOWS_CM: u16 = 150;
+const SHALLOWS_C: f32 = 8.0;
+/// Flooded marsh for pike: at most this deep, cm.
+const MARSH_CM: u16 = 100;
+/// Water under ice, °C: it lies at 0 under the ice and 4 at the bottom.
+const UNDER_ICE_C: f32 = 2.0;
+/// Days a kind's spawning keeps its stock adding young.
+const SPAWN_LASTS_DAYS: u32 = 365;
+/// Share of its growth a kind keeps in a year it did not spawn: the grown fish still put on
+/// weight, but no young come.
+const NO_YOUNG: f32 = 0.3;
+/// Below this, kg per m², a cell holds none of a kind.
+const FISH_TRACE: f32 = 1e-7;
 /// Termite colonies grow this much a day toward what the ground holds.
 const TERMITES_GROW: f32 = 0.002;
 /// Share of the dead grass on a cell a full cover of colonies takes in a dry day.
@@ -74,8 +90,10 @@ const MOUND_GROUND: f32 = 0.5;
 pub struct Fields {
     /// Algae in the water, kg of dry matter per m².
     pub algae: Vec<f32>,
-    /// Fish, kg per m².
-    pub fish: Vec<f32>,
+    /// Fish of each kind ([`Fish`] order), kg per m².
+    pub fish: Vec<[f32; FISH]>,
+    /// Day each kind last found its spawning ground (`u32::MAX`: never).
+    pub spawned: [u32; FISH],
     /// Termite colonies, 0 (none) to 1 (as many as the ground holds at its best).
     pub termites: Vec<f32>,
     /// The cells under each termite mound (its centre first).
@@ -90,7 +108,8 @@ impl Fields {
     pub fn new(cells: usize) -> Self {
         Self {
             algae: vec![0.0; cells],
-            fish: vec![0.0; cells],
+            fish: vec![[0.0; FISH]; cells],
+            spawned: [u32::MAX; FISH],
             termites: vec![0.0; cells],
             mounds: Vec::new(),
             home: vec![NO_MOUND; cells],
@@ -108,13 +127,18 @@ impl Fields {
                 .map(|m| termite_ground(land, i, m))
                 .fold(1.0, f32::min)
                 * 0.8;
-            let always = !land.is_sea(i)
-                && (0..12).all(|m| {
-                    land.water.level[i][m] >= FISH_DEPTH_CM
-                        && land.water.salinity[i][m] <= FISH_SALT
-                });
-            if always {
-                f.fish[i] = FISH_MOST * 0.3;
+            for k in ALL_FISH {
+                let t = k.traits();
+                let always = k.lives_at(land.config.latitude)
+                    && !land.is_sea(i)
+                    && (0..12).all(|m| {
+                        land.water.level[i][m] >= t.depth_cm
+                            && land.water.salinity[i][m] <= FISH_SALT
+                    });
+                if always {
+                    f.fish[i][k as usize] = t.most_kg_m2 * 0.3;
+                    f.spawned[k as usize] = 0;
+                }
             }
         }
         f.raise_mounds(land);
@@ -189,14 +213,44 @@ impl Fields {
     }
 
     pub fn hash_into(&self, h: &mut StateHasher) {
-        for v in self.algae.iter().chain(&self.fish).chain(&self.termites) {
+        for v in self
+            .algae
+            .iter()
+            .chain(self.fish.iter().flatten())
+            .chain(&self.termites)
+        {
             h.f32(*v);
+        }
+        for d in self.spawned {
+            h.u32(d);
         }
     }
 
     /// Fish in the water on the land, kg.
     pub fn fish_kg(&self, cell_m2: f32) -> f32 {
-        self.fish.iter().sum::<f32>() * cell_m2
+        self.fish.iter().flatten().sum::<f32>() * cell_m2
+    }
+
+    /// Fish of one kind on the land, kg.
+    pub fn kind_kg(&self, k: Fish, cell_m2: f32) -> f32 {
+        self.fish.iter().map(|c| c[k as usize]).sum::<f32>() * cell_m2
+    }
+
+    /// All fish on cell `i`, kg per m².
+    pub fn fish_at(&self, i: usize) -> f32 {
+        self.fish[i].iter().sum()
+    }
+
+    /// Take `kg_m2` of fish off cell `i`, from each kind by its share.
+    pub fn take_fish(&mut self, i: usize, kg_m2: f32) {
+        let all = self.fish_at(i);
+        if all <= 0.0 {
+            return;
+        }
+        let keep = (1.0 - kg_m2 / all).max(0.0);
+        for v in self.fish[i].iter_mut() {
+            *v *= keep;
+        }
     }
 }
 
@@ -222,17 +276,59 @@ pub fn algae_most(salt: u16) -> f32 {
     }
 }
 
-/// Whether fish can live on cell `i` in month `m`.
-pub fn fish_can_live(land: &Land, weather: &Weather, i: usize, m: usize) -> bool {
-    !land.is_sea(i)
-        && land.water.level[i][m] >= FISH_DEPTH_CM
-        && land.water.salinity[i][m] <= FISH_SALT
-        && weather.ice.get(i).is_none_or(|&c| c < 20)
+/// Water on cell `i` today, °C.
+pub fn water_c(weather: &Weather, i: usize) -> f32 {
+    if weather.ice.get(i).is_some_and(|&c| c > 0) {
+        UNDER_ICE_C
+    } else {
+        (weather.temperature as f32 / 10.0).max(0.5)
+    }
+}
+
+/// Whether fish of kind `k` can live on cell `i` today (month `m`).
+pub fn fish_can_live(land: &Land, weather: &Weather, k: Fish, i: usize, m: usize) -> bool {
+    let t = k.traits();
+    let level = land.water.level[i][m];
+    if land.is_sea(i) || level < t.depth_cm || land.water.salinity[i][m] > FISH_SALT {
+        return false;
+    }
+    let c = water_c(weather, i);
+    if c > t.dies_c || c < t.cold_c {
+        return false;
+    }
+    let ice = weather.ice.get(i).copied().unwrap_or(0) as u16;
+    if ice == 0 {
+        return true;
+    }
+    // Running water keeps flowing and keeps its oxygen under the ice: stream fish winter in
+    // its pools and where groundwater wells up (Cunjak 1996, Can. J. Fish. Aquat. Sci. 53
+    // suppl. 1:267). The weather's ice is still water's (Stefan's law on every cell), so it
+    // is not taken off a stream's depth.
+    land.water.is(i, water::STREAM) || level.saturating_sub(ice) >= t.under_ice_cm
+}
+
+/// Whether cell `i` is spawning ground for kind `k` today.
+fn spawning_ground(land: &Land, weather: &Weather, k: Fish, i: usize, m: usize) -> bool {
+    let level = land.water.level[i][m];
+    let stream = land.water.is(i, water::STREAM);
+    let ice = weather.ice.get(i).is_some_and(|&c| c > 0);
+    match k.traits().spawns {
+        Spawns::WarmWater => water_c(weather, i) >= 20.0,
+        Spawns::Stream => stream,
+        Spawns::LakeBottom => !stream && level >= LAKE_BOTTOM_CM,
+        Spawns::Shallows => !stream && level <= SHALLOWS_CM && water_c(weather, i) >= SHALLOWS_C,
+        Spawns::FloodedMarsh => {
+            !ice && level <= MARSH_CM
+                && (land.water.is(i, water::MARSH) || weather.flood.get(i).is_some_and(|&c| c > 0))
+        }
+    }
 }
 
 /// How well the ground suits termite colonies, 0..1.
 pub fn termite_ground(land: &Land, i: usize, m: usize) -> f32 {
-    if land.is_sea(i)
+    // Mound-building Macrotermes live only in the tropics of Africa and Asia.
+    if !Belt::Tropics.holds(land.config.latitude)
+        || land.is_sea(i)
         || land.water.level[i][m] > 0
         || land.water.is(i, water::MARSH | water::SALT)
         || land.slope(i) > 0.5
@@ -374,41 +470,8 @@ pub fn day(
         *a = a.clamp(0.0, most);
     }
 
-    // Fish: grow, swim, strand.
-    f.stranded_kg = 0.0;
-    let cell_m2 = (land.config.cell_m * land.config.cell_m) as f32;
-    let live: Vec<bool> = (0..n * n)
-        .map(|i| fish_can_live(land, weather, i, m))
-        .collect();
-    let mut next = f.fish.clone();
-    for i in 0..n * n {
-        if !live[i] {
-            if f.fish[i] > 0.0 {
-                f.stranded_kg += f.fish[i] * cell_m2;
-                next[i] = 0.0;
-            }
-            continue;
-        }
-        let fed = (f.algae[i] / ALGAE_FRESH).min(1.0);
-        let most = FISH_MOST * fed.max(0.1);
-        let fish = f.fish[i];
-        next[i] += FISH_GROWS * warm * fish * (1.0 - fish / most);
-        for (j, _) in g.around(i) {
-            if live[j] && f.fish[j] < fish {
-                let swim = fish * FISH_SWIM;
-                next[i] -= swim;
-                next[j] += swim;
-            }
-        }
-        // Down a stream from beyond the edge.
-        if edge(i) && land.water.is(i, water::STREAM) {
-            next[i] = (next[i] + FISH_INFLOW).min(most.max(next[i]));
-        }
-    }
-    for v in next.iter_mut() {
-        *v = v.max(0.0);
-    }
-    f.fish = next;
+    // Fish: spawn, grow, eat each other, swim, flee water that turns bad, strand.
+    fish_day(f, land, weather, m);
 
     // Termites: grow toward what the ground holds, start from neighbours' swarms, drown in
     // floods, eat dead grass in the dry and dead wood all year, and carry it home.
@@ -453,6 +516,149 @@ pub fn day(
     }
     carried.unload(f, p, cell_m2);
     eaten
+}
+
+/// A day of the fish.
+fn fish_day(f: &mut Fields, land: &Land, weather: &Weather, m: usize) {
+    let n = land.size();
+    let g = Grid { n };
+    let lat = land.config.latitude;
+    let edge = |i: usize| {
+        let (x, y) = (i % n, i / n);
+        x == 0 || y == 0 || x == n - 1 || y == n - 1
+    };
+    let cell_m2 = (land.config.cell_m * land.config.cell_m) as f32;
+    f.stranded_kg = 0.0;
+    let here: Vec<Fish> = ALL_FISH.into_iter().filter(|k| k.lives_at(lat)).collect();
+    let live: Vec<[bool; FISH]> = (0..n * n)
+        .map(|i| {
+            let mut l = [false; FISH];
+            for &k in &here {
+                l[k as usize] = fish_can_live(land, weather, k, i, m);
+            }
+            l
+        })
+        .collect();
+
+    // Spawning: a kind that has fish on its spawning ground in its months adds young for a year.
+    for &k in &here {
+        let ki = k as usize;
+        if k.spawns_in(m, lat)
+            && (0..n * n).any(|i| {
+                live[i][ki] && f.fish[i][ki] > FISH_TRACE && spawning_ground(land, weather, k, i, m)
+            })
+        {
+            f.spawned[ki] = weather.day;
+        }
+    }
+    let young: [f32; FISH] = std::array::from_fn(|k| {
+        let d = f.spawned[k];
+        if d != u32::MAX && weather.day.saturating_sub(d) < SPAWN_LASTS_DAYS {
+            1.0
+        } else {
+            NO_YOUNG
+        }
+    });
+
+    let mut next = f.fish.clone();
+    for i in 0..n * n {
+        let fed = (f.algae[i] / ALGAE_FRESH).clamp(0.1, 1.0);
+        let c = water_c(weather, i);
+        // How full the water is of fish that live on its small life, share of what it holds.
+        let load: f32 = here
+            .iter()
+            .filter(|k| !k.traits().eats_fish)
+            .map(|&k| f.fish[i][k as usize] / (k.traits().most_kg_m2 * fed))
+            .sum();
+        let prey: f32 = here
+            .iter()
+            .filter(|k| !k.traits().eats_fish)
+            .map(|&k| f.fish[i][k as usize])
+            .sum();
+        let mut eaten = 0.0;
+        for &k in &here {
+            let ki = k as usize;
+            let t = k.traits();
+            let fish = f.fish[i][ki];
+            if fish <= 0.0 {
+                continue;
+            }
+            if !live[i][ki] {
+                // Flee into the next water that suits, or die here.
+                let to: Vec<usize> = g
+                    .around(i)
+                    .map(|(j, _)| j)
+                    .filter(|&j| live[j][ki])
+                    .collect();
+                next[i][ki] -= fish;
+                if to.is_empty() {
+                    f.stranded_kg += fish * cell_m2;
+                } else {
+                    for &j in &to {
+                        next[j][ki] += fish / to.len() as f32;
+                    }
+                }
+                continue;
+            }
+            let grow = t.grows * k.growth_at(c) * young[ki];
+            if t.eats_fish {
+                let most = PIKE_OF_PREY * prey;
+                let gain = if most > 0.0 {
+                    grow * fish * (1.0 - fish / most)
+                } else {
+                    -0.01 * fish
+                };
+                let want = gain.max(0.0) / PIKE_CONVERTS + PIKE_UPKEEP * k.growth_at(c) * fish;
+                let got = want.min(prey * 0.05 - eaten).max(0.0);
+                eaten += got;
+                // Short of food, it lives off its own weight.
+                let short = if want > 0.0 { 1.0 - got / want } else { 0.0 };
+                next[i][ki] +=
+                    gain.max(0.0) * (1.0 - short) + gain.min(0.0) - short * PIKE_UPKEEP * fish;
+            } else {
+                next[i][ki] += grow * fish * (1.0 - load);
+            }
+            next[i][ki] -= t.dies * fish;
+            for (j, _) in g.around(i) {
+                if live[j][ki] && f.fish[j][ki] < fish {
+                    let swim = fish * FISH_SWIM;
+                    next[i][ki] -= swim;
+                    next[j][ki] += swim;
+                }
+            }
+        }
+        // What the pike ate comes off the others by their share.
+        if eaten > 0.0 && prey > 0.0 {
+            let keep = 1.0 - eaten / prey;
+            for &k in &here {
+                if !k.traits().eats_fish {
+                    next[i][k as usize] -= f.fish[i][k as usize] * (1.0 - keep);
+                }
+            }
+        }
+        // Up or down a stream from beyond the edge: fish of running water all year, the rest
+        // on their spawning runs.
+        if edge(i) && land.water.is(i, water::STREAM) {
+            for &k in &here {
+                let ki = k as usize;
+                let t = k.traits();
+                let runs =
+                    matches!(t.spawns, Spawns::Stream | Spawns::WarmWater) || k.spawns_in(m, lat);
+                if runs && live[i][ki] && t.runs_in > 0.0 {
+                    let most = t.most_kg_m2 * fed;
+                    next[i][ki] = (next[i][ki] + t.runs_in).min(most.max(next[i][ki]));
+                }
+            }
+        }
+    }
+    for c in next.iter_mut() {
+        for v in c.iter_mut() {
+            if *v < FISH_TRACE {
+                *v = 0.0;
+            }
+        }
+    }
+    f.fish = next;
 }
 
 #[cfg(test)]

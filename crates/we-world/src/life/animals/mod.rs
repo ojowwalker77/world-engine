@@ -27,6 +27,7 @@
 pub mod body;
 pub mod brain;
 pub mod fields;
+pub mod fish;
 pub mod senses;
 pub mod species;
 
@@ -722,7 +723,7 @@ fn food(t: &Traits, p: &Plants, f: &Fields, i: usize) -> f64 {
         0.0
     };
     let fish = if t.fish > 0.0 {
-        (f.fish[i] as f64 / FISH_RICH).min(1.0)
+        (f.fish_at(i) as f64 / FISH_RICH).min(1.0)
     } else {
         0.0
     };
@@ -933,7 +934,7 @@ fn water_regional(a: &mut Animals, h: &Hour) {
     let mut algae_kg = 0.0;
     for i in 0..h.n * h.n {
         if h.land.water.level[i][h.month] >= Species::Crocodile.traits().pool_cm
-            && a.fields.fish[i] > 0.0
+            && a.fields.fish_at(i) > 0.0
         {
             deep_ha += area / 10_000.0;
         }
@@ -1677,12 +1678,12 @@ pub fn feed(
     }
     // Fish come out of the water's own stock; flamingos filter only the bloom of salt water,
     // not the thin green of fresh.
-    let fish = f.fish[i];
+    let fish = f.fish_at(i);
     let bloom = fields::bloom(f.algae[i]);
     if t.fish > 0.0 && fish > 0.0 {
         let want = want_days as f64 * daily * t.fish / all;
         let take = want.min(fish as f64 * area * MOST_TAKEN);
-        f.fish[i] -= (take / area) as f32;
+        f.take_fish(i, (take / area) as f32);
         gained += take;
     }
     if t.algae > 0.0 && bloom > 0.0 {
@@ -1836,7 +1837,7 @@ fn arrivals(a: &mut Animals, h: &Hour, p: &Plants, bias: i32, rng: &mut Rng) {
 fn richest_water(f: &Fields, h: &Hour, t: &Traits) -> Option<usize> {
     let mut best: Option<(f32, usize)> = None;
     for i in 0..h.n * h.n {
-        let v = fields::bloom(f.algae[i]) * t.algae as f32 + f.fish[i] * t.fish as f32;
+        let v = fields::bloom(f.algae[i]) * t.algae as f32 + f.fish_at(i) * t.fish as f32;
         if v > 0.0 && best.is_none_or(|(b, _)| v > b) {
             best = Some((v, i));
         }

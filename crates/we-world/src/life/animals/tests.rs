@@ -607,7 +607,7 @@ fn termites_keep_to_dry_ground_and_fish_to_lasting_water() {
         if land.water.level[i].iter().any(|&l| l > 0) {
             assert_eq!(f.termites[i], 0.0, "colonies under water at {i}");
         }
-        if f.fish[i] > 0.0 {
+        if f.fish_at(i) > 0.0 {
             assert!(
                 land.water.level[i]
                     .iter()
@@ -624,19 +624,19 @@ fn fish_die_stranded_when_their_water_dries() {
     {
         let mut a = s.world_mut().resource_mut::<Animals>();
         for &i in &cells {
-            a.fields.fish[i] = 0.02;
+            a.fields.fish[i][fish::Fish::Tilapia as usize] = 0.02;
         }
     }
     s.run(24 * 5);
     let alive: f32 = cells
         .iter()
-        .map(|&i| s.world().resource::<Animals>().fields.fish[i])
+        .map(|&i| s.world().resource::<Animals>().fields.fish_at(i))
         .sum();
     assert!(alive > 0.0);
     lake(&mut s, 3, 0, 10);
     s.run(24);
     let a = s.world().resource::<Animals>();
-    assert!(cells.iter().all(|&i| a.fields.fish[i] == 0.0));
+    assert!(cells.iter().all(|&i| a.fields.fish_at(i) == 0.0));
     assert!(a.fields.stranded_kg > 0.0 || a.yesterday_events.is_empty());
 }
 
@@ -692,7 +692,7 @@ fn a_crocodile_keeps_to_deep_water_and_lives_on_its_fish() {
     {
         let mut a = s.world_mut().resource_mut::<Animals>();
         for &i in &cells {
-            a.fields.fish[i] = 0.02;
+            a.fields.fish[i][fish::Fish::Tilapia as usize] = 0.02;
         }
     }
     let gid = put(&mut s, Species::Crocodile, 1, 0.0, 0.0);
@@ -870,4 +870,38 @@ fn an_elephant_eats_fruit_and_passes_the_seed_somewhere_else() {
         "{} of {ate} passed",
         p.dropped[c][there]
     );
+}
+
+#[test]
+fn north_shore_trout_winter_in_the_brook_and_the_shallow_lake_winterkills() {
+    let mut s = SimBuilder::new(5)
+        .add_plugin(LandPlugin {
+            config: LandConfig::north_shore(),
+        })
+        .add_plugin(WeatherPlugin {
+            calendar: Calendar { ticks_per_day: 24 },
+        })
+        .add_plugin(PlantsPlugin {
+            config: PlantsConfig { spin_up_years: 2 },
+        })
+        .add_plugin(AnimalsPlugin)
+        .build::<NoGame>();
+    // To the end of the first winter (late February).
+    s.run(24 * 55);
+    let land = s.world().resource::<Land>();
+    let f = &s.world().resource::<Animals>().fields;
+    let n = land.size() * land.size();
+    assert_eq!(f.kind_kg(fish::Fish::Tilapia, 16.0), 0.0, "tilapia at 61°N");
+    let in_brook: f32 = (0..n)
+        .filter(|&i| land.water.is(i, water::STREAM))
+        .map(|i| f.fish[i][fish::Fish::BrownTrout as usize])
+        .sum();
+    assert!(in_brook > 0.0, "no trout wintering in the brook");
+    // The lake is under 1.3 m deep and lies under about half a metre of ice: too little water
+    // is left under it for perch and pike to live through the winter.
+    let still = (0..n).filter(|&i| !land.water.is(i, water::STREAM));
+    for i in still {
+        assert_eq!(f.fish[i][fish::Fish::Perch as usize], 0.0);
+        assert_eq!(f.fish[i][fish::Fish::Pike as usize], 0.0);
+    }
 }

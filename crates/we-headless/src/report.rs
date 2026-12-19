@@ -25,7 +25,7 @@ use we_core::prelude::*;
 use we_world::land::Land;
 use we_world::land::climate::MONTH_NAMES;
 use we_world::life::animals::fields::NO_MOUND;
-use we_world::life::animals::{self, Animals};
+use we_world::life::animals::{self, Animals, fish};
 use we_world::life::plants::{self, FULL, Layer, Mouth, Plants};
 use we_world::life::tally::What;
 use we_world::weather::{Calendar, DAYS_PER_MONTH, DAYS_PER_YEAR, Weather};
@@ -85,6 +85,10 @@ pub struct Month {
     pub animals: Vec<f64>,
     /// Food the animals on the land ate over the month, tonnes.
     pub eaten_t: f64,
+    /// Fish of each kind on the land on the last day, kg (in `fish::ALL_FISH` order).
+    pub fish_kg: Vec<f64>,
+    /// Water on the land on the last day (any cell with water standing or running), ha.
+    pub water_ha: f64,
     /// Weather and herd events, by name.
     pub events: BTreeMap<&'static str, u32>,
 }
@@ -473,6 +477,16 @@ pub fn run(sim: &mut Sim<NoGame>, years: u32, land_name: &str) -> (Report, Vec<u
                 month.grass_t += g * cell_m2 / 1000.0;
                 month.browse_t += b * cell_m2 / 1000.0;
             }
+            let f = &world.resource::<Animals>().fields;
+            month.fish_kg = fish::ALL_FISH
+                .iter()
+                .map(|&k| f.kind_kg(k, cell_m2 as f32) as f64)
+                .collect();
+            month.water_ha = cells
+                .iter()
+                .filter(|&&i| land.water.level[i][m] > 0)
+                .count() as f64
+                * cell_ha;
             month.animals = animal_days
                 .iter()
                 .map(|d| d / DAYS_PER_MONTH as f64)
@@ -830,7 +844,7 @@ pub fn json(r: &Report) -> String {
             .join(",");
         let _ = write!(
             s,
-            "{}{{\"rain_mm\":{:.1},\"temp_c\":{:.2},\"drought_days\":{},\"burned_ha\":{:.2},\"water_pct\":{:.2},\"cover\":[{}],\"grass_t\":{:.2},\"browse_t\":{:.2},\"animals\":[{}],\"eaten_t\":{:.3},\"events\":{{{}}}}}",
+            "{}{{\"rain_mm\":{:.1},\"temp_c\":{:.2},\"drought_days\":{},\"burned_ha\":{:.2},\"water_pct\":{:.2},\"cover\":[{}],\"grass_t\":{:.2},\"browse_t\":{:.2},\"animals\":[{}],\"eaten_t\":{:.3},\"fish_kg\":[{}],\"water_ha\":{:.3},\"events\":{{{}}}}}",
             if i > 0 { "," } else { "" },
             m.rain_mm,
             m.temp_c,
@@ -842,6 +856,8 @@ pub fn json(r: &Report) -> String {
             m.browse_t,
             nums(&m.animals),
             m.eaten_t,
+            nums(&m.fish_kg),
+            m.water_ha,
             events
         );
     }
@@ -1017,6 +1033,29 @@ pub fn markdown(r: &Report) -> String {
     for (i, name) in r.species.iter().enumerate() {
         let y = yearly(&r.months, |m| m.animals[i]);
         let _ = writeln!(s, "- {name}: {:.1}; {:.1}", mean(&y), r.regional[i]);
+    }
+    let _ = writeln!(
+        s,
+        "\n## Fish (kg on the land: mean, summer high, winter low; kg per ha of water at the high)\n"
+    );
+    for k in fish::ALL_FISH {
+        let kg: Vec<f64> = r.months.iter().map(|m| m.fish_kg[k as usize]).collect();
+        if kg.iter().all(|&v| v <= 0.0) {
+            continue;
+        }
+        let (hi, at) = kg
+            .iter()
+            .enumerate()
+            .fold((0.0, 0), |b, (i, &v)| if v > b.0 { (v, i) } else { b });
+        let lo = kg.iter().copied().fold(f64::MAX, f64::min);
+        let ha = r.months[at].water_ha.max(1e-9);
+        let _ = writeln!(
+            s,
+            "- {}: {:.1}; {hi:.1}; {lo:.1}; {:.1} kg/ha",
+            k.name(),
+            kg.iter().sum::<f64>() / kg.len().max(1) as f64,
+            hi / ha
+        );
     }
     let _ = writeln!(
         s,
