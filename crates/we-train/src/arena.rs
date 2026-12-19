@@ -171,6 +171,7 @@ pub fn run(world: &Frozen, setup: &Setup, driver: Driver, seed: u64) -> Outcome 
             tired: t.rest_h as f32 * 0.5 * rng.unit(),
             carrying: 0,
             last_birth: u32::MAX,
+            gut: Default::default(),
         };
         let inward = (side * 0.5 - x, side * 0.5 - y);
         herd.push(One {
@@ -268,7 +269,7 @@ pub fn run(world: &Frozen, setup: &Setup, driver: Driver, seed: u64) -> Outcome 
                 let got = feed(
                     &mut plants,
                     &mut fields,
-                    &one.a,
+                    &mut one.a,
                     i,
                     cell_m,
                     hours,

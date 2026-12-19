@@ -11,8 +11,13 @@
 //! - `report.md`: the same in plain text;
 //! - `data.json`: every monthly number, for other tools;
 //! - `plants-start.png`, `plants-end.png`: the cover map on the first and last day.
+//!
+//! Movement is measured the way GPS collars measure it: one fix an hour per animal, and the
+//! straight line between fixes. Field numbers from collars and watching are listed beside it
+//! as yardsticks for animals driven by learned brains; they are not checks while plain group
+//! rules move the animals.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
 use std::time::Instant;
 
@@ -155,11 +160,76 @@ pub struct Report {
     pub warnings: Vec<Warning>,
     /// Animals of each species on the land on the last day.
     pub final_animals: Vec<u32>,
+    /// For each plant kind animals carry the seed of: its name, the seed in animals' dung on
+    /// the last day (mean over the land, as a share of a fully seeded cell), and against it the
+    /// seed its own plants spread around them (the same, mean over the land).
+    pub seed_carried: Vec<(&'static str, f64, f64)>,
     /// Links taken out of the world for this run (`--cut`), to compare with a whole run.
     pub cut: Vec<String>,
     /// Things nobody wrote: patterns real savannas show, and whether this run made them.
     pub emergence: Vec<Finding>,
+    /// How each species moved over the whole run (in `animals::ALL_SPECIES` order).
+    pub moves: Vec<Moves>,
 }
+
+/// How the animals of one species moved, from hourly fixes.
+#[derive(Clone, Debug, Default)]
+pub struct Moves {
+    /// Straight-line distance between hourly fixes, summed, km.
+    pub km: f64,
+    /// Animal-hours with a fix before and after.
+    pub hours: f64,
+    /// Of those, hours it moved at least [`MOVING_M`].
+    pub moving_hours: f64,
+}
+
+impl Moves {
+    /// Km an animal covers in a day.
+    pub fn km_day(&self) -> f64 {
+        if self.hours > 0.0 {
+            self.km / self.hours * 24.0
+        } else {
+            0.0
+        }
+    }
+
+    /// Share of hours it moved, percent.
+    pub fn moving_pct(&self) -> f64 {
+        if self.hours > 0.0 {
+            self.moving_hours / self.hours * 100.0
+        } else {
+            0.0
+        }
+    }
+}
+
+/// An hour's fix counts as moving past this, m: about the error of a collar's fix.
+pub const MOVING_M: f64 = 25.0;
+
+/// What real animals do, measured in the field: species, measure, low, high, source.
+pub const YARDSTICKS: &[(&str, &str, f64, f64, &str)] = &[
+    (
+        "elephant",
+        "km a day",
+        8.7,
+        11.2,
+        "median daily displacement from hourly GPS fixes, Etosha (Polansky et al. 2013)",
+    ),
+    (
+        "baboon",
+        "km a day",
+        5.0,
+        6.0,
+        "troop day range, Mpala, GPS on every member (Strandburg-Peshkin et al. 2017)",
+    ),
+    (
+        "giraffe",
+        "% of hours moving",
+        20.0,
+        22.0,
+        "share of time walking, watched (Gitau et al. 2024)",
+    ),
+];
 
 /// Run `sim` for `years` years and record it. The sim must have land, weather, plants and animals.
 pub fn run(sim: &mut Sim<NoGame>, years: u32, land_name: &str) -> (Report, Vec<u8>, Vec<u8>) {
@@ -228,7 +298,9 @@ pub fn run(sim: &mut Sim<NoGame>, years: u32, land_name: &str) -> (Report, Vec<u
         warnings: Vec::new(),
         final_animals: Vec::new(),
         cut: Vec::new(),
+        seed_carried: Vec::new(),
         emergence: Vec::new(),
+        moves: Vec::new(),
     };
     let mut watch = {
         let world = sim.world();
@@ -244,10 +316,27 @@ pub fn run(sim: &mut Sim<NoGame>, years: u32, land_name: &str) -> (Report, Vec<u
 
     let mut month = Month::default();
     let mut animal_days = [0.0; animals::SPECIES];
+    let mut moves = vec![Moves::default(); animals::SPECIES];
+    let mut fixes: HashMap<u32, (f32, f32)> = HashMap::new();
     for day in 0..years * DAYS_PER_YEAR {
         for _ in 0..per_day {
             sim.run(1);
-            watch.hour(sim.world().resource::<Animals>());
+            let a = sim.world().resource::<Animals>();
+            watch.hour(a);
+            let mut now = HashMap::with_capacity(a.list.len());
+            for x in &a.list {
+                let m = &mut moves[x.species as usize];
+                if let Some(&(px, py)) = fixes.get(&x.id) {
+                    let d = (((x.x - px) as f64).powi(2) + ((x.y - py) as f64).powi(2)).sqrt();
+                    m.km += d / 1000.0;
+                    m.hours += 1.0;
+                    if d >= MOVING_M {
+                        m.moving_hours += 1.0;
+                    }
+                }
+                now.insert(x.id, (x.x, x.y));
+            }
+            fixes = now;
         }
         let world = sim.world();
         let w = world.resource::<Weather>();
@@ -342,8 +431,20 @@ pub fn run(sim: &mut Sim<NoGame>, years: u32, land_name: &str) -> (Report, Vec<u
     {
         let h = sim.world().resource::<Animals>();
         report.final_animals = animals::ALL_SPECIES.iter().map(|&s| h.animals(s)).collect();
+        let p = sim.world().resource::<Plants>();
+        let n = cells.len().max(1) as f64;
+        report.seed_carried = plants::CARRIED
+            .iter()
+            .enumerate()
+            .map(|(c, &(k, _))| {
+                let dung = cells.iter().map(|&i| p.dropped[c][i] as f64).sum::<f64>() / n;
+                let own = cells.iter().map(|&i| p.get(k, i) as f64).sum::<f64>() / n / FULL as f64;
+                (k.traits().name, dung, own)
+            })
+            .collect();
     }
     report.warnings = warnings(&report);
+    report.moves = moves;
     report.emergence = watch.findings(sim.world().resource::<Plants>());
     let end_map = plants_map(sim);
     (report, start_map, end_map)
@@ -597,6 +698,24 @@ pub fn warnings(r: &Report) -> Vec<Warning> {
     out
 }
 
+/// Each species that was on the land, how it moved, and what the field says, if known.
+fn movement_rows(r: &Report) -> Vec<(&'static str, &Moves, String)> {
+    r.species
+        .iter()
+        .zip(&r.moves)
+        .filter(|(_, m)| m.hours > 0.0)
+        .map(|(&name, m)| {
+            let field = YARDSTICKS
+                .iter()
+                .filter(|y| y.0 == name)
+                .map(|y| format!("{} to {} {} ({})", y.2, y.3, y.1, y.4))
+                .collect::<Vec<_>>()
+                .join("; ");
+            (name, m, field)
+        })
+        .collect()
+}
+
 fn sum_tally(r: &Report, who: &str, what: What) -> u32 {
     r.tallies
         .iter()
@@ -780,6 +899,17 @@ pub fn markdown(r: &Report) -> String {
             mean(&|m| m.around_mound.browse_protein),
         );
     }
+    if !r.seed_carried.is_empty() {
+        let _ = writeln!(
+            s,
+            "\nSeed carried by animals, on the last day: seed in dung against the seed the kind's \
+             own plants spread around them, share of a fully seeded cell, mean over the land (x \
+             1000):"
+        );
+        for (name, dung, own) in &r.seed_carried {
+            let _ = writeln!(s, "- {name}: {:.3} / {:.3}", dung * 1000.0, own * 1000.0);
+        }
+    }
     let wood = yearly(&r.months, |m| m.deadwood_kg_m2);
     let most = yearly(&r.months, |m| m.deadwood_most_kg_m2);
     let _ = writeln!(
@@ -825,6 +955,18 @@ pub fn markdown(r: &Report) -> String {
             format!(" ({cause})")
         };
         let _ = writeln!(s, "- {who} {}{why}: {n}", what.name());
+    }
+    let _ = writeln!(
+        s,
+        "\n## Movement (hourly fixes, as collars take them; yardsticks for learned brains, not checks)\n\n| species | km a day | hours moving | field |\n|---|---|---|---|"
+    );
+    for (name, m, field) in movement_rows(r) {
+        let _ = writeln!(
+            s,
+            "| {name} | {:.1} | {:.0}% | {field} |",
+            m.km_day(),
+            m.moving_pct(),
+        );
     }
     let _ = writeln!(s, "\n## Events (whole run)\n");
     for (k, n) in event_totals(r) {
@@ -1179,6 +1321,18 @@ table {{ border-collapse:collapse; font-size:13px; }} td, th {{ padding:2px 12px
     }
     s.push_str("</div>");
 
+    s.push_str("<h2>Movement</h2><p class=\"note\">From one fix an hour per animal, as GPS collars take them. Field numbers are yardsticks for animals moved by learned brains; plain group rules move them for now, so these are not checks.</p><table><tr><th>species</th><th>km a day</th><th>hours moving</th><th>field</th></tr>");
+    for (name, m, field) in movement_rows(r) {
+        let _ = write!(
+            s,
+            "<tr><td>{}</td><td class=\"n\">{:.1}</td><td class=\"n\">{:.0}%</td><td>{}</td></tr>",
+            esc(name),
+            m.km_day(),
+            m.moving_pct(),
+            esc(&field)
+        );
+    }
+    s.push_str("</table>");
     s.push_str("<h2>Food</h2>");
     s.push_str(&legend(&[
         ("grass standing", SERIES[0], false),

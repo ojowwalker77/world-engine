@@ -131,8 +131,7 @@ latitude belt) and grows wherever its needs are met.
 - **Change.** Grasses cure gold in the dry season and green again with the rain. The tufts live
   on from year to year, but their leaf (`Plants::stand`) is grown anew each wet season from the
   water the roots can pull, cropped by grazers, burnt by fire and weathered away while cured, so
-  a dry year stands thin and feeds thin fires. Succulents (candelabra, aloe, bowstring hemp)
-  open their pores only at night and draw about a fifth of the water an ordinary leaf does. Some trees drop
+  a dry year stands thin and feeds thin fires. Some trees drop
   their leaves in the cold, others in a long drought. Fire burns each kind back by how well it
   survives, cured grass fuelling it by how much of it stands; young trees die in it until they
   outgrow the grass. Gales throw some tall trees. Trees arrive one sapling at a time.
@@ -300,7 +299,8 @@ To see what one link does, run the same seed again with it cut and compare the t
 `--cut animals` (no group comes in, so nothing grazes, browses or hunts), `--cut fire` (fire
 never spreads and no front comes in), `--cut nutrients` (dung, carcasses and ash give
 nothing back to the soil) or `--cut deadwood` (dead trees and bushes vanish instead of lying to
-rot, burn and feed termites). The plants' spin-up keeps every link; the cut starts on the first
+rot, burn and feed termites) or `--cut seeds` (the seed animals swallow with fruit never comes
+out alive). The plants' spin-up keeps every link; the cut starts on the first
 day.
 
 ```
