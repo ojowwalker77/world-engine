@@ -73,6 +73,19 @@ jobs:
             sleep $((try * 5))
           done
           exit 1
+      - name: Send the sim history to Director Studio (main only, when STUDIO_SIM_KEY is set)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.os == 'ubuntu-latest'
+        continue-on-error: true
+        env:
+          STUDIO_SIM_KEY: ${{ secrets.STUDIO_SIM_KEY }}
+          # Studio's address and publishable key are not secrets; the key above can only add runs.
+          STUDIO_URL: https://cexyjyuzopykshrggmyr.supabase.co
+          STUDIO_PUBLIC: sb_publishable_Mdr28G9Dn_RtEmO4cXeFgQ_mR4iJsJ7
+        run: |
+          [ -n "$STUDIO_SIM_KEY" ] || { echo "No STUDIO_SIM_KEY secret; nothing sent."; exit 0; }
+          python3 -c 'import json, os, sys; print(json.dumps({"p_key": os.environ["STUDIO_SIM_KEY"], "p_runs": [json.loads(l) for l in open(sys.argv[1]) if l.strip()]}))' history/runs.jsonl > studio.json
+          curl -fsS -X POST "$STUDIO_URL/rest/v1/rpc/add_sim_runs" -H "apikey: $STUDIO_PUBLIC" \
+            -H "Content-Type: application/json" --data @studio.json
       - name: Land pictures (the default patch, the valley, and a 256 x 256 rift coast)
         run: |
           cargo run --release -p we-headless -- --seed 3 --ticks 0 --map maps/patch

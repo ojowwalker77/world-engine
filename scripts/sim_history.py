@@ -31,16 +31,16 @@ def read_checks(report: Path):
     path = report / "checks.json"
     if path.exists():
         return {
-            c["name"]: {"value": c["value"], "unit": c["unit"], "status": c["status"]}
+            c["name"]: {k: c[k] for k in ["value", "unit", "low", "high", "status"]}
             for c in json.loads(path.read_text())
         }
     checks = {}
     for line in (report / "report.md").read_text().splitlines():
         m = CHECK_LINE.match(line)
         if m:
-            mark, name, value, unit = m.group(1, 2, 3, 4)
+            mark, name, value, unit, low, high = m.groups()
             status = {"ok": "ok", "FAILS (known)": "known", "FAILS": "fail"}.get(mark, "skip")
-            checks[name] = {"value": float(value), "unit": unit, "status": status}
+            checks[name] = {"value": float(value), "unit": unit, "low": float(low), "high": float(high), "status": status}
     return checks
 
 
