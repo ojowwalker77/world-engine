@@ -1499,19 +1499,20 @@ pub const TRAITS: [Traits; KINDS] = [
     // light-hungry of the northern trees, content on poor sand and rock (Mátyás et al. 2004,
     // EUFORGEN technical guidelines; Houston Durrant et al. 2016, European Atlas of Forest
     // Tree Species). Thick bark: old pines outlive the ground fires that kill spruce.
+    // Its roots find their way into cracks in bare rock, so it holds the knolls.
     Traits {
         name: "scots_pine",
         layer: Layer::Canopy,
-        growth: 0.3,
+        growth: 0.4,
         reach: 10,
-        sprout: 0.8,
+        sprout: 1.0,
         roots_cm: 300.0,
         wilts_at: 0.04,
         thrives_at: 0.25,
         wet_feet: false,
         needs_table_cm: 0,
         light: 0.5,
-        soil_cm: 8.0,
+        soil_cm: 2.0,
         lifespan: 400.0,
         die_back: 0.3,
         survives_fire: 0.6,
@@ -1545,7 +1546,7 @@ pub const TRAITS: [Traits; KINDS] = [
         layer: Layer::Canopy,
         growth: 0.3,
         reach: 8,
-        sprout: 0.8,
+        sprout: 1.2,
         roots_cm: 100.0,
         wilts_at: 0.1,
         thrives_at: 0.38,
@@ -1580,6 +1581,7 @@ pub const TRAITS: [Traits; KINDS] = [
     // Birch: 15-20 m, a pioneer whose tiny winged seed travels hundreds of metres, grows fast
     // in full light, lives 80-100 years; downy birch sprouts again from the stump after fire
     // (Beck et al. 2016, European Atlas of Forest Tree Species). Moose and deer browse it.
+    // It wants fresh, fairly deep soil; on thin dry ground it gives way to pine.
     Traits {
         name: "birch",
         layer: Layer::Canopy,
@@ -1588,12 +1590,12 @@ pub const TRAITS: [Traits; KINDS] = [
         sprout: 2.0,
         roots_cm: 150.0,
         wilts_at: 0.08,
-        thrives_at: 0.35,
+        thrives_at: 0.4,
         wet_feet: false,
         needs_table_cm: 0,
         light: 0.6,
-        soil_cm: 10.0,
-        lifespan: 90.0,
+        soil_cm: 18.0,
+        lifespan: 70.0,
         die_back: 0.6,
         survives_fire: 0.35,
         burns: 0.4,
@@ -1603,7 +1605,7 @@ pub const TRAITS: [Traits; KINDS] = [
         half_grown_years: 10.0,
         belt: Belt::Temperate,
         salt_ok: 0.1,
-        hungry: 0.4,
+        hungry: 0.45,
         fire_escape_years: 5.0,
         warm_c: (-4.0, 12.0),
         clay_fit: (0.5, 1.0),
