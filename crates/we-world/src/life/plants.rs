@@ -105,6 +105,24 @@ const WOOD_FUEL_KG_M2: f64 = 2.0;
 const WOOD_FUEL: f64 = 0.15;
 /// Water in the root zone (share of what it holds) at which any plant grows at its full pace.
 const WATER_FOR_FULL_GROWTH: f64 = 0.4;
+/// Grass leaf grown in a year of water all through, as a share of the sward's full standing
+/// weight (each ground kind's `kg_m2` over its cover). The sward's tufts and roots live on from
+/// year to year; the leaf on them is grown anew each wet season, in proportion to the water it
+/// gets, so a dry year stands thin (Le Houérou, Bingham and Skerbek 1988: grass made in a year
+/// swings about 1.5 times as much as its rain).
+const LEAF_GROWTH: f64 = 8.0;
+/// Most leaf a sward carries, as a share of its full weight: a very wet year piles up more than
+/// an ordinary one, up to this.
+const LEAF_MOST: f64 = 2.0;
+/// Share of the standing leaf lost in a year while the grass stands cured: dry leaf breaks,
+/// termites take it, it weathers down (Deshmukh 1985: dead standing grass loses most of its
+/// weight within a dry season).
+const LEAF_LOST_CURED: f64 = 1.5;
+/// Share of the root zone's water that roots cannot pull out (the wilting point, about a
+/// sixth of what loams hold; Saxton and Rawls 2006).
+const LEAF_WILTS: f64 = 0.15;
+/// ... and while green: old leaf dies back even in the rains.
+const LEAF_LOST_GREEN: f64 = 0.3;
 /// Share of bush and tree seedlings a full, dry sward keeps from taking.
 const GRASS_HOLDS_SEEDLINGS: f64 = 0.9;
 /// Plants grow every this many days (the water bucket fills and empties every day).
@@ -122,6 +140,7 @@ struct Band<'a> {
     cover: Vec<&'a mut [u16]>,
     age: Vec<&'a mut [u32]>,
     dry: &'a mut [u8],
+    stand: &'a mut [f32],
     leaf: &'a mut [u16],
     wood: &'a mut [f32],
 }
@@ -1485,6 +1504,10 @@ pub struct Plants {
     pub dry: Vec<u8>,
     /// Days lived since the world started.
     pub days: u32,
+    /// Grass leaf standing on each cell, as a share of its sward's full weight (see
+    /// [`LEAF_GROWTH`]): grown with the season's water, cropped by grazers, burnt by fire,
+    /// weathering away while cured.
+    pub stand: Vec<f32>,
     /// Green leaf over each cell, all layers, 0..=1000 (what draws water up), as of the last
     /// growth step.
     leaf: Vec<u16>,
@@ -1540,6 +1563,17 @@ impl Plants {
             .min(FULL as u32) as u16
     }
 
+    /// Grass and herbs standing on a cell, kg of dry matter per m²: every ground kind's cover
+    /// times its full weight, times the leaf the season has grown ([`Plants::stand`]).
+    pub fn grass_kg_m2(&self, i: usize) -> f64 {
+        Layer::Ground
+            .kinds()
+            .iter()
+            .map(|&k| self.get(k, i) as f64 / FULL as f64 * k.traits().kg_m2)
+            .sum::<f64>()
+            * self.stand[i] as f64
+    }
+
     /// Water in the root zone as a share of what it holds, 0..=1.
     pub fn wetness(&self, i: usize) -> f64 {
         self.water[i] as f64 / self.holds[i].max(1) as f64
@@ -1568,6 +1602,9 @@ impl Plants {
             h.u32(*v);
         }
         h.write(&self.dry);
+        for v in &self.stand {
+            h.u32(v.to_bits());
+        }
         for v in &self.leaf {
             h.write(&v.to_le_bytes());
         }
@@ -1870,6 +1907,7 @@ impl Plants {
             holds,
             dry: vec![0; n],
             days: 0,
+            stand: vec![0.5; n],
             leaf: vec![0; n],
             age: std::array::from_fn(|_| vec![0; n]),
             leafing: [255; KINDS],
@@ -2049,6 +2087,8 @@ impl Plants {
                 }
             }
             self.dry[i] = 0;
+            // The standing grass goes up with it; the tufts sprout fresh leaf from the roots.
+            self.stand[i] = 0.0;
         }
         any
     }
@@ -2269,6 +2309,20 @@ impl Plants {
                 let target = thirst.max(if warm == 0.0 { 0.3 } else { 0.0 }) * 255.0;
                 let d = b.dry[j] as f64;
                 b.dry[j] = (d + (target - d) * 0.35) as u8;
+                // The sward's leaf: grown with the water, at the pace the grass's warmth and
+                // soil allow; lost faster once it has cured.
+                // Leaf is made from the water the grass transpires, so a wetter root zone
+                // grows more, all the way up (no early ceiling, unlike a plant's spread). The
+                // last of the water clings to the soil past what roots can pull (wilting point),
+                // so a dry year's thin rains grow almost nothing.
+                let water = ((wetness.max(if s.soaked[i] { 1.0 } else { 0.0 }) - LEAF_WILTS)
+                    / (1.0 - LEAF_WILTS))
+                    .clamp(0.0, 1.0);
+                let cured = b.dry[j] as f64 / 255.0;
+                let st = b.stand[j] as f64;
+                let lost = LEAF_LOST_GREEN + (LEAF_LOST_CURED - LEAF_LOST_GREEN) * cured;
+                let st = st + (LEAF_GROWTH * water * warm - lost * st) * dt;
+                b.stand[j] = st.clamp(0.0, LEAF_MOST) as f32;
                 let green: f64 = ALL
                     .iter()
                     .map(|&k| {
@@ -2294,15 +2348,17 @@ impl Plants {
         self.water_sum
             .chunks_mut(BAND)
             .zip(self.dry.chunks_mut(BAND))
+            .zip(self.stand.chunks_mut(BAND))
             .zip(self.leaf.chunks_mut(BAND))
             .zip(self.wood.chunks_mut(BAND))
             .enumerate()
-            .map(|(k, (((water_sum, dry), leaf), wood))| Band {
+            .map(|(k, ((((water_sum, dry), stand), leaf), wood))| Band {
                 start: k * BAND,
                 water_sum,
                 cover: cover.iter_mut().map(|c| c.next().unwrap()).collect(),
                 age: age.iter_mut().map(|c| c.next().unwrap()).collect(),
                 dry,
+                stand,
                 leaf,
                 wood,
             })
@@ -2362,7 +2418,8 @@ impl Plants {
                 * if t.cures {
                     // Fine fuel: a cured grass burns by how much of it stands, against a knee-high
                     // sward of 0.3 kg/m².
-                    (0.25 + 0.75 * dry) * (t.kg_m2 / FINE_FUEL_KG_M2).min(1.5)
+                    (0.25 + 0.75 * dry)
+                        * (t.kg_m2 * self.stand[i] as f64 / FINE_FUEL_KG_M2).min(1.5)
                 } else {
                     damp
                 };
@@ -2432,8 +2489,15 @@ impl Plants {
         // On ground made rich by dung and carcasses the hungry kinds grow lush and rich in
         // protein: the grazing lawns herds come back to (McNaughton 1984; Augustine 2003).
         let lush = t.hungry * self.rich_points(i) / RICH_POINTS_MOST;
+        // Grasses and herbs carry the leaf the season grew; bushes and trees their crowns.
+        let stand = if t.layer == Layer::Ground {
+            self.stand[i] as f64
+        } else {
+            1.0
+        };
         let kg = self.get(k, i) as f64 / FULL as f64
             * t.kg_m2
+            * stand
             * (1.0 + RICH_MORE_LEAF * lush)
             * t.forage.taste
             * on
@@ -2476,6 +2540,19 @@ impl Plants {
         share: f64,
     ) -> [f32; CARRIED.len()] {
         let share = share.clamp(0.0, 1.0);
+        if mouth == Mouth::Graze {
+            // The leaf cropped off the sward: what the grazer ate of all that stands.
+            let standing: f64 = ALL
+                .iter()
+                .filter(|k| k.traits().layer == Layer::Ground)
+                .map(|&k| self.get(k, i) as f64 / FULL as f64 * k.traits().kg_m2)
+                .sum::<f64>()
+                * self.stand[i] as f64;
+            if standing > 0.0 {
+                let eaten = share * self.food(i, mouth, reach_m).kg_m2;
+                self.stand[i] *= (1.0 - eaten / standing).clamp(0.0, 1.0) as f32;
+            }
+        }
         let mut fruit = [0.0f32; CARRIED.len()];
         for k in ALL {
             let (kg, _, _) = self.kind_food(k, i, mouth, reach_m);

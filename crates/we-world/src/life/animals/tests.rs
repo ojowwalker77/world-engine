@@ -657,13 +657,24 @@ fn flamingos_fly_to_soda_water_and_filter_its_bloom() {
     assert!(before > 0.0, "no bloom");
     let side = s.world().resource::<Land>().size() as f32 * 4.0;
     let gid = put(&mut s, Species::Flamingo, 200, -side / 2.0 + 2.0, 0.0);
-    s.run(24 * 3);
+    let n = s.world().resource::<Land>().size();
+    // Hours the flock stood on the soda water. It flies in, works the bloom cell by cell, and
+    // goes off now and then to drink fresh water, so count the hours, not one moment.
+    let mut on_lake = 0;
+    for _ in 0..72 {
+        s.run(1);
+        let a = s.world().resource::<Animals>();
+        let g = a.group(gid).expect("flamingos gone");
+        if cells.contains(&(((g.y / 4.0) as usize) * n + (g.x / 4.0) as usize)) {
+            on_lake += 1;
+        }
+    }
+    assert!(
+        on_lake >= 36,
+        "flamingos on the soda water only {on_lake} of 72 hours"
+    );
+    assert!(bloom(&s) < before, "the bloom was not filtered");
     let a = s.world().resource::<Animals>();
-    let g = a.group(gid).expect("flamingos gone");
-    let land = s.world().resource::<Land>();
-    let n = land.size();
-    let at = ((g.y / 4.0) as usize) * n + (g.x / 4.0) as usize;
-    assert!(cells.contains(&at), "flamingos not on the soda water");
     let fed: f32 = a
         .list
         .iter()

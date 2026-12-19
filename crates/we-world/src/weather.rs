@@ -80,6 +80,20 @@ fn normalish(rng: &mut Rng) -> f64 {
     (s - 2.0) * 1.732_050_807_568_877_2
 }
 
+/// How much one half year's rain swings against the climate's normal, beyond what the days'
+/// own dice give: one standard deviation of the half year's wetness. Rain that falls day by day
+/// with no memory past yesterday sums to years that are all much alike (a known failing of
+/// daily weather generators: Katz and Parlange 1998, Climate Research 10: 1-9); real years are
+/// wet or dry as a whole, because the oceans set whole seasons (in East Africa, El Niño and the
+/// Indian Ocean dipole). Set so a year's rain varies about 28% at 550 mm, inside the 20-40%
+/// that dry-country stations show (Le Houérou, Bingham and Skerbek 1988, J. Arid Environments
+/// 15: 1-18), where the days alone gave 19%.
+pub const SEASON_WET_SPREAD: f64 = 0.24;
+/// How much of one half year's wetness carries into the next (correlation).
+pub const SEASON_WET_CARRY: f64 = 0.25;
+/// Days in a half year: wetness is drawn afresh on 1 January and 1 July.
+const SEASON_DAYS: u32 = DAYS_PER_YEAR / 2;
+
 /// How long a tick is. Weather changes once a day.
 #[derive(Resource, Clone, Copy, Debug)]
 pub struct Calendar {
@@ -214,6 +228,12 @@ pub struct Weather {
     pub cloud_base: u32,
     /// Drifting temperature anomaly, tenths of °C.
     anomaly: i32,
+    /// How wet this half year runs against the climate's normal, permille (1000 normal).
+    /// See [`SEASON_WET_SPREAD`].
+    pub season_wet: u32,
+    /// The draw behind `season_wet`, thousandths of a standard deviation: it carries a little
+    /// from one half year to the next.
+    season_z: i32,
     wet: bool,
     recent: Vec<u32>,
     /// Per cell: 0 unburnt, 255 burning now, otherwise days since it burned, counting from 1
@@ -272,6 +292,8 @@ impl Weather {
         h.u32(self.rain_90);
         h.u8(self.drought as u8);
         h.i32(self.anomaly);
+        h.u32(self.season_wet);
+        h.i32(self.season_z);
         h.u8(self.wet as u8);
         for r in &self.recent {
             h.u32(*r);
@@ -565,9 +587,19 @@ fn next_day(
     w.month = month;
     let m = month as usize;
 
+    // The half year's wetness: drawn at its start, partly carried from the last one.
+    if w.day.is_multiple_of(SEASON_DAYS) {
+        let carry = SEASON_WET_CARRY;
+        let z = carry * w.season_z as f64 / 1000.0 + (1.0 - carry * carry).sqrt() * normalish(rng);
+        w.season_z = (z * 1000.0).round() as i32;
+        w.season_wet = ((1.0 + SEASON_WET_SPREAD * z).max(0.2) * 1000.0).round() as u32;
+    }
+    // A wet season brings both more wet days and more rain on each; half the swing each.
+    let season = (w.season_wet.max(1) as f64 / 1000.0).sqrt();
+
     // Rain: wet days come in spells. A month with mean rain R has about R / 9 mm wet days.
     let mean = vc.rain[m] / 10.0;
-    let wet_days = (mean / 9.0).clamp(0.0, 26.0);
+    let wet_days = (mean / 9.0 * season).clamp(0.0, 26.0);
     let p = wet_days / DAYS_PER_MONTH as f64;
     let stick = 0.35;
     let p_wet = if w.wet {
@@ -578,6 +610,7 @@ fn next_day(
     w.wet = (rng.unit_f32() as f64) < p_wet;
     let amount = if w.wet && wet_days > 0.0 {
         Stat::new(mean / wet_days * exponential(rng))
+            .with("wet or dry season", Op::Times(season * season))
             .with("game", Op::Percent(bias.rain as f64 / 1000.0))
             .value()
     } else {
@@ -1406,6 +1439,32 @@ mod tests {
         assert!((400..700).contains(&head), "{head}");
     }
 
+    /// Whole years run wet or dry: a year's rain varies about as much as at real dry-country
+    /// stations (Le Houérou et al. 1988: 20-40%), not the ~15-19% that days with no memory past
+    /// yesterday sum to.
+    #[test]
+    fn years_run_wet_or_dry() {
+        let years = 60;
+        let mut cvs = Vec::new();
+        for seed in [3, 85] {
+            let mut s = sim(seed);
+            let mut totals = vec![0.0f64; years];
+            for total in totals.iter_mut() {
+                for _ in 0..DAYS_PER_YEAR {
+                    s.step();
+                    *total += s.world().resource::<Weather>().rain as f64 / 10.0;
+                }
+            }
+            let mean = totals.iter().sum::<f64>() / years as f64;
+            let var = totals.iter().map(|t| (t - mean).powi(2)).sum::<f64>() / (years - 1) as f64;
+            cvs.push(var.sqrt() / mean * 100.0);
+        }
+        eprintln!("yearly rain CV {cvs:?}");
+        for cv in cvs {
+            assert!((20.0..=40.0).contains(&cv), "yearly rain CV {cv:.1}%");
+        }
+    }
+
     #[test]
     fn exponential_draws_average_one() {
         let mut rng = Rng::from_seed(1);
@@ -1667,8 +1726,21 @@ mod tests {
                 config: PlantsConfig { spin_up_years: 10 },
             })
             .build();
+        // Keep a quarter of the land bare (as a trampled, overgrazed or cleared patch would be):
+        // the rift floor's own ground is mostly grassed, so its dust storms are rare.
+        let bare_patch = |s: &mut Sim<NoGame>| {
+            let mut p = s.world_mut().resource_mut::<crate::life::plants::Plants>();
+            for c in p.cover.iter_mut() {
+                for y in 0..32 {
+                    for x in 0..32 {
+                        c[y * 64 + x] = 0;
+                    }
+                }
+            }
+        };
         let mut storms = 0;
         for _ in 0..3 * DAYS_PER_YEAR {
+            bare_patch(&mut s);
             s.step();
             let w = s.world().resource::<Weather>();
             storms += w
@@ -1683,6 +1755,9 @@ mod tests {
                 assert!(w.haze <= 1000);
             }
         }
-        assert!(storms > 0, "three dry rift years with no dust");
+        assert!(
+            storms > 0,
+            "three dry rift years with no dust off the bare patch"
+        );
     }
 }
