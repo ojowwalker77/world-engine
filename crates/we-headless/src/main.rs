@@ -512,6 +512,22 @@ fn main() -> ExitCode {
                 "climate   mean {t:.1} C, rain {} mm",
                 c.rain[c.rain.len() / 2]
             );
+            // Standing water at its deepest month: still water deeper than half a metre.
+            let deep: Vec<f64> = land
+                .water
+                .depth
+                .iter()
+                .filter(|&&d| d >= 50)
+                .map(|&d| d as f64 / 100.0)
+                .collect();
+            if !deep.is_empty() {
+                let max = deep.iter().copied().fold(0.0, f64::max);
+                let mean = deep.iter().sum::<f64>() / deep.len() as f64;
+                println!(
+                    "lakes     {} cells over 0.5 m deep, deepest {max:.1} m, mean {mean:.1} m",
+                    deep.len()
+                );
+            }
         }
     }
     if let Some(h) = sim.world().get_resource::<Animals>() {

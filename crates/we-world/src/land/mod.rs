@@ -580,6 +580,10 @@ mod tests {
         assert!(west > east, "{west} {east}");
         // Water gathers in the low ground at the foot of the scarp.
         assert!((0..n * n).any(|i| l.water.is(i, water::kind::POND)));
+        // The ice hollowed a rock basin: the lake is deep enough that winter ice leaves water
+        // under it.
+        let deepest = l.water.depth.iter().copied().max().unwrap();
+        assert!(deepest > 500, "deepest water {deepest} cm");
     }
 
     #[test]
