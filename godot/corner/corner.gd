@@ -291,6 +291,7 @@ func _ready() -> void:
 	# Let mouse drags fall through to _unhandled_input; the panel's own controls still take theirs.
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	view = ClassDB.instantiate("ValleyView")
+	_load_plant_kinds()
 	if specimen != "":
 		CELLS = 4
 		F = CELLS * SUB
@@ -310,6 +311,7 @@ func _ready() -> void:
 		view.set(k, land_inputs[k])
 	add_child(view)
 	view.start_valley()
+	view.want_day(day)
 	_build_render()
 	get_viewport().size_changed.connect(_fit)
 	if capture_dir == "" and bench_s <= 0.0:
@@ -326,7 +328,9 @@ func _process(delta: float) -> void:
 	if not built and specimen != "":
 		return
 	if not built:
-		if view.is_ready():
+		# Wait for the land and the day to show, without holding up the frame: the sim works
+		# them out on its own thread.
+		if view.is_ready() and (after_event != "" or view.has_day(day + 1)):
 			built = true
 			_build_corner()
 			if capture_dir != "":
@@ -1547,7 +1551,7 @@ func _build_far_plants(far: Node3D, n: int, corner_h: PackedFloat32Array, frame:
 	for kind in STAND_KINDS:
 		var field: PackedFloat32Array = stands[kind]
 		var ages: PackedByteArray = view.get_age(day, kind)
-		var unit: float = DRAWN_M[kind]
+		var unit: float = _drawn_m(kind)
 		# A few shapes per kind, made at scale 1 with the corner's own builders, each at two
 		# grains: coarse voxels, and coarser still for the widest views.
 		var shapes: Array = []
@@ -1660,7 +1664,7 @@ func _recentre() -> void:
 	window = nw
 	if at_cell.x >= 0:
 		at_cell = nw
-	await _rebuild_corner(true)
+	_rebuild_corner(true)
 	focus -= moved
 	focus.y -= ground_lo - old_lo
 	_place_camera()
@@ -2064,10 +2068,10 @@ func _bark(vox: Dictionary, c: Vector3, r: float, col: Color) -> void:
 				vox[k] = shade
 
 
-## A round, puffy clump of leaves: a soft ball a little flattened, lit tones banded from top to
-## underside, its rim only lightly broken so the crown reads as one chunky shape.
+## A clump of leaves. Neighbouring sprays rise and dip together, with gold
+## on exposed tips and cooler greens in the hollows.
 ## `sq` squashes it flatter (a thorn tree's crown is a thin pad).
-func _clump(vox: Dictionary, c: Vector3, r: float, palette: Array, sq := 0.86) -> void:
+func _clump(vox: Dictionary, c: Vector3, r: float, palette: Array, sq := 0.86, underside := 1.0) -> void:
 	var ri := int(ceil(r))
 	for dz in range(-ri, ri + 1):
 		for dy in range(-ri, ri + 1):
@@ -2076,22 +2080,26 @@ func _clump(vox: Dictionary, c: Vector3, r: float, palette: Array, sq := 0.86) -
 				if d > 0.94 + rng.randf() * 0.08:
 					continue
 				var yn := clampf(dy / (r * sq), -1.0, 1.0)
-				# Leaves bunch in sprays of about three voxels: each spray shares one lift, so the
-				# crown breaks into lit and shaded clusters rather than single speckled voxels.
 				var k := Vector3i(roundi(c.x) + dx, roundi(c.y) + dy, roundi(c.z) + dz)
-				var spray := _spray_lift(Vector3i(floori(k.x / 3.0), floori(k.y / 3.0), floori(k.z / 3.0)))
-				var tone := yn + spray * 0.45 + (rng.randf() - 0.5) * 0.08
+				# Stagger pairs of voxels so the sprays don't line up in rows.
+				var row := floori(k.z * 0.5)
+				var spray := _spray_lift(Vector3i(floori((k.x + (row & 1)) * 0.5), roundi(c.y), row))
+				var tone := yn * 0.78 + spray * 0.94 + (rng.randf() - 0.5) * 0.32
 				var col: Color
-				if tone > 0.5:
+				if tone > 0.68:
 					col = palette[0]
-				elif tone > 0.0:
+				elif tone > 0.24:
 					col = palette[1]
-				elif tone > -0.5:
+				elif tone > -0.24:
 					col = palette[2]
 				else:
 					col = palette[3]
 				col = col * (0.97 + 0.06 * rng.randf())
 				col.a = 1.0
+				# Trim recessed sprays at the rim after sampling the colour so the
+				# next clump still draws the same random numbers.
+				if d > 0.9 + 0.32 * spray or yn < -underside:
+					continue
 				vox[k] = col
 
 
@@ -2101,18 +2109,41 @@ func _spray_lift(k: Vector3i) -> float:
 	return float(posmod(h, 1000)) / 1000.0 - 0.5
 
 
-const LEAVES := [Color(0.92, 0.92, 0.32), Color(0.58, 0.82, 0.20), Color(0.24, 0.60, 0.18), Color(0.10, 0.36, 0.18)]
+const LEAVES := [Color(1.0, 0.94, 0.31), Color(0.65, 0.80, 0.13), Color(0.25, 0.49, 0.11), Color(0.07, 0.28, 0.15)]
 const WILLOW_LEAVES := [Color(0.84, 0.94, 0.42), Color(0.46, 0.80, 0.32), Color(0.20, 0.58, 0.30), Color(0.08, 0.36, 0.24)]
 const BARK := Color(0.58, 0.34, 0.22)
 const THORN_LEAVES := [Color(0.80, 0.84, 0.36), Color(0.48, 0.66, 0.22), Color(0.22, 0.46, 0.16), Color(0.10, 0.28, 0.12)]
 const THORN_BARK := Color(0.40, 0.28, 0.22)
 const FEVER_LEAVES := [Color(0.90, 0.96, 0.46), Color(0.62, 0.84, 0.30), Color(0.30, 0.58, 0.22), Color(0.12, 0.36, 0.16)]
 const FEVER_BARK := Color(0.82, 0.84, 0.36)
-## Scrub and the trees the sim grows, by its kind names; the trees are the canopy kinds.
-const TREE_KINDS := ["oak", "willow", "acacia", "fever_tree"]
-const STAND_KINDS := ["oak", "willow", "acacia", "fever_tree", "shrub"]
-## Drawn height of each kind's model at scale 1, metres (measured with --ruler).
+## Bushes and trees the sim grows, by its kind names (from the view's get_plant_kinds): the
+## trees are the canopy kinds. Filled in once the view exists.
+var TREE_KINDS: Array = []
+var STAND_KINDS: Array = []
+## Drawn height of each kind's model at scale 1, metres (measured with --ruler). Kinds with no
+## model of their own are drawn with the plain tree or bush and take its height.
 const DRAWN_M := {"oak": 4.3, "willow": 4.5, "acacia": 3.7, "fever_tree": 5.0, "shrub": 0.81}
+
+
+## The bush and tree kinds from the sim, canopy first.
+func _load_plant_kinds() -> void:
+	var kinds: Dictionary = view.get_plant_kinds()
+	TREE_KINDS.clear()
+	STAND_KINDS.clear()
+	var bushes: Array = []
+	for kname in kinds:
+		match kinds[kname]["layer"]:
+			"canopy":
+				TREE_KINDS.append(kname)
+			"shrub":
+				bushes.append(kname)
+	STAND_KINDS = TREE_KINDS + bushes
+
+
+func _drawn_m(kind: String) -> float:
+	if DRAWN_M.has(kind):
+		return DRAWN_M[kind]
+	return DRAWN_M["oak"] if TREE_KINDS.has(kind) else DRAWN_M["shrub"]
 
 
 ## One plant of a kind (a sim kind name), at a scale.
@@ -2122,6 +2153,8 @@ func _plant_vox(kind: String, scale: float) -> Dictionary:
 		"willow": return _season(_tree(scale, WILLOW_LEAVES), "willow")
 		"acacia": return _thorn_tree(scale)
 		"fever_tree": return _fever_tree(scale)
+	if TREE_KINDS.has(kind):
+		return _tree(scale, LEAVES)
 	return _bush(scale)
 
 
@@ -2213,13 +2246,13 @@ func _tree(scale: float, leaves: Array) -> Dictionary:
 		tips.append(fork)
 	tips.append(p + Vector3(0, 4.0 * scale, 0))
 	for t in tips:
-		_clump(vox, t + Vector3(0, 2.0, 0), rng.randf_range(3.6, 5.0) * scale, leaves)
-	# One big soft ball in the middle joins the clumps into a single chunky crown.
+		_clump(vox, t + Vector3(0, 2.0, 0), rng.randf_range(3.6, 5.0) * scale, leaves, 0.86, 0.57)
+	# Keep the middle shallow so the forks show below the leaves.
 	var mid_c := Vector3.ZERO
 	for t in tips:
 		mid_c += t
 	mid_c /= tips.size()
-	_clump(vox, mid_c + Vector3(0, 2.0, 0), 5.0 * scale, leaves)
+	_clump(vox, mid_c + Vector3(0, 2.0, 0), 5.0 * scale, leaves, 0.86, 0.38)
 	return vox
 
 
@@ -2318,7 +2351,7 @@ func _build_trees(root: Node3D, n: int, stands: Dictionary) -> void:
 		var field: PackedFloat32Array = stands[kind]
 		var ages: PackedByteArray = view.get_age(day, kind)
 		# Drawn height of the model at scale 1, metres (measured with --ruler).
-		var unit: float = DRAWN_M[kind]
+		var unit: float = _drawn_m(kind)
 		var cells: Array = []
 		var total := 0.0
 		for z in CELLS:
@@ -3508,38 +3541,40 @@ func _build_specimen() -> void:
 func _go_to_day(d: int) -> void:
 	if busy or not built or specimen != "":
 		return
-	day = maxi(0, d)
+	d = maxi(0, d)
+	view.want_day(d)
+	if not view.has_day(d + 1):
+		# The sim works days out ahead of what is shown, so this is rare (a long jump): keep
+		# showing the current day until it is ready, without holding up the frame.
+		busy = true
+		var t0 := Time.get_ticks_msec()
+		while not view.has_day(d + 1) and Time.get_ticks_msec() - t0 < 20000:
+			await get_tree().process_frame
+		busy = false
+		if not view.has_day(d + 1):
+			return
+	day = d
 	_rebuild_corner(true)
 
 
 ## Days ahead until the sim's weather says something happened (fire, flood, storm, quake...).
+## The sim looks ahead on its own thread; the frame never waits on it.
 func _next_event() -> void:
 	if busy or not built:
 		return
 	busy = true
-	hud.text = "Looking ahead for the next weather event..."
-	await get_tree().process_frame
-	var d := day + 1
 	var t0 := Time.get_ticks_msec()
-	while d < day + 720 and Time.get_ticks_msec() - t0 < 20000:
-		while view.get_days_recorded() <= d and Time.get_ticks_msec() - t0 < 20000:
-			view.request_days(mini(400, d + 1 - view.get_days_recorded()))
-			OS.delay_msec(10)
-		var info: Dictionary = view.get_day(d)
-		if (info.get("events", []) as Array).size() > 0:
-			break
-		d += 1
+	var d: int = view.next_event_day(day)
+	while (d < 0 or d >= day + 720) and view.get_days_recorded() < day + 720 and Time.get_ticks_msec() - t0 < 20000:
+		await get_tree().process_frame
+		d = view.next_event_day(day)
 	busy = false
-	_go_to_day(d)
+	_go_to_day(d if d >= 0 and d < day + 720 else day + 720)
 
 
 func _rebuild_corner(same_place: bool) -> void:
 	busy = true
 	_clear_live()
-	if hud != null:
-		hud.text = "Building day %d..." % day
-	await get_tree().process_frame
-	await get_tree().process_frame
 	if corner_root != null:
 		corner_root.queue_free()
 		corner_root = null
@@ -3755,6 +3790,7 @@ func _regrow(sliders: Dictionary) -> void:
 	built = false
 	hud.text = "Growing the land (a few seconds)..."
 	view.start_valley()
+	view.want_day(day)
 
 
 

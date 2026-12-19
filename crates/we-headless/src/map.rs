@@ -5,7 +5,7 @@ use we_world::land::rock::deposit;
 use we_world::land::soil::SoilKind;
 use we_world::land::water::kind;
 use we_world::land::{Land, Rock};
-use we_world::life::plants::{FULL, Kind, Plants};
+use we_world::life::plants::{ALL, FULL, Kind, Layer, Plants};
 
 fn crc32(d: &[u8]) -> u32 {
     let mut c = 0xffff_ffffu32;
@@ -307,24 +307,29 @@ pub fn plants(l: &Land, p: &Plants, burn: Option<&[u8]>) -> Vec<u8> {
         } else {
             [204.0, 186.0, 150.0]
         };
-        let grass = p.get(Kind::Grass, i) as f64 / full;
-        let reed = p.get(Kind::Reed, i) as f64 / full;
+        // Curing grasses gold or green by how dry they stand; wet-ground plants blue-green;
+        // bushes olive; trees dark, fever trees yellow-green.
+        let share = |keep: &dyn Fn(Kind) -> bool| {
+            ALL.iter()
+                .filter(|k| keep(**k))
+                .map(|&k| p.get(k, i) as f64)
+                .sum::<f64>()
+                / full
+        };
+        let grass = share(&|k| k.traits().cures);
+        let wet = share(&|k| k.traits().layer == Layer::Ground && !k.traits().cures);
         let dry = p.dry[i] as f64 / 255.0;
         let green = mix([112.0, 166.0, 72.0], [214.0, 184.0, 104.0], dry);
-        c = mix(c, green, grass);
-        c = mix(c, [72.0, 150.0, 120.0], reed);
+        c = mix(c, green, grass.min(1.0));
+        c = mix(c, [72.0, 150.0, 120.0], wet.min(1.0));
         c = mix(
             c,
             [110.0, 118.0, 56.0],
-            p.get(Kind::Shrub, i) as f64 / full * 0.9,
+            share(&|k| k.traits().layer == Layer::Shrub).min(1.0) * 0.9,
         );
-        let oak = p.get(Kind::Oak, i) as f64 / full;
-        let willow = p.get(Kind::Willow, i) as f64 / full;
-        c = mix(c, [38.0, 82.0, 40.0], oak * 0.95);
-        c = mix(c, [150.0, 186.0, 140.0], willow * 0.95);
-        let acacia = p.get(Kind::Acacia, i) as f64 / full;
         let fever = p.get(Kind::FeverTree, i) as f64 / full;
-        c = mix(c, [96.0, 110.0, 48.0], acacia * 0.95);
+        let trees = share(&|k| k.traits().layer == Layer::Canopy && k != Kind::FeverTree);
+        c = mix(c, [60.0, 92.0, 44.0], trees.min(1.0) * 0.95);
         c = mix(c, [176.0, 190.0, 70.0], fever * 0.95);
         if let Some(b) = burn {
             let b = b[i];

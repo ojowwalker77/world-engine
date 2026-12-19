@@ -1190,6 +1190,7 @@ version = "0.1.0"
 dependencies = [
  "bevy_ecs",
  "serde",
+ "serde_json",
  "we-core",
  "we-sound",
  "we-world",
@@ -1209,6 +1210,15 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+ "we-world",
+]
+
+[[package]]
+name = "we-train"
+version = "0.1.0"
+dependencies = [
+ "rayon",
+ "we-core",
  "we-world",
 ]
 
