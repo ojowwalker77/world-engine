@@ -4,6 +4,24 @@ Every balance report CI makes on main (`we-headless --report --check`), newest f
 Each run's numbers are one line of `runs.jsonl`; the report itself is kept under `runs/`
 whenever its numbers differ from the last one kept. Written by `scripts/sim_history.py`.
 
+## 2026-12-19 04:26 · 2e968ef · Balance report: movement as GPS collars measure it (#82)
+
+Seed 3, rift floor, 20 years (0.4 years a second). Checks: 10 ok, 1 known failures. Warnings: 3.
+
+Changed since the run before:
+
+- checks: rain 102 → 105, drought 12.9 → 11.7, lightning 5.24 → 4.39, fire 2.39 → 5.7, termite mounds 15.8 → 15.4, woody cover 59.4 → 60.6, plant-eaters 87.6 → 97.2, life settles 1 → 3
+- plants: reed 6.1 → 11, acacia 29 → 31.3, fever_tree 8.7 → 8.4, wire_grass 22.9 → 22.2, salt_grass 4.3 → 5, sedge 4.7 → 4.9, papyrus 0.1 → 0.4, croton 2.4 → 2.5, toothbrush_bush 26.4 → 24.8, raisin_bush 3.3 → 4, aloe 0.4 → 0.3, sansevieria 0.5 → 0.4, commiphora 0.7 → 0.6, doum_palm 2.2 → 2, sycamore_fig 1.6 → 1, desert_date 8.6 → 8.3
+- animals: wildebeest 0.88 → 1.09, buffalo 0.29 → 0.36, impala 0.89 → 1.01
+- warnings 1 → 3
+
+Numbers:
+
+- checks: rain 105, drought 11.7, lightning 4.39, fire 5.7, termite mounds 15.4, woody cover 60.6, grass 0.198, plant-eaters 97.2, animal budget 0, food budget 0, life settles 3 (known)
+- plants, % of the land in the last year: grass 0.0, reed 11.0, shrub 0.0, oak 0.0, willow 0.0, acacia 31.3, fever_tree 8.4, red_oat_grass 0.7, star_grass 0.2, guinea_grass 3.1, wire_grass 22.2, salt_grass 5.0, sedge 4.9, papyrus 0.4, sodom_apple 0.0, leleshwa 0.0, croton 2.5, toothbrush_bush 24.8, raisin_bush 4.0, aloe 0.3, sansevieria 0.4, whistling_thorn 0.2, commiphora 0.6, candelabra 18.0, doum_palm 2.0, sycamore_fig 1.0, desert_date 8.3
+- animals on the land, mean: zebra 0.37, wildebeest 1.09, buffalo 0.36, gazelle 0.56, impala 1.01, giraffe 0.04, warthog 0.25, elephant 0.06, hippo 0.05, lion 0.04, leopard 0.02, cheetah 0.01, wild dog 0.01, hyena 0.11, jackal 0.12, baboon 0.69, vulture 0.0, flamingo 0.0, crocodile 0.05
+- report: [runs/2026-12-19-2e968ef](runs/2026-12-19-2e968ef/report.md), [CI run](https://github.com/ojowwalker77/world-engine/actions/runs/50443301715)
+
 ## 2026-12-19 04:02 · 653aae7 · Brains: a small net per animal, trained by evolution in a headless arena (#75)
 
 Seed 3, rift floor, 20 years (0.3 years a second). Checks: 10 ok, 1 known failures. Warnings: 1.
