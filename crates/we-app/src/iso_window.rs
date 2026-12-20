@@ -6,7 +6,8 @@
 //! and the days turn. While time runs the picture changes every frame.
 //!
 //! Drag to pan, scroll to zoom, Q/E to turn by an eighth, Space to stop or start time, 1 / 2 / 3
-//! for 1x, 4x, 16x, Esc to quit.
+//! for 1x, 4x, 16x, Esc to quit. W, F, R or S and then a click on the land asks the band for
+//! something there (`play.rs`); Esc stops choosing.
 
 #[cfg(not(target_os = "macos"))]
 use std::ffi::c_void;
@@ -21,6 +22,8 @@ use winit::window::{Window, WindowId};
 
 use crate::iso::{self, Shot};
 use crate::live::Live;
+use crate::panel::PanelState;
+use crate::play::Play;
 
 struct Open {
     // Dropped first: the renderer lets go of the surface before the layer and window go.
@@ -44,6 +47,7 @@ struct App {
     frames: u32,
     since: Instant,
     gpu_ms: f32,
+    play: Play,
 }
 
 /// Output (TSR) and internal (path-traced) sizes for a window of physical size `phys` at
@@ -90,6 +94,8 @@ impl App {
             RawWindowHandle::AppKit(h) => {
                 let layer = unsafe { raw_window_metal::Layer::from_ns_view(h.ns_view) };
                 let p = layer.as_ptr().as_ptr();
+                // SAFETY: the layer lives in `Open` for as long as the window.
+                unsafe { self.play.attach(layer.as_ptr()) };
                 (layer, p)
             }
             _ => return Err("not an AppKit window".into()),
@@ -119,6 +125,9 @@ impl App {
             el.exit();
             return;
         }
+        // The panel draws again only when its words change.
+        self.play.state.clock = self.live.panel_clock();
+        self.play.show(&o.window);
         o.scene.frame.time = self.started.elapsed().as_secs_f64();
         o.window.pre_present_notify();
         match o.scene.engine.render(&o.scene.frame) {
@@ -179,6 +188,12 @@ impl ApplicationHandler for App {
         match event {
             WindowEvent::CloseRequested => el.exit(),
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+                if self
+                    .play
+                    .key(&event.logical_key, self.open.as_ref().map(|o| &o.window))
+                {
+                    return;
+                }
                 let turn = match event.logical_key.as_ref() {
                     Key::Named(NamedKey::Escape) => {
                         el.exit();
@@ -219,9 +234,14 @@ impl ApplicationHandler for App {
             }
             WindowEvent::MouseInput {
                 state,
-                button: MouseButton::Left | MouseButton::Right,
+                button: button @ (MouseButton::Left | MouseButton::Right),
                 ..
             } => {
+                if button == MouseButton::Left {
+                    let open = self.open.as_ref().map(|o| (&o.scene, &o.window));
+                    let land = self.live.day().map(|d| (&*self.live.scene, d));
+                    self.play.button(state == ElementState::Pressed, land, open);
+                }
                 self.dragging = state == ElementState::Pressed;
                 self.last_cursor = None;
                 if self.dragging
@@ -231,6 +251,8 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
+                let window = self.open.as_ref().map(|o| &o.window);
+                self.play.cursor(position.x, position.y, window);
                 if !self.dragging {
                     return;
                 }
@@ -287,6 +309,7 @@ pub fn run(live: Live, shot: Shot) -> Result<(), String> {
         frames: 0,
         since: Instant::now(),
         gpu_ms: 0.0,
+        play: Play::new(PanelState::default()),
     };
     el.run_app(&mut app).map_err(|e| e.to_string())?;
     match app.error {

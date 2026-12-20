@@ -289,6 +289,9 @@ pub unsafe fn new_engine(shot: &Shot, window: *mut std::ffi::c_void) -> Result<E
 pub struct Scene {
     pub engine: Engine,
     pub frame: Frame,
+    /// Where the sim's land is drawn in the renderer's metres.
+    #[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
+    pub ground: look::Ground,
 }
 
 fn timed<T>(what: &str, start: Instant, r: T) -> T {
@@ -382,6 +385,7 @@ pub unsafe fn open(
     let camera = engine.snap(&camera);
     Ok(Scene {
         engine,
+        ground: view.ground,
         frame: Frame {
             camera,
             time: 0.0,

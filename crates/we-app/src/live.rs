@@ -396,6 +396,9 @@ pub struct Live {
     /// Where the view starts: the land's middle and its width, metres.
     centre: [f64; 3],
     span: f64,
+    ground: look::Ground,
+    /// The first day shown: the landing day.
+    start: u32,
     /// Time spent setting the figures down each frame, ms, and frames counted.
     pub figure_ms: (f64, u32),
 }
@@ -436,6 +439,11 @@ impl Live {
             follow: false,
             centre: [0.0; 3],
             span: 1.0,
+            ground: look::Ground {
+                shown: (0.0, 0.0),
+                shift: 0.0,
+            },
+            start: spec.days,
             figure_ms: (0.0, 0),
         })
     }
@@ -459,6 +467,7 @@ impl Live {
         let camera = engine.snap(&camera);
         let mut s = iso::Scene {
             engine,
+            ground: self.ground,
             frame: we_iso::Frame {
                 camera,
                 time: 0.0,
@@ -469,6 +478,22 @@ impl Live {
         };
         self.place(&mut s)?;
         Ok(s)
+    }
+
+    /// The clock as the panel shows it: days since the landing (the first day shown is day 1),
+    /// the day of the year, the hour, the speed and whether time is stopped.
+    pub fn panel_clock(&self) -> crate::panel::Clock {
+        let of_year = self
+            .shown
+            .as_ref()
+            .map_or(0, |s| s.day.day + self.clock.day.saturating_sub(s.index));
+        crate::panel::Clock {
+            day: 1 + self.clock.day.saturating_sub(self.start),
+            day_of_year: of_year % we_world::weather::DAYS_PER_YEAR,
+            hour: self.clock.hour,
+            speed: self.clock.speed as f32,
+            paused: self.clock.paused,
+        }
     }
 
     /// Index of the day on screen.
@@ -616,6 +641,7 @@ impl Live {
         );
         self.centre = view.centre;
         self.span = view.span;
+        self.ground = view.ground;
         self.shown = Some(Shown {
             index,
             day,
@@ -640,6 +666,7 @@ impl Live {
             look::sun(self.scene.latitude as f64, shown.day.day, self.clock.hour);
         s.frame.sun_elevation = elevation;
         s.frame.sun_azimuth = azimuth;
+        s.ground = self.ground;
         let t = Instant::now();
         let placed = shown.figures.at(&self.scene, &shown.day, self.clock.hour);
         if self.follow {
@@ -698,14 +725,15 @@ impl Live {
 
 /// A sequence of stills across time, as the window would show it running: for each still the
 /// clock runs `shot.frames` frames at 60 a second and `speed` up to its time, and the last frame
-/// is kept. `save` gets the still's number, the clock and the picture.
+/// is kept. `save` gets the still's number, the clock, the clock as the panel shows it and the
+/// picture.
 pub fn clip(
     spec: WorldSpec,
     shot: &Shot,
     every: f64,
     hours: f64,
     speed: u32,
-    mut save: impl FnMut(u32, &Clock, &[u8]) -> Result<(), String>,
+    mut save: impl FnMut(u32, &Clock, crate::panel::Clock, &mut [u8]) -> Result<(), String>,
 ) -> Result<(), String> {
     let mut live = Live::start(spec, shot.hour, None)?;
     // SAFETY: off screen, no window.
@@ -726,11 +754,11 @@ pub fn clip(
             s.engine.render(&s.frame).map_err(|e| e.to_string())?;
             gpu.push(s.engine.stats().gpu_ms);
         }
-        let rgba = s
+        let mut rgba = s
             .engine
             .pixels(shot.width, shot.height)
             .map_err(|e| e.to_string())?;
-        save(k, &live.clock, &rgba)?;
+        save(k, &live.clock, live.panel_clock(), &mut rgba)?;
     }
     gpu.sort_by(f32::total_cmp);
     eprintln!(

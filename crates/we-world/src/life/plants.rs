@@ -170,6 +170,9 @@ const WILD_WARM_FIT: f64 = 0.25;
 const SUCCULENT_DRAW: f64 = 0.2;
 /// ... and while green: old leaf dies back even in the rains.
 const LEAF_LOST_GREEN: f64 = 0.3;
+/// Share of the bitten-off leaf in reach that grows back in a year of full green leaf: shoots
+/// browsed in summer come again in some weeks; twigs eaten in winter stay eaten until spring.
+const BROWSE_REGROWS: f64 = 10.0;
 /// Share of bush and tree seedlings a full, dry sward keeps from taking.
 const GRASS_HOLDS_SEEDLINGS: f64 = 0.9;
 /// Plants grow every this many days (the water bucket fills and empties every day).
@@ -1929,6 +1932,9 @@ pub struct Plants {
     /// [`LEAF_GROWTH`]): grown with the season's water, cropped by grazers, burnt by fire,
     /// weathering away while cured.
     pub stand: Vec<f32>,
+    /// Share of the bush and tree leaf within an animal's reach on each cell that browsers have
+    /// bitten off, 0..1. It grows back while the leaf is green ([`BROWSE_REGROWS`]).
+    pub browsed: Vec<f32>,
     /// Green leaf over each cell, all layers, weighted by how much water each kind draws
     /// ([`Kind::draws_water`]), 0..=1000 (what draws water up), as of the last
     /// growth step.
@@ -2031,6 +2037,9 @@ impl Plants {
         }
         h.write(&self.dry);
         for v in &self.stand {
+            h.u32(v.to_bits());
+        }
+        for v in &self.browsed {
             h.u32(v.to_bits());
         }
         for v in &self.leaf {
@@ -2389,6 +2398,7 @@ impl Plants {
             dry: vec![0; n],
             days: 0,
             stand: vec![0.5; n],
+            browsed: vec![0.0; n],
             leaf: vec![0; n],
             age: std::array::from_fn(|_| vec![0; n]),
             leafing: [255; KINDS],
@@ -2872,6 +2882,11 @@ impl Plants {
                 b.leaf[j] = (green.min(1.0) * 1000.0) as u16;
             }
         });
+        // Browsed shoots come again while the leaf is green.
+        for (b, &l) in self.browsed.iter_mut().zip(&self.leaf) {
+            let back = (BROWSE_REGROWS * l as f64 / 1000.0 * dt).min(1.0);
+            *b -= (*b as f64 * back) as f32;
+        }
         self.dropped = in_dung;
         self.trodden = hooves;
     }
@@ -3043,7 +3058,7 @@ impl Plants {
         let stand = if t.layer == Layer::Ground {
             self.stand[i] as f64
         } else {
-            1.0
+            1.0 - self.browsed[i] as f64
         };
         let kg = self.get(k, i) as f64 / FULL as f64
             * t.kg_m2
@@ -3102,6 +3117,11 @@ impl Plants {
                 let eaten = share * self.food(i, mouth, reach_m).kg_m2;
                 self.stand[i] *= (1.0 - eaten / standing).clamp(0.0, 1.0) as f32;
             }
+        }
+        if mouth == Mouth::Browse {
+            // The leaf bitten off the bushes and the low branches.
+            let b = &mut self.browsed[i];
+            *b += (share * (1.0 - *b as f64)) as f32;
         }
         let mut fruit = [0.0f32; CARRIED.len()];
         for k in ALL {

@@ -8,8 +8,10 @@
 //! world --plain --shot out.png       the flat debug look (wgpu) instead
 //! world --no-animals --shot out.png  the land and plants alone, with nothing grazing them
 //! world --zoom 8 --follow --shot out.png  close in on the busiest group of animals
+//! world --panel state.txt --shot out.png    lay the player's panel over the still
 //! world --sandbox --days 140 --hour 6 --size 640x360 --frames 12 --clip shots --every 3 --hours 24
 //!                                    a still every 3 game hours for a day, as the window runs
+//!                                    (with --panel, the panel over each, on the running clock)
 //! ```
 //!
 //! The window keeps the world running: one game day takes 10 seconds. Space stops and starts
@@ -21,6 +23,10 @@
 
 mod camera;
 mod figures;
+mod font;
+// The gesture and the ground pick serve the window; Linux has no path-traced window yet.
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
+mod gesture;
 mod gpu;
 mod iso;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -28,6 +34,13 @@ mod iso_window;
 mod live;
 mod look;
 mod mesh;
+#[cfg(target_os = "macos")]
+mod overlay_mac;
+mod panel;
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
+mod pick;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+mod play;
 mod window;
 mod world;
 
@@ -52,6 +65,8 @@ struct Args {
     every: f64,
     hours: f64,
     speed: u32,
+    /// Lay the panel over the still, showing the state written in this file.
+    panel: Option<PathBuf>,
 }
 
 fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
@@ -70,6 +85,7 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
         every: 3.0,
         hours: 24.0,
         speed: 1,
+        panel: None,
     };
     while let Some(arg) = it.next() {
         let mut value = |name: &str| it.next().ok_or(format!("{name} needs a value"));
@@ -127,6 +143,7 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
             "--clip" => a.clip = Some(PathBuf::from(value("--clip")?)),
             "--plain" => a.plain = true,
             "--follow" => a.follow = true,
+            "--panel" => a.panel = Some(PathBuf::from(value("--panel")?)),
             "--shot" => a.shot = Some(PathBuf::from(value("--shot")?)),
             "--sandbox" => a.world.sandbox = true,
             "--no-animals" => a.world.animals = false,
@@ -138,7 +155,7 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
             }
             "-h" | "--help" => {
                 return Err(
-                    "world [--seed N] [--land CELLS] [--sandbox] [--no-animals] [--days N] [--size WxH] [--zoom X] [--hour H] [--heading 0-7] [--frames N] [--plain] [--follow] [--shot out.png] [--clip DIR [--every HOURS] [--hours HOURS] [--speed 1|4|16]]"
+                    "world [--seed N] [--land CELLS] [--sandbox] [--no-animals] [--days N] [--size WxH] [--zoom X] [--hour H] [--heading 0-7] [--frames N] [--plain] [--follow] [--panel state.txt] [--shot out.png] [--clip DIR [--every HOURS] [--hours HOURS] [--speed 1|4|16]]"
                         .into(),
                 );
             }
@@ -155,6 +172,26 @@ fn write_png(path: &PathBuf, width: u32, height: u32, rgba: &[u8]) -> Result<(),
     enc.set_depth(png::BitDepth::Eight);
     let mut w = enc.write_header().map_err(|e| e.to_string())?;
     w.write_image_data(rgba).map_err(|e| e.to_string())
+}
+
+/// The panel's state from the `--panel` file, if one was given. `day` is the sim's day shown,
+/// for the day of the year when the file does not say.
+fn panel_state(args: &Args, day: u32) -> Result<Option<panel::PanelState>, String> {
+    let Some(file) = &args.panel else {
+        return Ok(None);
+    };
+    let text = std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
+    let year = we_world::weather::DAYS_PER_YEAR;
+    panel::PanelState::from_lines(&text, day % year).map(Some)
+}
+
+/// Lay the panel over a still, its type sized as on a screen of 720 points.
+fn lay_panel(args: &Args, state: &panel::PanelState, rgba: &mut [u8]) {
+    let per_point = args.height as f64 / 720.0;
+    let scale = panel::scale_for(args.height, per_point);
+    let mut p = panel::Panel::default();
+    p.update(state, args.width, args.height, scale);
+    p.over(rgba);
 }
 
 /// The settings of the path-traced view.
@@ -176,13 +213,22 @@ fn run(args: Args) -> Result<(), String> {
     if let Some(dir) = &args.clip {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         let shot = shot(&args);
+        // The panel shows the file's chronicle and asks, on the running clock.
+        let state = panel_state(&args, 0)?;
         return live::clip(
             args.world,
             &shot,
             args.every,
             args.hours,
             args.speed,
-            |k, clock, rgba| {
+            |k, clock, now, rgba| {
+                if let Some(state) = &state {
+                    let state = panel::PanelState {
+                        clock: now,
+                        ..state.clone()
+                    };
+                    lay_panel(&args, &state, rgba);
+                }
                 let minutes = (clock.hour * 60.0).round() as u32;
                 let path = dir.join(format!(
                     "{k:03}-day{}-{:02}{:02}.png",
@@ -243,7 +289,10 @@ fn run(args: Args) -> Result<(), String> {
         eprintln!("stems per hectare: {}", per_ha.join(", "));
         let shot = shot(&args);
         let path = args.shot.as_ref().expect("the window is handled above");
-        let rgba = iso::still(&grown, &shot)?;
+        let mut rgba = iso::still(&grown, &shot)?;
+        if let Some(state) = panel_state(&args, grown.day.day)? {
+            lay_panel(&args, &state, &mut rgba);
+        }
         write_png(path, args.width, args.height, &rgba)?;
         eprintln!("wrote {}", path.display());
         return Ok(());
