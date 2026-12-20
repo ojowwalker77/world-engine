@@ -10,7 +10,9 @@
 //!
 //! The score is only how well each animal lived: days alive, and for those alive at the end,
 //! the food and water they carry. Nothing scores where they went, who they stood near or what
-//! they did. The arena's edge is open, as the world's is: an animal that walks over it goes on
+//! they did. The arena has no edge: an animal that walks off one side comes in at the other, so
+//! it lives on the land as on a piece of wider country and never learns that a map ends. With
+//! [`Setup::wrap`] off, the arena's edge is open instead: an animal that walks over it goes on
 //! into the country, and its life in the arena ends there with the stores it carried out and
 //! each day it had left counted at [`Setup::leave_worth`] of a day lived here, so leaving pays
 //! only when staying would pay less.
@@ -58,6 +60,10 @@ pub struct Setup {
     /// against a day lived in the arena: the country beyond is open but unknown. Below 1, so
     /// staying pays while the land feeds it, and leaving pays when it would die here.
     pub leave_worth: f32,
+    /// The arena has no edge: an animal walking off one side comes in at the other, so it
+    /// never learns anything of an edge, which the world's land does not have either (past it
+    /// is more country). Without this the edge is open and leaving counts by `leave_worth`.
+    pub wrap: bool,
 }
 
 impl Default for Setup {
@@ -71,6 +77,7 @@ impl Default for Setup {
             start_hour: 6,
             keep_days: 0.5,
             leave_worth: 0.5,
+            wrap: true,
         }
     }
 }
@@ -457,12 +464,15 @@ pub fn run(world: &Frozen, setup: &Setup, drivers: &[Driver], seed: u64) -> Vec<
                         (one.body.x, one.body.y),
                         cell_m,
                         |x, y| {
-                            x >= 0.0
-                                && y >= 0.0
-                                && x < side
-                                && y < side
-                                && (cell(x, y) != cell(before.x, before.y)
-                                    && !walkable(land, s, cell(x, y), month))
+                            let inside = x >= 0.0 && y >= 0.0 && x < side && y < side;
+                            let (x, y) = if setup.wrap {
+                                (x.rem_euclid(side), y.rem_euclid(side))
+                            } else {
+                                (x, y)
+                            };
+                            (inside || setup.wrap)
+                                && cell(x, y) != cell(before.x, before.y)
+                                && !walkable(land, s, cell(x, y), month)
                         },
                     );
                     if took < 1.0 {
@@ -477,7 +487,10 @@ pub fn run(world: &Frozen, setup: &Setup, drivers: &[Driver], seed: u64) -> Vec<
                     let (dx, dy) = (one.body.x - before.x, one.body.y - before.y);
                     o_.metres += (dx * dx + dy * dy).sqrt() as f64;
                     one.a.energy -= took * (e.joules - l.stand_w_kg * l.kg * dt).max(0.0) / l.day_j;
-                    if one.body.x < 0.0
+                    if setup.wrap {
+                        one.body.x = one.body.x.rem_euclid(side);
+                        one.body.y = one.body.y.rem_euclid(side);
+                    } else if one.body.x < 0.0
                         || one.body.y < 0.0
                         || one.body.x >= side
                         || one.body.y >= side

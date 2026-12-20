@@ -13,6 +13,8 @@
 //!
 //! The `we-train` binary runs it all for animals and writes a report; `we-settlers` does the
 //! same for the settlers.
+//! `we-train-world` trains the northern plant-eaters in the world itself: fresh sandbox worlds
+//! where they walk in and out over the edges, under every rule the world has.
 
 pub mod arena;
 pub mod es;

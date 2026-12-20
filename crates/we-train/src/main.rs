@@ -4,7 +4,7 @@
 //!            [--months 0,3,6,9]
 //!            [--kinds zebra:20,lion:4] [--from DIR]
 //!            [--days 3] [--step 20] [--fine 2] [--gens 200] [--pairs 24] [--lives 1]
-//!            [--keep 0.5] [--leave 0.5] [--per-kind] [--sigma 0.1] [--lr 0.02] [--out DIR]
+//!            [--keep 0.5] [--leave 0.5] [--per-kind] [--edge wrap|open] [--sigma 0.1] [--lr 0.02] [--out DIR]
 //!
 //! Grows the world of `--seed` (`--map`, `--cells` across, plants grown for `--plants` years)
 //! and holds it in the middle of each of `--months` (default: the driest). Lives take the
@@ -49,6 +49,8 @@ struct Args {
     leave: f32,
     /// Each kind trains a brain of its own instead of sharing its group's.
     per_kind: bool,
+    /// The arena wraps round (`--edge wrap`, the default) or its edge is open (`--edge open`).
+    wrap: bool,
     gens: u64,
     pairs: usize,
     lives: u64,
@@ -85,6 +87,7 @@ fn parse() -> Result<Args, String> {
         keep: 0.5,
         leave: 0.5,
         per_kind: false,
+        wrap: true,
         gens: 200,
         pairs: 24,
         lives: 1,
@@ -121,6 +124,13 @@ fn parse() -> Result<Args, String> {
             "--keep" => a.keep = num(v()?)? as f32,
             "--leave" => a.leave = num(v()?)? as f32,
             "--per-kind" => a.per_kind = true,
+            "--edge" => {
+                a.wrap = match v()?.as_str() {
+                    "wrap" => true,
+                    "open" => false,
+                    e => return Err(format!("--edge: wrap or open, not {e}")),
+                }
+            }
             "--gens" => a.gens = num(v()?)? as u64,
             "--pairs" => a.pairs = num(v()?)? as usize,
             "--lives" => a.lives = num(v()?)? as u64,
@@ -349,6 +359,7 @@ fn main() -> ExitCode {
         fine_s: a.fine_s,
         keep_days: a.keep,
         leave_worth: a.leave,
+        wrap: a.wrap,
         ..Setup::default()
     };
     // The brain groups in the arena, in the order they first appear, and each kind's group.

@@ -67,27 +67,37 @@ impl Es {
         eps
     }
 
+    /// The seeds of a generation's pairs of tries.
+    pub fn seeds(&self, generation: u64) -> Vec<u64> {
+        (0..self.pairs as u64).map(|p| mix(generation, p)).collect()
+    }
+
+    /// The weights of one try: the pair of `seed`, changed up (`up`) or down.
+    pub fn tried(&self, seed: u64, up: bool) -> Vec<f32> {
+        let eps = self.noise(seed, self.theta.len());
+        let s = if up { self.sigma } else { -self.sigma };
+        self.theta
+            .iter()
+            .zip(&eps)
+            .map(|(t, e)| t + s * e)
+            .collect()
+    }
+
     /// One generation. `score(weights, gen)` lives a set of lives with those weights and
     /// returns their mean score; every try of a generation is scored on the same lives.
     pub fn step(&mut self, generation: u64, score: impl Fn(&[f32]) -> f64 + Sync) -> Generation {
-        let d = self.theta.len();
-        let seeds: Vec<u64> = (0..self.pairs as u64).map(|p| mix(generation, p)).collect();
+        let seeds = self.seeds(generation);
         let tries: Vec<(f64, f64)> = seeds
             .par_iter()
-            .map(|&s| {
-                let eps = self.noise(s, d);
-                let mut w = self.theta.clone();
-                for (wj, e) in w.iter_mut().zip(&eps) {
-                    *wj += self.sigma * e;
-                }
-                let up = score(&w);
-                for ((wj, e), th) in w.iter_mut().zip(&eps).zip(&self.theta) {
-                    *wj = th - self.sigma * e;
-                }
-                let down = score(&w);
-                (up, down)
-            })
+            .map(|&s| (score(&self.tried(s, true)), score(&self.tried(s, false))))
             .collect();
+        self.learn(&seeds, &tries)
+    }
+
+    /// Move the weights toward the tries that scored better: `tries[p]` is how the pair of
+    /// `seeds[p]` scored, up and down.
+    pub fn learn(&mut self, seeds: &[u64], tries: &[(f64, f64)]) -> Generation {
+        let d = self.theta.len();
         // Centred ranks over all tries.
         let mut all: Vec<(f64, usize)> = tries
             .iter()
