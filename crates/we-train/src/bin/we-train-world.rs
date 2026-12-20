@@ -2,7 +2,7 @@
 //!
 //!   we-train-world [--from DIR] [--out DIR] [--gens 40] [--pairs 12] [--lives 2]
 //!                  [--days 60] [--push 4000] [--plants 10] [--leave 0.5]
-//!                  [--sigma 0.1] [--lr 0.02]
+//!                  [--ahead 1] [--sigma 0.1] [--lr 0.02]
 //!
 //! Each life is a fresh sandbox world (its own seed, weather and plants), run under the group
 //! rules up to a start day spread over the year, then for `--days` days with moose, roe deer
@@ -15,8 +15,8 @@
 //! and all three train together: every try changes all three, and each kind's change is judged
 //! by its own animals' score. An animal scores each day it lived on the land, half for being
 //! alive and half for how fed and watered it was; each day it had left counts at `--leave`
-//! times how full it was if it walked off; and up to a day more for the food and water it
-//! carries at the end. Nothing scores where it went or what it did.
+//! times how full it was if it walked off; and up to `--ahead` days more for the food and
+//! water it carries at the end. Nothing scores where it went or what it did.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -49,6 +49,7 @@ struct Args {
     push: i32,
     plants: u32,
     leave: f64,
+    ahead: f64,
     sigma: f32,
     lr: f32,
 }
@@ -64,6 +65,7 @@ fn parse() -> Result<Args, String> {
         push: 4000,
         plants: 10,
         leave: 0.5,
+        ahead: 1.0,
         sigma: 0.1,
         lr: 0.02,
     };
@@ -81,6 +83,7 @@ fn parse() -> Result<Args, String> {
             "--push" => a.push = num(v()?)? as i32,
             "--plants" => a.plants = num(v()?)? as u32,
             "--leave" => a.leave = num(v()?)?,
+            "--ahead" => a.ahead = num(v()?)?,
             "--sigma" => a.sigma = num(v()?)? as f32,
             "--lr" => a.lr = num(v()?)? as f32,
             _ => return Err(format!("unknown argument {k}")),
@@ -219,11 +222,12 @@ fn life(a: &Args, seed: u64, brains: &[Vec<f32>]) -> [Tally; 3] {
         }
         last = now;
     }
-    // Up to a day more for full stores at the end.
+    // The days ahead of those still on the land at the end, `--ahead` of them, count by how
+    // full they are: a life that ends starving on a bare spot is worth little more.
     let an = sim.world().resource::<Animals>();
     for x in &an.list {
         if let Some(k) = slot(x.species) {
-            t[k].score += fullness(x);
+            t[k].score += a.ahead * fullness(x);
         }
     }
     t
