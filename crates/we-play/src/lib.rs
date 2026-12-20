@@ -264,7 +264,9 @@ pub struct Recorder<'v, F: FnMut(Hour) -> bool> {
     roofs: usize,
     sown: f32,
     reaped: f32,
-    stored: f32,
+    /// A store worth telling stands; the first one has been told.
+    store_full: bool,
+    store_told: bool,
     landed: bool,
     sowed_year: Option<u32>,
     reaped_year: Option<u32>,
@@ -290,6 +292,8 @@ struct PersonHour {
     cold: bool,
 }
 
+/// Food in store, kcal, that counts as a store laid in (a few days for the band).
+const STORE_TOLD_KCAL: f32 = 30_000.0;
 /// How cold a person must feel to count as too cold (shivering hard).
 const COLD_FEEL: f32 = 0.6;
 /// How hungry, with no food carried, to count as going hungry.
@@ -312,7 +316,8 @@ impl<'v, F: FnMut(Hour) -> bool> Recorder<'v, F> {
             roofs: 0,
             sown: 0.0,
             reaped: 0.0,
-            stored: 0.0,
+            store_full: false,
+            store_told: false,
             landed: false,
             sowed_year: None,
             reaped_year: None,
@@ -604,13 +609,19 @@ impl<F: FnMut(Hour) -> bool> Watch for Recorder<'_, F> {
             new_events.push((None, PeopleWhat::Reaped));
         }
         self.reaped = reaped;
+        // Told only past a few days' food, so food put down and taken up again within the
+        // hour does not read as a store filled and emptied.
         let stored: f32 = c.store.iter().sum();
-        if stored > 0.0 && self.stored <= 0.0 {
-            new_events.push((None, PeopleWhat::Stored));
-        } else if stored <= 1.0 && self.stored > 1.0 {
+        if stored >= STORE_TOLD_KCAL && !self.store_full {
+            self.store_full = true;
+            if !self.store_told {
+                self.store_told = true;
+                new_events.push((None, PeopleWhat::Stored));
+            }
+        } else if stored <= 1.0 && self.store_full {
+            self.store_full = false;
             new_events.push((None, PeopleWhat::StoreEmpty));
         }
-        self.stored = stored;
         for (who, what) in new_events {
             self.event(who, what);
         }

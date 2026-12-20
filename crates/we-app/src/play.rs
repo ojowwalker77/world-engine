@@ -50,9 +50,8 @@ impl Play {
         }
     }
 
-    /// Where each ask the player places goes (until the band's session takes them, they are
-    /// only written to the log).
-    #[allow(dead_code)]
+    /// Where each ask the player places goes (without a band on the land, they are only
+    /// written to the log).
     pub fn on_ask(&mut self, f: impl FnMut(AskSpot) + 'static) {
         self.on_ask = Box::new(f);
     }
