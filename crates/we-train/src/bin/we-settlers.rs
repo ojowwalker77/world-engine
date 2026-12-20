@@ -1,14 +1,18 @@
 //! Train the settlers' brain in the sandbox valley and report what came of it.
 //!
-//!   we-settlers [--seed 5] [--plants 60] [--people 11] [--landing 140] [--days 360]
-//!               [--from FILE] [--first-gen 0] [--gens 100] [--pairs 24] [--lives 3]
-//!               [--sigma 0.1] [--lr 0.005] [--judge 6] [--out DIR]
+//!   we-settlers [--seed 5] [--plants 60] [--people 11] [--life-days 6] [--landing 140]
+//!               [--days 360] [--from FILE] [--first-gen 0] [--gens 100] [--pairs 24]
+//!               [--lives 6] [--sigma 0.1] [--lr 0.005] [--judge 6] [--out DIR]
 //!
 //! Grows the sandbox (`--seed`, plants grown `--plants` years) and records a year of it. A band
-//! of `--people` founders (drawn by the genes engine) lands on day `--landing` of the year with
-//! a few days' food each and lives `--days` days, each person with their own copy
-//! of one brain. Each generation tries `--pairs` pairs of small changes to the brain, each on the
-//! same `--lives` bands.
+//! of `--people` founders (drawn by the genes engine), each person with their own copy of one
+//! brain, lives short lives of `--life-days` days from any day of the year, the camp in any
+//! state and the band asked something or not (`settlers::everyday`). Each generation tries
+//! `--pairs` pairs of small changes to the brain, each on the same `--lives` lives.
+//!
+//! The report judges everyday living on held-out short lives, then a whole year (landing on day
+//! `--landing`, `--days` days) twice: the band left alone, and the band asked by a sensible
+//! asker looking ahead to winter.
 //!
 //! `--from FILE` starts from a saved brain (an untrained one otherwise), even one saved before
 //! inputs or outputs were added (they start at nought). To go on from an earlier run, pass its
@@ -32,6 +36,7 @@ struct Args {
     seed: u64,
     plants: u32,
     setup: Setup,
+    life_days: u32,
     from: Option<PathBuf>,
     gens: u64,
     first_gen: u64,
@@ -48,11 +53,12 @@ fn parse() -> Result<Args, String> {
         seed: 5,
         plants: 60,
         setup: Setup::default(),
+        life_days: settlers::LIFE_DAYS,
         from: None,
         gens: 100,
         first_gen: 0,
         pairs: 24,
-        lives: 3,
+        lives: 6,
         sigma: 0.1,
         lr: 0.005,
         judge: 6,
@@ -68,6 +74,7 @@ fn parse() -> Result<Args, String> {
             "--people" => a.setup.people = num(v()?)? as usize,
             "--landing" => a.setup.landing_day = num(v()?)? as u32,
             "--days" => a.setup.days = num(v()?)? as u32,
+            "--life-days" => a.life_days = num(v()?)? as u32,
             "--from" => a.from = Some(PathBuf::from(v()?)),
             "--gens" => a.gens = num(v()?)? as u64,
             "--first-gen" => a.first_gen = num(v()?)? as u64,
@@ -91,6 +98,46 @@ fn judge(v: &Valley, s: &Setup, d: Driver, bands: u64) -> Vec<Outcome> {
         .into_par_iter()
         .map(|k| settlers::live(v, s, d, mix(HELD_OUT, k)))
         .collect()
+}
+
+/// Held-out short lives, each in its own drawn setup.
+fn judge_everyday(v: &Valley, life: &Setup, d: Driver, lives: u64) -> Vec<(Setup, Outcome)> {
+    (0..lives)
+        .into_par_iter()
+        .map(|k| {
+            let s = settlers::everyday(life, v, mix(HELD_OUT + 1, k));
+            let o = settlers::live(v, &s, d, mix(HELD_OUT, k));
+            (s, o)
+        })
+        .collect()
+}
+
+fn everyday_row(name: &str, os: &[(Setup, Outcome)]) -> String {
+    let only: Vec<Outcome> = os.iter().map(|(_, o)| o.clone()).collect();
+    let alive = mean(&only, |o| o.alive_end as f64 / o.people.max(1) as f64);
+    let pd = |f: &dyn Fn(&Outcome) -> f64| mean(&only, |o| o.per_person_day(f(o)));
+    let asked: Vec<&Outcome> = os
+        .iter()
+        .filter(|(s, _)| s.asks != settlers::Asks::None)
+        .map(|(_, o)| o)
+        .collect();
+    let answered = asked.iter().map(|o| o.answered_h).sum::<f64>()
+        / asked.iter().map(|o| o.asked_days).sum::<f64>().max(1e-6);
+    format!(
+        "| {name} | {:.3} | {:.0}% | {:.0} | {:.0} | {:.0} | {:.1} | {:.1} | {answered:.2} |",
+        mean(&only, |o| o.score),
+        100.0 * alive,
+        pd(&|o| o.eaten_kcal),
+        pd(&|o| o.berries_kcal),
+        pd(&|o| o.fish_kcal),
+        pd(&|o| o.wood_kg),
+        mean(&only, |o| o.fires as f64),
+    )
+}
+
+fn everyday_deaths(os: &[(Setup, Outcome)]) -> String {
+    let only: Vec<Outcome> = os.iter().map(|(_, o)| o.clone()).collect();
+    deaths(&only)
 }
 
 fn mean(os: &[Outcome], f: impl Fn(&Outcome) -> f64) -> f64 {
@@ -190,15 +237,24 @@ fn main() -> ExitCode {
         }
     };
     let mut es = Es::new(start.clone(), a.pairs, a.sigma, a.lr);
+    let life = Setup {
+        days: a.life_days,
+        ..a.setup.clone()
+    };
     let mut curve = String::from("generation,mean,best,seconds\n");
     let t0 = Instant::now();
     for g in a.first_gen..a.first_gen + a.gens {
         let lives: Vec<u64> = (0..a.lives).map(|k| mix(g, k)).collect();
-        let (v, s) = (&valley, &a.setup);
+        let v = &valley;
+        let setups: Vec<Setup> = lives
+            .iter()
+            .map(|&seed| settlers::everyday(&life, v, seed))
+            .collect();
         let score = |w: &[f32]| -> f64 {
             lives
                 .iter()
-                .map(|&seed| settlers::live(v, s, Driver::Brain(w), seed).score)
+                .zip(&setups)
+                .map(|(&seed, s)| settlers::live(v, s, Driver::Brain(w), seed).score)
                 .sum::<f64>()
                 / lives.len() as f64
         };
@@ -214,35 +270,59 @@ fn main() -> ExitCode {
     let train_s = t0.elapsed().as_secs_f64();
 
     let tj = Instant::now();
-    let still = judge(&valley, &a.setup, Driver::Still, a.judge);
-    let routine = judge(&valley, &a.setup, Driver::Routine, a.judge);
-    let first = judge(&valley, &a.setup, Driver::Brain(&start), a.judge);
-    let trained = judge(&valley, &a.setup, Driver::Brain(&es.theta), a.judge);
+    let short = a.judge * 8;
+    let e_still = judge_everyday(&valley, &life, Driver::Still, short);
+    let e_first = judge_everyday(&valley, &life, Driver::Brain(&start), short);
+    let e_trained = judge_everyday(&valley, &life, Driver::Brain(&es.theta), short);
+    let alone = a.setup.clone();
+    let asked = Setup {
+        asks: settlers::Asks::Player,
+        ..a.setup.clone()
+    };
+    let still = judge(&valley, &alone, Driver::Still, a.judge);
+    let routine = judge(&valley, &alone, Driver::Routine, a.judge);
+    let first_alone = judge(&valley, &alone, Driver::Brain(&start), a.judge);
+    let first_asked = judge(&valley, &asked, Driver::Brain(&start), a.judge);
+    let trained_alone = judge(&valley, &alone, Driver::Brain(&es.theta), a.judge);
+    let trained_asked = judge(&valley, &asked, Driver::Brain(&es.theta), a.judge);
     let judge_s = tj.elapsed().as_secs_f64();
 
     let mut r = String::new();
     let _ = writeln!(r, "# Settlers in the sandbox valley\n");
     let _ = writeln!(
         r,
-        "Sandbox seed {}, {} people landing on day {} of the year with a few days' food each, \
-         living {} days. Trained {} generations ({} pairs, {} bands each) in {:.0} s; judged on {} bands \
-         none of them trained on ({:.0} s).\n",
-        a.seed,
-        a.setup.people,
-        a.setup.landing_day,
-        a.setup.days,
-        a.gens,
-        a.pairs,
-        a.lives,
-        train_s,
-        a.judge,
-        judge_s
+        "Sandbox seed {}, {} people. Trained {} generations ({} pairs, {} lives each) on lives of {} \
+         days from any day of the year, in {:.0} s; judged on lives none of them trained on ({:.0} s).\n",
+        a.seed, a.setup.people, a.gens, a.pairs, a.lives, a.life_days, train_s, judge_s
     );
     let _ = writeln!(
         r,
-        "Per band, mean over the judged bands. Food and wood are per person per day alive (kcal, kg). \
-         Sown: ground sown in spring. Roof: the best roof built (1 = whole). \
-         Apart: mean distance to the nearest other person, m.\n"
+        "## Everyday living\n\n{short} short lives of {} days, each from a drawn day of the year, the camp \
+         in a drawn state (roof or not, wood laid or not, food stored or not), asked something or not. \
+         Alive: share of people alive at the end. Food and wood per person per day alive (kcal, kg). \
+         Answered: hours' worth of asked work per person per day asked.\n",
+        a.life_days
+    );
+    let _ = writeln!(
+        r,
+        "| brain | score | alive | eaten | berries | fish | wood | fires | answered |"
+    );
+    let _ = writeln!(r, "|---|---|---|---|---|---|---|---|---|");
+    let _ = writeln!(r, "{}", everyday_row("stand still", &e_still));
+    let _ = writeln!(r, "{}", everyday_row("before", &e_first));
+    let _ = writeln!(r, "{}", everyday_row("trained", &e_trained));
+    let _ = writeln!(r, "\nDeaths per life by cause:\n");
+    let _ = writeln!(r, "- stand still: {}", everyday_deaths(&e_still));
+    let _ = writeln!(r, "- before: {}", everyday_deaths(&e_first));
+    let _ = writeln!(r, "- trained: {}", everyday_deaths(&e_trained));
+    let _ = writeln!(
+        r,
+        "\n## A whole year\n\nLanding on day {} with a few days' food each, living {} days; {} bands. \
+         Alone: nobody asks anything. Asked: each morning an asker looking ahead to winter asks for \
+         sowing in spring, then a roof at the camp, then wood and food laid in there. \
+         Food and wood are per person per day alive (kcal, kg). Roof: the best roof built (1 = whole). \
+         Apart: mean distance to the nearest other person, m.\n",
+        a.setup.landing_day, a.setup.days, a.judge
     );
     let _ = writeln!(
         r,
@@ -254,17 +334,29 @@ fn main() -> ExitCode {
     );
     let _ = writeln!(r, "{}", row("stand still", &still));
     let _ = writeln!(r, "{}", row("lab routine", &routine));
-    let _ = writeln!(r, "{}", row("untrained", &first));
-    let _ = writeln!(r, "{}", row("trained", &trained));
+    let _ = writeln!(r, "{}", row("before, alone", &first_alone));
+    let _ = writeln!(r, "{}", row("before, asked", &first_asked));
+    let _ = writeln!(r, "{}", row("trained, alone", &trained_alone));
+    let _ = writeln!(r, "{}", row("trained, asked", &trained_asked));
     let _ = writeln!(r, "\nDeaths per band by cause:\n");
-    let _ = writeln!(r, "- stand still: {}", deaths(&still));
-    let _ = writeln!(r, "- lab routine: {}", deaths(&routine));
-    let _ = writeln!(r, "- untrained: {}", deaths(&first));
-    let _ = writeln!(r, "- trained: {}", deaths(&trained));
+    for (name, os) in [
+        ("stand still", &still),
+        ("lab routine", &routine),
+        ("before, alone", &first_alone),
+        ("before, asked", &first_asked),
+        ("trained, alone", &trained_alone),
+        ("trained, asked", &trained_asked),
+    ] {
+        let _ = writeln!(r, "- {name}: {}", deaths(os));
+    }
     let _ = writeln!(r, "\nHours a day per person alive:\n");
-    let _ = writeln!(r, "- lab routine: {}", hours(&routine));
-    let _ = writeln!(r, "- untrained: {}", hours(&first));
-    let _ = writeln!(r, "- trained: {}", hours(&trained));
+    for (name, os) in [
+        ("lab routine", &routine),
+        ("trained, alone", &trained_alone),
+        ("trained, asked", &trained_asked),
+    ] {
+        let _ = writeln!(r, "- {name}: {}", hours(os));
+    }
     let _ = std::fs::write(a.out.join("report.md"), &r);
     let _ = std::fs::write(a.out.join("people.bin"), mind::to_file(&es.theta));
     print!("{r}");
