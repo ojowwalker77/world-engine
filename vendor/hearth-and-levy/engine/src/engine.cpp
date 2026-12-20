@@ -54,10 +54,11 @@ Part copyOf(const iso_part& part) {
 }
 
 // Counts for how many frames a list of numbers has not changed.
-uint32_t track(std::vector<double>& last, std::vector<double> now, uint32_t since) {
+uint32_t track(std::vector<double>& last, std::vector<double> now, uint32_t since, uint32_t initial = 0) {
   if (last == now) return since + 1;
+  const bool first = last.empty();
   last = std::move(now);
-  return 0;
+  return first ? initial : 0;
 }
 
 }  // namespace
@@ -232,7 +233,9 @@ bool Engine::render(const iso_frame& frame) {
   const bool is_moving = !land_->changes.empty();
   const bool shadows_moved = std::ranges::any_of(land_->changes, &Change::shadows);
   seen_.since_cut = track(seen_.cut, std::move(cut), seen_.since_cut);
-  seen_.since_light = track(seen_.lighting, std::move(lighting), seen_.since_light);
+  // On cold start there is no prior lighting to fade out, so let history reach STILL_FRAMES directly.
+  // Subsequent lighting changes still reset since_light to 0 and fade old light quadratically.
+  seen_.since_light = track(seen_.lighting, std::move(lighting), seen_.since_light, uint32_t(gpu::STILL_FRAMES) * 2);
   seen_.since_picture = track(seen_.picture, std::move(picture), seen_.since_picture);
   // A perspective frame never contributes to the isometric accumulation.
   if (is_moving || frame.perspective) seen_.since_picture = 0;

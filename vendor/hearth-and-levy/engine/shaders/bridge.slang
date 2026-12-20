@@ -67,8 +67,13 @@ void bridgeMain(uint3 id : SV_DispatchThreadID, uint thread : SV_GroupIndex) {
       if (samples < FINISHED) {
         let moved = any(view.origin != view.previousOrigin) || isZooming();
         let edge = onEdge(pixel, source, samples);
-        let edgeStep = select((moved && samples >= 4.0) || samples >= 48.0, 2u, 1u);
-        let settledStep = select(samples >= 24.0 || moved, SETTLED_INTERVAL_LATE, SETTLED_INTERVAL);
+        // Trace immediately for newly revealed pixels (< 2 samples), then time-slice edge rays
+        // so every frame stays fast while penumbrae still converge cleanly.
+        let edgeStep = select(
+          samples < 2.0, 1u,
+          select(moved, 4u, select(samples >= 64.0, 3u, 2u))
+        );
+        let settledStep = select(moved, 12u, select(samples >= 24.0, SETTLED_INTERVAL_LATE, SETTLED_INTERVAL));
         let step = select(edge, edgeStep, settledStep);
         let due = step == 1u || (scramble(id.x + scramble(id.y)) + view.frame) % step == 0u;
         interval = select(due, step, 0u);

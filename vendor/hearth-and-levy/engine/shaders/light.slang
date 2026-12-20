@@ -16,8 +16,8 @@
 [[vk::binding(42)]] RWTexture2D<float4> carriedOut; // mean sun visibility, mean bounce light
 
 static const float AWAY = -2.0; // Keep in step with bridge.slang
-static const uint BOUNCE_INTERVAL = 4u; // frames between bounce rays once established (saves half of light pass)
-static const float ESTABLISHED = 2.0; // samples before rays may be skipped (keeps first frames & zooming fast)
+static const uint BOUNCE_INTERVAL = 6u; // frames between bounce rays once established (1/6 of tiles per frame)
+static const float ESTABLISHED = 1.0; // samples before bounce rays interleave by tile
 
 static const float BOUNCE_REACH = 8.0; // metres traced before the cache takes over
 static const float BRIGHTEST = 12.0; // clamps rare samples that would show up as sparkles
