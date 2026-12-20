@@ -633,3 +633,40 @@ fn record_did(ph: &mut PersonHour, did: &Did, step_h: f32) {
 
 #[cfg(test)]
 mod tests;
+
+/// The world the band lives in, grown the same way the arena's valley is, recorded day by day
+/// from the landing day for `days` days, for views and the chronicle (no people in it).
+pub fn world_days(config: &Config, days: u32) -> Vec<we_scene::Day> {
+    use we_core::prelude::*;
+    use we_world::land::{LandConfig, LandPlugin};
+    use we_world::life::animals::{Animals, AnimalsPlugin};
+    use we_world::life::plants::{Plants, PlantsConfig, PlantsPlugin};
+    use we_world::weather::{Calendar, Weather, WeatherPlugin};
+    let mut sim: Sim<NoGame> = SimBuilder::new(config.seed)
+        .add_plugin(LandPlugin {
+            config: LandConfig::sandbox(),
+        })
+        .add_plugin(WeatherPlugin::default())
+        .add_plugin(PlantsPlugin {
+            config: PlantsConfig {
+                spin_up_years: config.plant_years,
+            },
+        })
+        .add_plugin(AnimalsPlugin)
+        .build();
+    let per_day = sim.world().resource::<Calendar>().ticks_per_day.max(1) as u64;
+    let first = config.world_day(0);
+    // The arena's valley records its year after `run(per_day)` once more, the way this does.
+    sim.run(first as u64 * per_day);
+    let mut hist = we_scene::History::default();
+    for _ in 0..=days {
+        sim.run(per_day);
+        hist.record(
+            sim.world().resource::<Weather>(),
+            sim.world().get_resource::<Plants>(),
+        );
+        hist.record_animals(sim.world().resource::<Animals>());
+    }
+    hist.days.truncate(days as usize);
+    hist.days
+}

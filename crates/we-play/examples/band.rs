@@ -49,7 +49,17 @@ fn main() {
         out.len(),
         t.elapsed().as_secs_f32()
     );
+    let world = we_play::world_days(&c, out.len() as u32);
+    let mut chronicle = we_scene::chronicle::Chronicle::new(c.seed);
     for (d, day) in out.iter().enumerate() {
+        for l in chronicle.push(&world[d], Some(day)) {
+            println!(
+                "  > {} {:02}h  {}",
+                we_scene::chronicle::date(l.day),
+                l.hour,
+                l.text
+            );
+        }
         let mut tasks: BTreeMap<String, u32> = BTreeMap::new();
         for s in &day.spots {
             *tasks.entry(format!("{:?}", s.task)).or_default() += 1;
