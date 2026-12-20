@@ -4,7 +4,7 @@
 //!            [--months 0,3,6,9]
 //!            [--kinds zebra:20,lion:4] [--from DIR]
 //!            [--days 3] [--step 20] [--fine 2] [--gens 200] [--pairs 24] [--lives 1]
-//!            [--keep 0.5] [--sigma 0.1] [--lr 0.02] [--out DIR]
+//!            [--keep 0.5] [--leave 0.5] [--sigma 0.1] [--lr 0.02] [--out DIR]
 //!
 //! Grows the world of `--seed` (`--map`, `--cells` across, plants grown for `--plants` years)
 //! and holds it in the middle of each of `--months` (default: the driest). Lives take the
@@ -44,6 +44,8 @@ struct Args {
     step_s: f32,
     fine_s: f32,
     keep: f32,
+    /// Worth of each day left to an animal that walked off the arena's edge.
+    leave: f32,
     gens: u64,
     pairs: usize,
     lives: u64,
@@ -78,6 +80,7 @@ fn parse() -> Result<Args, String> {
         step_s: 20.0,
         fine_s: 2.0,
         keep: 0.5,
+        leave: 0.5,
         gens: 200,
         pairs: 24,
         lives: 1,
@@ -112,6 +115,7 @@ fn parse() -> Result<Args, String> {
             "--step" => a.step_s = num(v()?)? as f32,
             "--fine" => a.fine_s = num(v()?)? as f32,
             "--keep" => a.keep = num(v()?)? as f32,
+            "--leave" => a.leave = num(v()?)? as f32,
             "--gens" => a.gens = num(v()?)? as u64,
             "--pairs" => a.pairs = num(v()?)? as usize,
             "--lives" => a.lives = num(v()?)? as u64,
@@ -319,6 +323,7 @@ fn main() -> ExitCode {
         step_s: a.step_s,
         fine_s: a.fine_s,
         keep_days: a.keep,
+        leave_worth: a.leave,
         ..Setup::default()
     };
     // The brain groups in the arena, in the order they first appear, and each kind's group.

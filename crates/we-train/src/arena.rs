@@ -11,8 +11,9 @@
 //! The score is only how well each animal lived: days alive, and for those alive at the end,
 //! the food and water they carry. Nothing scores where they went, who they stood near or what
 //! they did. The arena's edge is open, as the world's is: an animal that walks over it goes on
-//! into the country, and its life in the arena ends there with the stores it carried out, so
-//! leaving pays only when staying would pay less.
+//! into the country, and its life in the arena ends there with the stores it carried out and
+//! each day it had left counted at [`Setup::leave_worth`] of a day lived here, so leaving pays
+//! only when staying would pay less.
 
 use we_world::life::animals::body::{Body, Locomotion};
 use we_world::life::animals::brain::{INPUTS, Mind, Out};
@@ -53,6 +54,10 @@ pub struct Setup {
     /// Days of score a body ends with when its stores of food and water are full (scaled
     /// down by how full they are).
     pub keep_days: f32,
+    /// What each day left in the life is worth to an animal that walked off over the edge,
+    /// against a day lived in the arena: the country beyond is open but unknown. Below 1, so
+    /// staying pays while the land feeds it, and leaving pays when it would die here.
+    pub leave_worth: f32,
 }
 
 impl Default for Setup {
@@ -65,6 +70,7 @@ impl Default for Setup {
             near_m: 80.0,
             start_hour: 6,
             keep_days: 0.5,
+            leave_worth: 0.5,
         }
     }
 }
@@ -198,8 +204,10 @@ struct One {
     legs: Locomotion,
     mind: Option<Mind>,
     alive: bool,
-    /// Left over the edge (its life ends, but it carries its stores away).
+    /// Left over the edge (its life here ends, but it carries its stores away).
     gone: bool,
+    /// Clock time it left, s.
+    left_s: f32,
     drinking: bool,
     lying: bool,
     /// Clock time of its last sip, s.
@@ -333,6 +341,7 @@ pub fn run(world: &Frozen, setup: &Setup, drivers: &[Driver], seed: u64) -> Vec<
                 },
                 alive: true,
                 gone: false,
+                left_s: 0.0,
                 drinking: false,
                 lying: false,
                 last_drink_s: f32::MIN,
@@ -475,6 +484,7 @@ pub fn run(world: &Frozen, setup: &Setup, drivers: &[Driver], seed: u64) -> Vec<
                     {
                         one.alive = false;
                         one.gone = true;
+                        one.left_s = clock_s + dt;
                         o_.left += 1;
                         continue;
                     }
@@ -701,6 +711,10 @@ pub fn run(world: &Frozen, setup: &Setup, drivers: &[Driver], seed: u64) -> Vec<
             let stores = one.a.condition() + (one.a.water / t.dies_dry_days as f32).clamp(0.0, 1.0);
             // More for carrying full stores of food and water.
             totals[one.kind] += (setup.keep_days * 0.5 * stores) as f64;
+            if one.gone {
+                let rest = (setup.days - one.left_s / 86_400.0).max(0.0);
+                totals[one.kind] += (setup.leave_worth * rest) as f64;
+            }
         }
     }
     for (o, total) in out.iter_mut().zip(totals) {
