@@ -76,6 +76,15 @@ pub enum SoilKind {
     Sand,
 }
 
+/// Below this yearly mean warmth (°C), waterlogged ground builds peat (the plants' cold
+/// country, see `life::plants`) ...
+const COLD_BOG_C: f64 = 8.0;
+/// ... where the water table is nearer than this, cm.
+const COLD_BOG_TABLE_CM: u16 = 50;
+
+/// Open water deeper than this, cm, raises waves enough to wash a beach.
+const WAVE_LAKE_CM: u16 = 200;
+
 /// A shore steeper than this (rise over run) is stony: the waves take the sand off it.
 const SAND_SLOPE: f64 = 0.08;
 
@@ -284,6 +293,14 @@ pub fn soil(land: &Land) -> Soil {
         if w.is(i, kind::MARSH) && warm < 14.0 {
             humus += 200.0;
         }
+        // In cold country, ground waterlogged to near the surface builds peat even without
+        // standing water: the bog moss keeps it sour and cold, and nothing rots.
+        if warm < COLD_BOG_C
+            && w.table[i] < COLD_BOG_TABLE_CM
+            && !w.is(i, kind::STREAM | kind::POND)
+        {
+            humus += 200.0;
+        }
         if depth < 5.0 {
             humus *= 0.2;
         }
@@ -382,6 +399,11 @@ fn kinds(land: &Land, s: &mut Soil) {
     };
     let river = steps_to(g, |i| w.is(i, kind::STREAM));
     let lake = steps_to(g, |i| w.is(i, kind::POND | kind::SALT) && w.depth[i] > 20);
+    // Only open water deep and wide enough to raise waves washes a sandy shore; a bog pool
+    // does not.
+    let wave_lake = steps_to(g, |i| {
+        w.is(i, kind::POND | kind::SALT) && w.depth[i] > WAVE_LAKE_CM
+    });
     // The basin's rock: the share of solid rock that is lava or ash. Lakes and river silt in
     // volcanic country carry what weathered out of it.
     let solid: Vec<Rock> = (0..g.len())
@@ -406,8 +428,14 @@ fn kinds(land: &Land, s: &mut Soil) {
         // Rain gathers rather than runs off: flat ground, or a hollow.
         let gathers = slope < 0.035;
 
+        let beach =
+            !open_water && metres(wave_lake[i]) <= 16.0 && slope < SAND_SLOPE && table < 100.0;
         let k = if s.depth[i] < 8 {
             SoilKind::Thin
+        } else if beach && aridity >= 0.4 && rock != Rock::Evaporite && s.salt[i] < 150 {
+            // Within the waves' reach of a lake, on a gentle shore: the waves wash it to sand
+            // before peat can build.
+            SoilKind::Sand
         } else if s.is_peat(i) {
             SoilKind::Peat
         } else if rock == Rock::Evaporite || s.salt[i] >= 150 {
@@ -424,7 +452,7 @@ fn kinds(land: &Land, s: &mut Soil) {
             } else {
                 SoilKind::SaltCrust
             }
-        } else if !open_water && metres(lake[i]) <= 12.0 && slope < SAND_SLOPE && table < 100.0 {
+        } else if beach {
             // Within the waves' reach of a lake, on a gentle shore.
             SoilKind::Sand
         } else if rock == Rock::Alluvium && metres(river[i]) <= 24.0 {

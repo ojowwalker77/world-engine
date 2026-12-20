@@ -714,10 +714,10 @@ fn sandbox(g: Grid, upstream: bool, rough: &[f64]) -> Plan {
         // The settlement shelf: a dry bench above the meadow's west side, sunny and flat.
         let shelf = knoll(u, v, (0.24, 0.50), (0.09, 0.08), 1.0);
         h = toward(h, lake + 3.5, shelf * 1.8);
-        // The bog: a broad flat in the south-west tilting a little toward the lake, too flat
-        // to drain well.
-        let bog = knoll(u, v, (0.20, 0.78), (0.15, 0.11), 1.0);
-        h = toward(h, lake + 0.4 + 1.0 * (0.30 - u).max(0.0), bog * 1.8);
+        // The bog: a broad flat in the south-west sloping gently down to the beach, too flat
+        // to drain well but with no rim to hold a pond.
+        let bog = knoll(u, v, (0.25, 0.78), (0.19, 0.11), 1.0);
+        h = toward(h, lake + 0.5 + 0.6 * (0.40 - u).max(0.0), bog * 1.8);
         // Granite knolls, scraped round by the ice. The big one in the north-west has a crag
         // on its south-east face; a long ridge holds the east side; a low rocky point
         // stands out into the lake from the south shore.

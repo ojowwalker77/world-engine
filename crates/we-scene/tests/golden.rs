@@ -135,4 +135,6 @@ fn golden_look() {
 // Then shade-bearing tree seedlings began to take root under a closed canopy.
 // Then gales began to throw trees as often as meant (the odds had been rounded down to none).
 // Then gentle lake shores got a soil of their own: sand.
-const GOLDEN_LOOK: &str = "cada6b5c6f4c850c";
+// Then the bog kinds came (bog sedge, peat moss), and only lakes deep enough to raise waves
+// wash a sandy beach.
+const GOLDEN_LOOK: &str = "045d749c20c45386";
