@@ -693,3 +693,43 @@ mod tests {
         assert!(s.albedo.chunks(4).any(|t| t[0] != s.albedo[0]));
     }
 }
+
+#[cfg(test)]
+mod figure_tests {
+    /// The crowd shader keeps its own copy of the renderer's guard band. When the band changes
+    /// and the copy does not, figures leave their shadows and small ones sink into the ground.
+    #[test]
+    fn crowd_margin_follows_the_guard_band() {
+        let root = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../vendor/hearth-and-levy/engine"
+        );
+        let read = |p: &str| std::fs::read_to_string(format!("{root}/{p}")).unwrap();
+        let number = |text: &str, key: &str| -> f32 {
+            let line = text
+                .lines()
+                .find(|l| l.contains(key))
+                .unwrap_or_else(|| panic!("{key}"));
+            let after = line.split('=').nth(1).unwrap();
+            after
+                .trim_start()
+                .split(|c: char| !(c.is_ascii_digit() || c == '.'))
+                .next()
+                .unwrap()
+                .parse()
+                .unwrap()
+        };
+        let cpp = read("src/render/renderer.cpp");
+        let guard = number(&cpp, "constexpr uint32_t guard =");
+        let edge = number(&cpp, "constexpr uint32_t edge =");
+        let margin = number(&read("shaders/crowd.slang"), "static const float margin =");
+        assert_eq!(margin, guard - edge, "crowd.slang margin");
+        // The compiled shaders carry the same number (as 2 x margin where it projects).
+        let has = |file: &str, v: f32| {
+            let b = std::fs::read(format!("{root}/spirv/{file}")).unwrap();
+            b.windows(4).any(|w| w == v.to_le_bytes())
+        };
+        assert!(has("crowdColour.spv", margin) && has("crowdResolve.spv", margin));
+        assert!(has("crowdVertex.spv", 2.0 * margin) && has("footVertex.spv", 2.0 * margin));
+    }
+}

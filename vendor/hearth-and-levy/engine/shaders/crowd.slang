@@ -10,9 +10,9 @@
 [[vk::binding(4)]] Texture2D<float4> sunlight;
 [[vk::binding(5)]] Texture2D<float4> figures;
 
-// guard - edge, as in present (18 - 2 since the guard band shrank from 48 to 18 pixels; 46 put
-// figures off their shadows and behind the ground)
-static const float margin = 16.0;
+// guard - edge, as in present: 16 - 2. It must follow `guard` and `edge` in renderer.cpp, or
+// figures are drawn off their shadows and small ones sink behind the ground (we-iso has a test).
+static const float margin = 14.0;
 float4 projectFigure(float3 p) {
   let d = p - view.focus;
   return float4(float2(dot(d,view.right),dot(d,view.up)) * (2.0*view.pixelsPerMetre) / (view.size - 2.0*margin),
