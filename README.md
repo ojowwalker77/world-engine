@@ -4,6 +4,19 @@ Every balance report CI makes on main (`we-headless --report --check`), newest f
 Each run's numbers are one line of `runs.jsonl`; the report itself is kept under `runs/`
 whenever its numbers differ from the last one kept. Written by `scripts/sim_history.py`.
 
+## 2026-12-20 15:11 · c1dbc84 · Train the northern plant-eaters in the world itself, and wrap the arena round (#143)
+
+Seed 3, rift floor, 20 years (0.3 years a second). Checks: 11 ok, 1 known failures, 1 skipped. Warnings: 5.
+
+Same numbers as the run before.
+
+Numbers:
+
+- checks: rain 114, drought 13.2, lightning 4.73, fire 6.68, termite mounds 14.8, woody cover 40.9, grass 0.43, plant-eaters 80.8, wolves 0 (skip), fish 261, animal budget 0, food budget 0, life settles 5 (known)
+- plants, % of the land in the last year: grass 0.0, reed 11.0, shrub 0.0, oak 0.0, willow 0.0, acacia 27.1, fever_tree 7.1, red_oat_grass 3.9, star_grass 0.3, guinea_grass 6.9, wire_grass 25.4, salt_grass 6.0, sedge 5.5, papyrus 0.4, sodom_apple 0.0, leleshwa 0.0, croton 4.7, toothbrush_bush 25.8, raisin_bush 5.2, aloe 0.1, sansevieria 0.4, whistling_thorn 0.1, commiphora 8.3, candelabra 0.0, doum_palm 0.4, sycamore_fig 1.5, desert_date 6.1, scots_pine 0.0, norway_spruce 0.0, birch 0.0, heather 0.0, bilberry 0.0, moss 0.0, bog sedge 0.0, peat moss 0.0
+- animals on the land, mean: zebra 0.4, wildebeest 0.89, buffalo 0.21, gazelle 0.63, impala 1.07, giraffe 0.06, warthog 0.23, elephant 0.06, hippo 0.0, lion 0.04, leopard 0.02, cheetah 0.01, wild dog 0.01, hyena 0.12, jackal 0.14, baboon 0.47, vulture 0.0, flamingo 0.0, crocodile 0.04, moose 0.0, roe deer 0.0, mountain hare 0.0, wolf 0.0
+- report: [runs/2026-12-20-ec7622c](runs/2026-12-20-ec7622c/report.md), [CI run](https://github.com/ojowwalker77/world-engine/actions/runs/50642083377)
+
 ## 2026-12-20 15:10 · 637d36d · Stop the window's camera at about 20 m of land top to bottom (#142)
 
 Seed 3, rift floor, 20 years (0.2 years a second). Checks: 11 ok, 1 known failures, 1 skipped. Warnings: 5.
