@@ -12,9 +12,10 @@ use std::ffi::{CStr, CString, c_char, c_void};
 
 pub use ffi::{
     ISO_CHUNK_METRES as CHUNK_METRES, ISO_CHUNK_TEXELS as CHUNK_TEXELS, ISO_HEADINGS as HEADINGS,
-    ISO_MAX_PLANTS as MAX_PLANTS, ISO_MESH_PARTS as FIGURE_PARTS, ISO_SOILS as SOILS,
-    ISO_WINDOW_CHUNKS as WINDOW_CHUNKS, iso_camera as Camera, iso_crowd_piece as Piece,
-    iso_crowd_vertex as FigureVertex, iso_plant as Plant,
+    ISO_MAX_FIRES as MAX_FIRES, ISO_MAX_LAMPS as MAX_LAMPS, ISO_MAX_PLANTS as MAX_PLANTS,
+    ISO_MESH_PARTS as FIGURE_PARTS, ISO_SOILS as SOILS, ISO_WINDOW_CHUNKS as WINDOW_CHUNKS,
+    iso_camera as Camera, iso_crowd_piece as Piece, iso_crowd_vertex as FigureVertex,
+    iso_fire as Fire, iso_lantern as Lamp, iso_plant as Plant,
 };
 
 /// Small solid figures that stand in the world (animals, people): one mesh of up to
@@ -303,6 +304,9 @@ pub struct Engine {
     /// Figures drawn with every frame, and the number that tells the renderer when their mesh
     /// changed.
     figures: Option<(Figures, u64)>,
+    /// Fires and small lights drawn with every frame.
+    fires: Vec<Fire>,
+    lamps: Vec<Lamp>,
 }
 
 impl Drop for Engine {
@@ -365,6 +369,8 @@ impl Engine {
             device: text(info.device.as_ptr()),
             hardware_rays: info.hardware_rays != 0,
             figures: None,
+            fires: Vec::new(),
+            lamps: Vec::new(),
         })
     }
 
@@ -555,6 +561,14 @@ impl Engine {
         if let Some(c) = &crowd {
             f.crowd = c;
         }
+        if !self.fires.is_empty() {
+            f.fires = self.fires.as_ptr();
+            f.fire_count = self.fires.len() as u32;
+        }
+        if !self.lamps.is_empty() {
+            f.lamps = self.lamps.as_ptr();
+            f.lamp_count = self.lamps.len() as u32;
+        }
         let mut still = 0;
         iso(
             unsafe { ffi::iso_render(self.ptr, &f, &mut still) },
@@ -583,9 +597,29 @@ impl Engine {
                 return Err(Error("figures: bad mesh".into()));
             }
         }
-        self.figures =
-            figures.map(|f| (f, NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+        // Figures that only moved keep their mesh's number, so the mesh is not sent again.
+        let same = |f: &Figures| {
+            self.figures
+                .as_ref()
+                .filter(|(old, _)| old.vertices == f.vertices && old.indices == f.indices)
+                .map(|(_, id)| *id)
+        };
+        self.figures = figures.map(|f| {
+            let id =
+                same(&f).unwrap_or_else(|| NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+            (f, id)
+        });
         Ok(())
+    }
+
+    /// Draw these fires and lights with every frame from now on. The renderer takes at most
+    /// `MAX_FIRES` fires and `MAX_LAMPS` lights; the rest are dropped. Fires light the ground;
+    /// lights also light the figures standing near them.
+    pub fn set_lights(&mut self, mut fires: Vec<Fire>, mut lamps: Vec<Lamp>) {
+        fires.truncate(MAX_FIRES);
+        lamps.truncate(MAX_LAMPS);
+        self.fires = fires;
+        self.lamps = lamps;
     }
 
     /// Set the figures' pieces down anew, keeping their mesh, so the renderer need not take
