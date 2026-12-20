@@ -149,7 +149,12 @@ pub const ASK_H_DAY: f64 = 6.0;
 pub const ASK_WOOD_KG_H: f32 = 10.0;
 pub const ASK_FOOD_KCAL_H: f32 = 1500.0;
 /// Days a training life lasts.
-pub const LIFE_DAYS: u32 = 6;
+pub const LIFE_DAYS: u32 = 10;
+/// Weight of the body's food balance in the score: food stored in the body at the end against
+/// the start, per day of a day's need ([`DAY_NEED_KCAL`]); only a loss counts. Living off the
+/// body's own stores is felt long before it kills, as hunger is.
+pub const BALANCE_WEIGHT: f64 = 1.0;
+pub const DAY_NEED_KCAL: f32 = 2000.0;
 /// Walking and running speed on bare ground, m/s, and loaded (over 15 kg).
 pub const WALK_MS: f32 = 1.25;
 pub const RUN_MS: f32 = 2.5;
@@ -615,6 +620,13 @@ pub struct Settler {
     pub ease: f64,
     /// Hours' worth of asked work it did.
     pub answered: f64,
+    /// Food stored in its body when the run began, kcal.
+    pub stored0: f32,
+}
+
+/// Food a body holds, kcal: fat, the part of lean tissue it can burn, sugar, food in the gut.
+fn stored_kcal(b: &Body) -> f32 {
+    b.fat_kg * 7700.0 + b.lean_kg * 1100.0 + b.glycogen + b.gut_kcal
 }
 
 /// What came of a run.
@@ -704,6 +716,7 @@ fn band(setup: &Setup, valley: &Valley, d: Driver, seed: u64) -> Vec<Settler> {
                 Driver::Brain(w) => w.to_vec(),
                 Driver::Still | Driver::Routine => vec![0.0; mind::WEIGHTS],
             };
+            let stored0 = stored_kcal(&body);
             Settler {
                 body,
                 build,
@@ -716,6 +729,7 @@ fn band(setup: &Setup, valley: &Valley, d: Driver, seed: u64) -> Vec<Settler> {
                 died_day: None,
                 ease: 0.0,
                 answered: 0.0,
+                stored0,
             }
         })
         .collect()
@@ -1141,6 +1155,9 @@ pub fn live(valley: &Valley, setup: &Setup, driver: Driver, seed: u64) -> Outcom
         // A fading nudge toward a body kept well (hunger, thirst, cold and sleep relieved):
         // the homeostatic drives the body already feels, not any way of living.
         score += EASE_WEIGHT * p.ease / (setup.days as f64 * steps_per_day as f64);
+        // The body's food balance over the run: a loss counts against.
+        let lost = (stored_kcal(&p.body) - p.stored0) / (setup.days as f32 * DAY_NEED_KCAL);
+        score += BALANCE_WEIGHT * lost.clamp(-1.0, 0.0) as f64;
         // The pull to answer an ask: work done toward it, as a share of a working day's worth
         // each day, felt more by the diligent.
         if setup.asks != Asks::None {
