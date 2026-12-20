@@ -16,7 +16,14 @@
 //!                                    a still every 3 game hours for a day, as the window runs
 //!                                    (with --panel, the panel over each, on the running clock)
 //! world --brain people.bin           eleven settlers land on the sandbox and live, run by the
-//!                                    brain; the panel shows their chronicle, W/F/R/S + click asks
+//!                                    brain; the panel shows their chronicle; hold the right
+//!                                    button on the land to ask, rest the pointer on a person
+//! world --brain people.bin --clip shots --hours 0 --follow --zoom 13 --wheel 0.6 0.5 1
+//!                                    a still with the ask wheel open at that point of the picture
+//!                                    (fractions across and down), pointing at its second place
+//!                                    (-1 none); --hover X Y [WORD] lays the words on the ground
+//!                                    by the person nearest that point; --listen X Y shows what
+//!                                    they say
 //! world --brain people.bin --ask wood 1 8 --clip shots --every 2 --hours 48 --follow --zoom 12
 //!                                    the same as stills, asking for wood at the camp on day 1, 8:00
 //! ```
@@ -33,26 +40,26 @@ mod camera;
 mod figures;
 mod font;
 mod game;
-// The gesture and the ground pick serve the window; Linux has no path-traced window yet.
-#[cfg(any(target_os = "macos", target_os = "windows", test))]
 mod gesture;
 mod gpu;
+mod hud;
 mod iso;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod iso_window;
 mod live;
 mod look;
 mod mesh;
+mod orders;
 #[cfg(target_os = "macos")]
 mod overlay_mac;
 mod panel;
 mod people_figures;
 mod people_fixture;
-#[cfg(any(target_os = "macos", target_os = "windows", test))]
 mod pick;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod play;
 mod window;
+mod words;
 mod world;
 
 use std::path::PathBuf;
@@ -85,6 +92,12 @@ struct Args {
     brain: Option<PathBuf>,
     /// Asks given at the camp in a clip: run day, hour, what.
     asks: Vec<(u32, f64, AskKind)>,
+    /// For stills: the ask wheel open at a point (fractions of the picture), pointing at a place.
+    wheel: Option<(f64, f64, i32)>,
+    /// For stills: the words on the ground by the person nearest a point, one of them pointed at.
+    hover: Option<(f64, f64, i32)>,
+    /// For stills: what the person nearest a point says.
+    listen: Option<(f64, f64)>,
 }
 
 fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
@@ -108,6 +121,9 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
         people_lineup: false,
         brain: None,
         asks: Vec::new(),
+        wheel: None,
+        hover: None,
+        listen: None,
     };
     while let Some(arg) = it.next() {
         let mut value = |name: &str| it.next().ok_or(format!("{name} needs a value"));
@@ -175,6 +191,20 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
                 a.asks.push(parse_ask(&kind, &day, &hour)?);
             }
             "--panel" => a.panel = Some(PathBuf::from(value("--panel")?)),
+            "--wheel" => {
+                let n = |v: String| v.parse::<f64>().map_err(|e| format!("--wheel: {e}"));
+                let (x, y) = (n(value("--wheel")?)?, n(value("--wheel")?)?);
+                a.wheel = Some((x, y, n(value("--wheel")?)? as i32));
+            }
+            "--hover" => {
+                let n = |v: String| v.parse::<f64>().map_err(|e| format!("--hover: {e}"));
+                let (x, y) = (n(value("--hover")?)?, n(value("--hover")?)?);
+                a.hover = Some((x, y, n(value("--hover")?)? as i32));
+            }
+            "--listen" => {
+                let n = |v: String| v.parse::<f64>().map_err(|e| format!("--listen: {e}"));
+                a.listen = Some((n(value("--listen")?)?, n(value("--listen")?)?));
+            }
             "--shot" => a.shot = Some(PathBuf::from(value("--shot")?)),
             "--sandbox" => a.world.sandbox = true,
             "--no-animals" => a.world.animals = false,
@@ -186,7 +216,7 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
             }
             "-h" | "--help" => {
                 return Err(
-                    "world [--seed N] [--land CELLS] [--sandbox] [--no-animals] [--days N] [--size WxH] [--zoom X] [--hour H] [--heading 0-7] [--frames N] [--plain] [--follow] [--people-fixture] [--people-lineup] [--brain people.bin [--ask wood|food|roof|sow DAY HOUR]] [--panel state.txt] [--shot out.png] [--clip DIR [--every HOURS] [--hours HOURS] [--speed 1|4|16]]"
+                    "world [--seed N] [--land CELLS] [--sandbox] [--no-animals] [--days N] [--size WxH] [--zoom X] [--hour H] [--heading 0-7] [--frames N] [--plain] [--follow] [--people-fixture] [--people-lineup] [--brain people.bin [--ask wood|food|roof|sow DAY HOUR] [--wheel X Y PLACE] [--hover X Y WORD] [--listen X Y]] [--panel state.txt] [--shot out.png] [--clip DIR [--every HOURS] [--hours HOURS] [--speed 1|4|16]]"
                         .into(),
                 );
             }
@@ -216,13 +246,80 @@ fn panel_state(args: &Args, day: u32) -> Result<Option<panel::PanelState>, Strin
     panel::PanelState::from_lines(&text, day % year).map(Some)
 }
 
-/// Lay the panel over a still, its type sized as on a screen of 720 points.
-fn lay_panel(args: &Args, state: &panel::PanelState, rgba: &mut [u8]) {
+/// Lay what goes over the picture on a still, its old pixel type (without a serif) sized as on
+/// a screen of 720 points.
+fn lay_hud(args: &Args, state: &hud::HudState, rgba: &mut [u8]) {
     let per_point = args.height as f64 / 720.0;
-    let scale = panel::scale_for(args.height, per_point);
-    let mut p = panel::Panel::default();
-    p.update(state, args.width, args.height, scale);
-    p.over(rgba);
+    let mut h = hud::Hud::default();
+    h.update(state, args.width, args.height, per_point);
+    h.over(rgba);
+}
+
+/// What a still of the running band shows over the picture: the panel, the ring where the band
+/// is asked, and the wheel or the words on the ground when asked for.
+fn band_hud(
+    args: &Args,
+    live: &live::Live,
+    scene: &iso::Scene,
+    panel: panel::PanelState,
+) -> hud::HudState {
+    let c = &scene.frame.camera;
+    let (w, h) = (args.width as f64, args.height as f64);
+    let view = pick::View {
+        target: c.target,
+        heading: c.heading,
+        view_height: c.view_height as f64,
+        width: w,
+        height: h,
+    };
+    let asked_at = live
+        .band_panel()
+        .and_then(|(_, a)| a)
+        .and_then(|a| live.spot_point(a.x_dm, a.y_dm));
+    let unit = hud::unit_for(args.height);
+    let wheel = args.wheel.and_then(|(fx, fy, sel)| {
+        let (x, y) = (fx * w, fy * h);
+        let day = live.day()?;
+        let spot = gesture::spot_at(&live.scene, day, &scene.ground, &view, x, y)?;
+        let mut wh = orders::Wheel::new((x, y), spot, &live.place_at(spot.0, spot.1), unit);
+        wh.sel = usize::try_from(sel).ok().filter(|&i| i < 5);
+        Some(wh)
+    });
+    // The person whose feet show nearest a point of the picture.
+    let nearest = |fx: f64, fy: f64| {
+        live.seen().iter().copied().min_by(|a, b| {
+            let d = |p: &live::Seen| {
+                let (px, py) = view.project(p.feet);
+                (px - fx * w).hypot(py - fy * h)
+            };
+            d(a).total_cmp(&d(b))
+        })
+    };
+    let hover = args.hover.and_then(|(fx, fy, sel)| {
+        let p = nearest(fx, fy)?;
+        Some(orders::Hover {
+            id: p.id,
+            feet: p.feet,
+            words: vec!["Follow", "Listen"],
+            sel: usize::try_from(sel).ok().filter(|&i| i < 2),
+        })
+    });
+    let said = args.listen.and_then(|(fx, fy)| {
+        let p = nearest(fx, fy)?;
+        Some(orders::Said {
+            text: live.listen(p.id)?,
+            at: [p.feet[0], p.feet[1] + p.height + 0.45, p.feet[2]],
+        })
+    });
+    hud::HudState {
+        panel,
+        view: Some(view),
+        asked_at,
+        wheel,
+        hover,
+        said,
+        hint: false,
+    }
 }
 
 /// The settings of the path-traced view.
@@ -303,7 +400,8 @@ fn run(args: Args) -> Result<(), String> {
             args.every,
             args.hours,
             args.speed,
-            |k, clock, now, rgba| {
+            |k, live, scene, now, rgba| {
+                let clock = &live.clock;
                 // The file's panel, or the band's own chronicle and ask.
                 let state = match &state {
                     Some(file) => Some(panel::PanelState {
@@ -312,18 +410,61 @@ fn run(args: Args) -> Result<(), String> {
                     }),
                     None => panel.then_some(now),
                 };
-                if let Some(state) = &state {
-                    lay_panel(&args, state, rgba);
-                }
                 let minutes = (clock.hour * 60.0).round() as u32;
-                let path = dir.join(format!(
-                    "{k:03}-day{}-{:02}{:02}.png",
-                    clock.day,
-                    minutes / 60,
-                    minutes % 60
-                ));
-                write_png(&path, args.width, args.height, rgba)?;
-                eprintln!("wrote {}", path.display());
+                let name = |what: &str| {
+                    dir.join(format!(
+                        "{k:03}-day{}-{:02}{:02}{what}.png",
+                        clock.day,
+                        minutes / 60,
+                        minutes % 60
+                    ))
+                };
+                let mut out = vec![(name(""), rgba.to_vec())];
+                if let Some(state) = state {
+                    let full = band_hud(&args, live, scene, state);
+                    // The panel alone, then each thing asked for over it on a still of its own.
+                    let bare = hud::HudState {
+                        wheel: None,
+                        hover: None,
+                        said: None,
+                        ..full.clone()
+                    };
+                    lay_hud(&args, &bare, &mut out[0].1);
+                    let one = [
+                        (
+                            "-wheel",
+                            hud::HudState {
+                                wheel: full.wheel,
+                                ..bare.clone()
+                            },
+                        ),
+                        (
+                            "-hover",
+                            hud::HudState {
+                                hover: full.hover.clone(),
+                                ..bare.clone()
+                            },
+                        ),
+                        (
+                            "-listen",
+                            hud::HudState {
+                                said: full.said.clone(),
+                                ..bare.clone()
+                            },
+                        ),
+                    ];
+                    for (what, hud) in one {
+                        if hud != bare {
+                            let mut pic = rgba.to_vec();
+                            lay_hud(&args, &hud, &mut pic);
+                            out.push((name(what), pic));
+                        }
+                    }
+                }
+                for (path, pic) in &out {
+                    write_png(path, args.width, args.height, pic)?;
+                    eprintln!("wrote {}", path.display());
+                }
                 Ok(())
             },
         );
@@ -385,8 +526,12 @@ fn run(args: Args) -> Result<(), String> {
         let shot = shot(&args);
         let path = args.shot.as_ref().expect("the window is handled above");
         let mut rgba = iso::still(&grown, &shot)?;
-        if let Some(state) = panel_state(&args, grown.day.day)? {
-            lay_panel(&args, &state, &mut rgba);
+        if let Some(panel) = panel_state(&args, grown.day.day)? {
+            let state = hud::HudState {
+                panel,
+                ..Default::default()
+            };
+            lay_hud(&args, &state, &mut rgba);
         }
         write_png(path, args.width, args.height, &rgba)?;
         eprintln!("wrote {}", path.display());

@@ -1,11 +1,13 @@
-//! The player's one gesture: press W, F, R or S to pick what to ask of the band (bring wood,
-//! bring food, build a roof, sow), then click the land where it should be done. Esc stops
-//! choosing. A click is a press and release that hardly moves; anything more is a drag, which
-//! pans the view as before and places nothing. Clicking with no ask picked does nothing.
+//! Telling a click from a drag, and finding the land under a point. A click is a press and
+//! release that hardly moves; anything more is a drag, which pans the view.
 
-use we_scene::people::{AskKind, AskSpot};
+// The window takes clicks; stills only find the land.
+#![cfg_attr(
+    not(any(target_os = "macos", target_os = "windows", test)),
+    allow(dead_code)
+)]
+
 use we_scene::{Day, Scene};
-use winit::keyboard::{Key, NamedKey};
 
 use crate::figures;
 use crate::look::Ground;
@@ -14,45 +16,14 @@ use crate::pick::{self, View};
 /// How far, in points, a press may wander and still count as a click.
 pub const CLICK_POINTS: f64 = 4.0;
 
-/// The ask a key picks.
-pub fn ask_for_key(c: &str) -> Option<AskKind> {
-    match c.to_ascii_lowercase().as_str() {
-        "w" => Some(AskKind::Wood),
-        "f" => Some(AskKind::Food),
-        "r" => Some(AskKind::Build),
-        "s" => Some(AskKind::Sow),
-        _ => None,
-    }
-}
-
-/// Where the gesture stands.
+/// A press of the left button, followed until it comes up.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Gesture {
-    /// The ask picked and waiting for a spot.
-    pub choosing: Option<AskKind>,
+pub struct Press {
     down: Option<(f64, f64)>,
     dragged: bool,
 }
 
-impl Gesture {
-    /// A key went down. True when the gesture took it (the window should not act on it too).
-    pub fn key(&mut self, key: &Key) -> bool {
-        match key.as_ref() {
-            Key::Named(NamedKey::Escape) if self.choosing.is_some() => {
-                self.choosing = None;
-                true
-            }
-            Key::Character(c) => match ask_for_key(c) {
-                Some(kind) => {
-                    self.choosing = Some(kind);
-                    true
-                }
-                None => false,
-            },
-            _ => false,
-        }
-    }
-
+impl Press {
     /// The button went down at a point of the window.
     pub fn press(&mut self, x: f64, y: f64) {
         self.down = Some((x, y));
@@ -68,35 +39,25 @@ impl Gesture {
         }
     }
 
-    /// The button came up. When this was a click while an ask is picked, the ask and the point.
-    pub fn release(&mut self, x: f64, y: f64, slop: f64) -> Option<(AskKind, f64, f64)> {
+    /// The button came up. True when it was a click.
+    pub fn release(&mut self, x: f64, y: f64, slop: f64) -> bool {
         self.moved(x, y, slop);
-        self.down.take()?;
-        if self.dragged {
-            return None;
-        }
-        Some((self.choosing?, x, y))
-    }
-
-    /// The ask found its spot: choosing is over.
-    pub fn placed(&mut self) {
-        self.choosing = None;
+        self.down.take().is_some() && !self.dragged
     }
 }
 
-/// Where a click lands: the land under point (`x`, `y`) of a picture seen through `view`, as an
-/// ask of this kind at that spot. `land` says where the renderer drew the sim's land (moved by
+/// Where a click lands: the land under point (`x`, `y`) of a picture seen through `view`, as a
+/// spot in decimetres the way the sim counts. `land` says where the renderer drew the sim's land (moved by
 /// its shift, without edge cells it leaves out). `None` when the click misses the land drawn.
 #[allow(clippy::too_many_arguments)]
-pub fn ask_at(
+pub fn spot_at(
     scene: &Scene,
     day: &Day,
     land: &Ground,
     view: &View,
-    kind: AskKind,
     x: f64,
     y: f64,
-) -> Option<AskSpot> {
+) -> Option<(u16, u16)> {
     let frame = scene.frame(day);
     let cell = scene.cell_m as f64;
     let shift = land.shift;
@@ -113,61 +74,23 @@ pub fn ask_at(
         .fold((f32::MAX, f32::MIN), |(a, b), &h| (a.min(h), b.max(h)));
     // Ice can stand a little above the ground under it.
     let p = view.pick(x, y, low as f64 - 1.0, high as f64 + 3.0, ground)?;
-    let (x_dm, y_dm) = pick::to_spot(p, shift, cell, scene.size)?;
-    Some(AskSpot { kind, x_dm, y_dm })
+    pick::to_spot(p, shift, cell, scene.size)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use winit::keyboard::SmolStr;
-
-    fn ch(c: &str) -> Key {
-        Key::Character(SmolStr::new(c))
-    }
-
     #[test]
-    fn keys_pick_an_ask_and_escape_lets_it_go() {
-        let mut g = Gesture::default();
-        assert!(
-            !g.key(&Key::Named(NamedKey::Escape)),
-            "Esc is the window's when idle"
-        );
-        assert!(!g.key(&ch("q")));
-        assert!(g.key(&ch("w")));
-        assert_eq!(g.choosing, Some(AskKind::Wood));
-        assert!(g.key(&ch("S")));
-        assert_eq!(g.choosing, Some(AskKind::Sow));
-        assert!(g.key(&ch("r")));
-        assert_eq!(g.choosing, Some(AskKind::Build));
-        assert!(g.key(&Key::Named(NamedKey::Escape)));
-        assert_eq!(g.choosing, None);
-    }
-
-    #[test]
-    fn a_click_places_and_a_drag_does_not() {
-        let mut g = Gesture::default();
-        // No ask picked: a click does nothing.
-        g.press(10.0, 10.0);
-        assert_eq!(g.release(10.0, 10.0, 4.0), None);
-        g.key(&ch("f"));
-        // A drag pans and places nothing, even if it comes back to where it began.
+    fn a_click_counts_and_a_drag_does_not() {
+        let mut g = Press::default();
         g.press(10.0, 10.0);
         g.moved(40.0, 10.0, 4.0);
-        assert_eq!(g.release(11.0, 10.0, 4.0), None);
-        assert_eq!(g.choosing, Some(AskKind::Food));
-        // A click that wobbles a little still counts.
+        assert!(!g.release(11.0, 10.0, 4.0));
         g.press(100.0, 50.0);
         g.moved(102.0, 51.0, CLICK_POINTS);
-        assert_eq!(
-            g.release(102.0, 52.0, CLICK_POINTS),
-            Some((AskKind::Food, 102.0, 52.0))
-        );
-        g.placed();
-        assert_eq!(g.choosing, None);
-        // A release with no press seen (the press went to something else) does nothing.
-        g.key(&ch("w"));
-        assert_eq!(g.release(5.0, 5.0, 4.0), None);
+        assert!(g.release(102.0, 52.0, CLICK_POINTS));
+        // A release with no press seen (the press went to something else) is no click.
+        assert!(!g.release(5.0, 5.0, 4.0));
     }
 
     #[test]
@@ -197,12 +120,10 @@ mod tests {
                 height: 900.0,
             };
             let (px, py) = view.project(p);
-            let ask =
-                ask_at(scene, &grown.day, &land, &view, AskKind::Sow, px, py).expect("on the land");
+            let (sx, sy) = spot_at(scene, &grown.day, &land, &view, px, py).expect("on the land");
             let want = |v: f64| (v + cell / 2.0) * 10.0;
-            assert_eq!(ask.kind, AskKind::Sow);
-            assert!((ask.x_dm as f64 - want(x)).abs() <= 1.0, "{ask:?} {x}");
-            assert!((ask.y_dm as f64 - want(z)).abs() <= 1.0, "{ask:?} {z}");
+            assert!((sx as f64 - want(x)).abs() <= 1.0, "{sx} {x}");
+            assert!((sy as f64 - want(z)).abs() <= 1.0, "{sy} {z}");
         }
         // Far off the land, nothing.
         let view = View {
@@ -212,9 +133,6 @@ mod tests {
             width: 1440.0,
             height: 900.0,
         };
-        assert_eq!(
-            ask_at(scene, &grown.day, &land, &view, AskKind::Wood, 720.0, 450.0),
-            None
-        );
+        assert_eq!(spot_at(scene, &grown.day, &land, &view, 720.0, 450.0), None);
     }
 }

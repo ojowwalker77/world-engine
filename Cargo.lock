@@ -2710,6 +2710,7 @@ dependencies = [
 name = "we-app"
 version = "0.1.0"
 dependencies = [
+ "ab_glyph",
  "bytemuck",
  "objc2 0.6.5",
  "objc2-core-foundation",
@@ -2718,6 +2719,8 @@ dependencies = [
  "png",
  "pollster",
  "raw-window-metal",
+ "tiny-skia",
+ "ttf-parser",
  "we-core",
  "we-iso",
  "we-play",

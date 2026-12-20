@@ -176,6 +176,11 @@ impl<H: Hours> Game<H> {
         self.waiting.as_ref().is_some_and(|h| (h.d, h.hour) > now)
     }
 
+    /// The name the chronicle gave a person, if it has seen them.
+    pub fn name(&self, id: u32) -> Option<&'static str> {
+        self.chronicle.name(id)
+    }
+
     /// The ask standing now, as the band last heard it.
     pub fn standing(&self) -> Option<AskSpot> {
         self.today.ask
