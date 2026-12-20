@@ -2,7 +2,8 @@
 //! macOS, the window itself on Windows). The picture keeps getting better while it holds still;
 //! once it no longer changes, no more frames are drawn until something moves.
 //!
-//! Drag to pan, scroll to zoom, Q/E to turn by an eighth, Esc to quit.
+//! Drag to pan, scroll to zoom, Q/E to turn by an eighth, Esc to quit. W, F, R or S and then a
+//! click on the land asks the band for something there (`play.rs`); Esc stops choosing.
 
 #[cfg(not(target_os = "macos"))]
 use std::ffi::c_void;
@@ -16,7 +17,10 @@ use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::{Window, WindowId};
 
 use crate::iso::{self, Shot};
+use crate::panel::{Clock, PanelState};
+use crate::play::Play;
 use crate::world::Grown;
+use we_world::weather::DAYS_PER_YEAR;
 
 struct Open {
     // Dropped first: the renderer lets go of the surface before the layer and window go.
@@ -38,6 +42,7 @@ struct App {
     frames: u32,
     since: Instant,
     gpu_ms: f32,
+    play: Play,
 }
 
 /// Output (TSR) and internal (path-traced) sizes for a window of physical size `phys` at
@@ -84,6 +89,8 @@ impl App {
             RawWindowHandle::AppKit(h) => {
                 let layer = unsafe { raw_window_metal::Layer::from_ns_view(h.ns_view) };
                 let p = layer.as_ptr().as_ptr();
+                // SAFETY: the layer lives in `Open` for as long as the window.
+                unsafe { self.play.attach(layer.as_ptr()) };
                 (layer, p)
             }
             _ => return Err("not an AppKit window".into()),
@@ -105,6 +112,7 @@ impl App {
 
     fn draw(&mut self, el: &ActiveEventLoop) {
         let Some(o) = &mut self.open else { return };
+        self.play.show(&o.window);
         o.scene.frame.time = self.started.elapsed().as_secs_f64();
         o.window.pre_present_notify();
         match o.scene.engine.render(&o.scene.frame) {
@@ -164,6 +172,12 @@ impl ApplicationHandler for App {
         match event {
             WindowEvent::CloseRequested => el.exit(),
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+                if self
+                    .play
+                    .key(&event.logical_key, self.open.as_ref().map(|o| &o.window))
+                {
+                    return;
+                }
                 let turn = match event.logical_key.as_ref() {
                     Key::Named(NamedKey::Escape) => {
                         el.exit();
@@ -193,9 +207,14 @@ impl ApplicationHandler for App {
             }
             WindowEvent::MouseInput {
                 state,
-                button: MouseButton::Left | MouseButton::Right,
+                button: button @ (MouseButton::Left | MouseButton::Right),
                 ..
             } => {
+                if button == MouseButton::Left {
+                    let open = self.open.as_ref().map(|o| (&o.scene, &o.window));
+                    self.play
+                        .button(state == ElementState::Pressed, &self.grown, open);
+                }
                 self.dragging = state == ElementState::Pressed;
                 self.last_cursor = None;
                 if self.dragging
@@ -205,6 +224,8 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
+                let window = self.open.as_ref().map(|o| &o.window);
+                self.play.cursor(position.x, position.y, window);
                 if !self.dragging {
                     return;
                 }
@@ -249,7 +270,6 @@ impl ApplicationHandler for App {
 pub fn run(grown: Grown, shot: Shot) -> Result<(), String> {
     let el = EventLoop::new().map_err(|e| e.to_string())?;
     let mut app = App {
-        grown,
         shot,
         open: None,
         error: None,
@@ -260,6 +280,15 @@ pub fn run(grown: Grown, shot: Shot) -> Result<(), String> {
         frames: 0,
         since: Instant::now(),
         gpu_ms: 0.0,
+        play: Play::new(PanelState {
+            clock: Clock {
+                day_of_year: grown.day.day % DAYS_PER_YEAR,
+                hour: shot.hour,
+                ..Clock::default()
+            },
+            ..PanelState::default()
+        }),
+        grown,
     };
     el.run_app(&mut app).map_err(|e| e.to_string())?;
     match app.error {

@@ -8,6 +8,7 @@
 //! world --plain --shot out.png       the flat debug look (wgpu) instead
 //! world --no-animals --shot out.png  the land and plants alone, with nothing grazing them
 //! world --zoom 8 --follow --shot out.png  close in on the busiest group of animals
+//! world --panel state.txt --shot out.png    lay the player's panel over the still
 //! ```
 //!
 //! The window (on macOS and Windows) and the stills are path traced by the iso renderer
@@ -16,12 +17,23 @@
 
 mod camera;
 mod figures;
+mod font;
+// The gesture and the ground pick serve the window; Linux has no path-traced window yet.
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
+mod gesture;
 mod gpu;
 mod iso;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod iso_window;
 mod look;
 mod mesh;
+#[cfg(target_os = "macos")]
+mod overlay_mac;
+mod panel;
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
+mod pick;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+mod play;
 mod window;
 mod world;
 
@@ -42,6 +54,8 @@ struct Args {
     frames: u32,
     plain: bool,
     follow: bool,
+    /// Lay the panel over the still, showing the state written in this file.
+    panel: Option<PathBuf>,
 }
 
 fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
@@ -56,6 +70,7 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
         frames: 400,
         plain: false,
         follow: false,
+        panel: None,
     };
     while let Some(arg) = it.next() {
         let mut value = |name: &str| it.next().ok_or(format!("{name} needs a value"));
@@ -97,6 +112,7 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
             }
             "--plain" => a.plain = true,
             "--follow" => a.follow = true,
+            "--panel" => a.panel = Some(PathBuf::from(value("--panel")?)),
             "--shot" => a.shot = Some(PathBuf::from(value("--shot")?)),
             "--sandbox" => a.world.sandbox = true,
             "--no-animals" => a.world.animals = false,
@@ -108,7 +124,7 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
             }
             "-h" | "--help" => {
                 return Err(
-                    "world [--seed N] [--land CELLS] [--sandbox] [--no-animals] [--days N] [--size WxH] [--zoom X] [--hour H] [--heading 0-7] [--frames N] [--plain] [--follow] [--shot out.png]"
+                    "world [--seed N] [--land CELLS] [--sandbox] [--no-animals] [--days N] [--size WxH] [--zoom X] [--hour H] [--heading 0-7] [--frames N] [--plain] [--follow] [--panel state.txt] [--shot out.png]"
                         .into(),
                 );
             }
@@ -180,7 +196,19 @@ fn run(args: Args) -> Result<(), String> {
         };
         return match args.shot {
             Some(path) => {
-                let rgba = iso::still(&grown, &shot)?;
+                let mut rgba = iso::still(&grown, &shot)?;
+                if let Some(file) = &args.panel {
+                    let text = std::fs::read_to_string(file)
+                        .map_err(|e| format!("{}: {e}", file.display()))?;
+                    let year = we_world::weather::DAYS_PER_YEAR;
+                    let state = panel::PanelState::from_lines(&text, grown.day.day % year)?;
+                    // Type sized as on a screen of 720 points.
+                    let per_point = args.height as f64 / 720.0;
+                    let scale = panel::scale_for(args.height, per_point);
+                    let mut p = panel::Panel::default();
+                    p.update(&state, args.width, args.height, scale);
+                    p.over(&mut rgba);
+                }
                 write_png(&path, args.width, args.height, &rgba)?;
                 eprintln!("wrote {}", path.display());
                 Ok(())
