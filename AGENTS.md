@@ -3,11 +3,33 @@
 This file is read by every coding agent that works here (Codex reads `AGENTS.md`, Claude reads
 `CLAUDE.md`, which points here). See `README.md` for how the engine works.
 
+## Start here: what this game is now
+
+Read `HANDOFF.md` first. It is the current plan; where any other doc here disagrees, it wins.
+
+The game is **Shore of deeds**: a small band of settlers lands on a northern lake shore at the end
+of summer and must get through the winter. The player never steers anyone (no micro-control, no
+moving people, no job orders). They act only through **deed cards** (light a fire, raise a
+lean-to, build a drying rack, dig a store pit...), and later through the band's culture and
+politics. A card has an **immediate, visible effect**: you drag it onto the land and the people
+build the real thing right there, then it lives on in the sim with real knock-on effects (a fire
+burns wood from the pile, warms people, draws them in at dusk, keeps animals away). Each dusk the
+band talks at the fire and you keep one of two new cards. The rest of the time you watch: zoom,
+pan, follow a person, see what they think.
+
+The feel to match (and beat) is the playable web page in `docs/shore-of-deeds/index.html`: open
+it in a browser. Its rules are toys; in the engine the sim is the truth, and a card is a request
+the engine checks and pays for (wood, a crew's hours, someone who knows how).
+
+Older directions are superseded: the Godot views (`godot/`), the path-traced window, the Rift
+Coast / savanna setting and `docs/seeds.md`, steering people with asks or orders, and the
+first-pass soft look in `crates/we-app/src/soft/` (a rough start the director may redo). The sim
+crates (`we-core`, `we-world`, `we-play`, `we-train`, `we-genes`) still stand.
+
 ## Visual work
 
-How the world looks lives in `godot/corner/` (the look target: one small corner pushed toward
-finished art) and `godot/valley/` (the whole patch), plus `crates/we-scene` (what a view draws
-from the sim). Change the look there.
+The look is being redone in a simple, warm, readable style (see `HANDOFF.md`). The Godot
+`godot/corner/` and `godot/valley/` views and the path-traced window are the older look.
 
 Rules for any change to how something looks:
 
@@ -21,7 +43,7 @@ Rules for any change to how something looks:
   `--bench 20`, and say what changed in the PR.
 - **One look per change.** Small, focused branches.
 
-## Run and capture
+## Run and capture (older Godot views)
 
 ```
 ./scripts/valley.sh --corner                                  # build the bridge, open the corner

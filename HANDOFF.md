@@ -9,7 +9,8 @@ The game is a small band of settlers landing on a northern lake shore. The playe
 anyone directly: they play **deed cards** (light a fire, raise a lean-to, build a drying rack, dig
 a store pit...) and watch the band live. A web prototype of the feel ("Shore of deeds", a single
 HTML canvas page, its own toy rules) proved the loop is fun. It is now being rebuilt for real in
-this engine:
+this engine (the prototype page is in the repo: `docs/shore-of-deeds/index.html`, open it in a
+browser):
 
 1. **The look**: drop the heavy path-traced view for a simple, warm, readable, smooth (not
    pixelated) look drawn in code: the "soft view".

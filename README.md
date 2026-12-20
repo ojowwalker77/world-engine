@@ -1,5 +1,10 @@
 # world-engine
 
+> **New here? Read `HANDOFF.md` and the top of `AGENTS.md` first.** The game built on this
+> engine is now *Shore of deeds*, a deed-card game about a band of settlers on a northern shore
+> (playable reference: `docs/shore-of-deeds/index.html`). This README describes the engine; parts
+> about Godot views, the path-traced window and the Rift Coast setting are older directions.
+
 A deterministic world simulation core. The engine simulates the world; anything built on it is
 a thin layer of plugins on top. Dependencies point down only: a layer on top imports the engine,
 the engine never imports it.
