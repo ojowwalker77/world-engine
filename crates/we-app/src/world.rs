@@ -41,50 +41,92 @@ pub struct Grown {
     pub hash: u64,
 }
 
+/// A world being grown one day at a time: the sim, and the days it has recorded that are not
+/// yet complete. A day is recorded as it begins; where the animals were through it is only known
+/// once the next day begins, so a day is handed out one day late.
+pub struct Growing {
+    pub sim: Sim<NoGame>,
+    hist: History,
+    per_day: u64,
+    /// Index of the oldest day still held (day 0 is the first day recorded).
+    first: u32,
+}
+
+impl Growing {
+    /// Build the sim and record its first day.
+    pub fn new(spec: WorldSpec) -> (Scene, Self) {
+        let mut builder = SimBuilder::new(spec.seed)
+            .add_plugin(LandPlugin {
+                config: if spec.sandbox {
+                    LandConfig::sandbox()
+                } else {
+                    LandConfig::north_shore().grown_to(spec.land)
+                },
+            })
+            .add_plugin(WeatherPlugin::default())
+            .add_plugin(PlantsPlugin::default());
+        if spec.animals {
+            builder = builder.add_plugin(AnimalsPlugin);
+        }
+        let sim: Sim<NoGame> = builder.build();
+        let per_day = sim.world().resource::<Calendar>().ticks_per_day.max(1) as u64;
+        let scene = Scene::new(sim.world().resource::<Land>());
+        let mut g = Self {
+            sim,
+            hist: History::default(),
+            per_day,
+            first: 0,
+        };
+        g.sim.run(1);
+        g.record();
+        (scene, g)
+    }
+
+    fn record(&mut self) {
+        self.hist.record(
+            self.sim.world().resource::<Weather>(),
+            self.sim.world().get_resource::<Plants>(),
+        );
+        if let Some(a) = self.sim.world().get_resource::<Animals>() {
+            self.hist.record_animals(a);
+        }
+    }
+
+    /// Index of the day the sim is in now (its record still lacks most of its animals).
+    pub fn today(&self) -> u32 {
+        self.first + self.hist.days.len() as u32 - 1
+    }
+
+    /// Run the sim one more day. Returns the day that is now complete (yesterday) and its index.
+    pub fn next_day(&mut self) -> (u32, Day) {
+        self.sim.run(self.per_day);
+        self.record();
+        // Keep only today: yesterday is complete and goes out.
+        let done = self.hist.days.remove(0);
+        let index = self.first;
+        self.first += 1;
+        (index, done)
+    }
+
+    /// Run the sim on to the start of day `index`, dropping the days before it unrecorded.
+    pub fn skip_to(&mut self, index: u32) {
+        while self.today() < index {
+            self.next_day();
+        }
+    }
+}
+
 /// Grow the north shore and run it `days` days, keeping the last one. With animals, one more
 /// day is run so the day kept holds where each animal was at every hour of it.
 pub fn grow(spec: WorldSpec) -> Grown {
-    let mut builder = SimBuilder::new(spec.seed)
-        .add_plugin(LandPlugin {
-            config: if spec.sandbox {
-                LandConfig::sandbox()
-            } else {
-                LandConfig::north_shore().grown_to(spec.land)
-            },
-        })
-        .add_plugin(WeatherPlugin::default())
-        .add_plugin(PlantsPlugin::default());
-    if spec.animals {
-        builder = builder.add_plugin(AnimalsPlugin);
-    }
-    let mut sim: Sim<NoGame> = builder.build();
-    let per_day = sim.world().resource::<Calendar>().ticks_per_day.max(1) as u64;
-    let scene = Scene::new(sim.world().resource::<Land>());
-    let mut hist = History::default();
-    let record = |sim: &Sim<NoGame>, hist: &mut History| {
-        hist.record(
-            sim.world().resource::<Weather>(),
-            sim.world().get_resource::<Plants>(),
-        );
-        if let Some(a) = sim.world().get_resource::<Animals>() {
-            hist.record_animals(a);
-        }
+    let (scene, mut g) = Growing::new(spec);
+    g.skip_to(spec.days);
+    let hash = g.sim.state_hash();
+    let day = if spec.animals {
+        g.next_day().1
+    } else {
+        // Without animals there is nothing more to wait for.
+        g.hist.days.pop().expect("today is recorded")
     };
-    sim.run(1);
-    record(&sim, &mut hist);
-    let extra = spec.animals as u32;
-    let mut hash = 0;
-    for d in 0..spec.days + extra {
-        sim.run(per_day);
-        record(&sim, &mut hist);
-        if d + 1 == spec.days {
-            hash = sim.state_hash();
-        }
-    }
-    if spec.days == 0 {
-        hash = sim.state_hash();
-    }
-    hist.days.truncate(spec.days as usize + 1);
-    let day = hist.days.pop().expect("at least day 0 is recorded");
     Grown { scene, day, hash }
 }

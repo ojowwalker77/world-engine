@@ -534,20 +534,24 @@ impl Engine {
             f.cut_strength = 1.0;
         }
         // Lives until `iso_render` returns, which copies what it needs.
-        let crowd = self.figures.as_ref().map(|(fig, id)| ffi::iso_crowd {
-            size: std::mem::size_of::<ffi::iso_crowd>() as u32,
-            vertices: fig.vertices.as_ptr(),
-            vertex_count: fig.vertices.len() as u32,
-            indices: fig.indices.as_ptr(),
-            index_count: fig.indices.len() as u32,
-            instances: std::ptr::null(),
-            count: 0,
-            path_samples: 0,
-            pieces: fig.pieces.as_ptr(),
-            piece_count: fig.pieces.len() as u32,
-            vertex_stride: std::mem::size_of::<FigureVertex>() as u32,
-            geometry_id: *id,
-        });
+        let crowd = self
+            .figures
+            .as_ref()
+            .filter(|(fig, _)| !fig.pieces.is_empty())
+            .map(|(fig, id)| ffi::iso_crowd {
+                size: std::mem::size_of::<ffi::iso_crowd>() as u32,
+                vertices: fig.vertices.as_ptr(),
+                vertex_count: fig.vertices.len() as u32,
+                indices: fig.indices.as_ptr(),
+                index_count: fig.indices.len() as u32,
+                instances: std::ptr::null(),
+                count: 0,
+                path_samples: 0,
+                pieces: fig.pieces.as_ptr(),
+                piece_count: fig.pieces.len() as u32,
+                vertex_stride: std::mem::size_of::<FigureVertex>() as u32,
+                geometry_id: *id,
+            });
         if let Some(c) = &crowd {
             f.crowd = c;
         }
@@ -559,11 +563,12 @@ impl Engine {
         Ok(still != 0)
     }
 
-    /// Draw these figures with every frame from now on (none to clear them). Empty figures
-    /// are dropped, since the renderer wants at least one triangle.
+    /// Draw these figures with every frame from now on (none to clear them). A mesh with no
+    /// triangles is dropped, since the renderer wants at least one; with no pieces nothing is
+    /// drawn until `move_figures` sets some down.
     pub fn set_figures(&mut self, figures: Option<Figures>) -> Result<(), Error> {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-        let figures = figures.filter(|f| !f.pieces.is_empty() && !f.indices.is_empty());
+        let figures = figures.filter(|f| !f.indices.is_empty());
         if let Some(f) = &figures {
             let parts = FIGURE_PARTS;
             let bad = f.indices.len() % 3 != 0
@@ -580,6 +585,19 @@ impl Engine {
         }
         self.figures =
             figures.map(|f| (f, NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+        Ok(())
+    }
+
+    /// Set the figures' pieces down anew, keeping their mesh, so the renderer need not take
+    /// the mesh in again. Pieces must name parts of the mesh set with `set_figures`.
+    pub fn move_figures(&mut self, pieces: Vec<Piece>) -> Result<(), Error> {
+        let Some((f, _)) = &mut self.figures else {
+            return Ok(());
+        };
+        if pieces.iter().any(|p| p.joint >= FIGURE_PARTS) {
+            return Err(Error("figures: bad piece".into()));
+        }
+        f.pieces = pieces;
         Ok(())
     }
 
