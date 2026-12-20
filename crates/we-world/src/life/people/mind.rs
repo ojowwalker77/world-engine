@@ -106,6 +106,17 @@ pub fn ask_part() -> Vec<bool> {
     part
 }
 
+/// The whole output side of the brain: every weight from the hidden layer to the choices and
+/// the memory, their biases and the ask's straight weights (see `we-settlers --focus out`).
+/// What a person senses and how it is folded into the hidden layer stays as it was.
+pub fn out_part() -> Vec<bool> {
+    let mut part = vec![false; WEIGHTS];
+    for p in &mut part[W_IN + HIDDEN..] {
+        *p = true;
+    }
+    part
+}
+
 /// Which weights choose where to head and whether to tend a fire: the hidden layer into each
 /// place's score and the fire task's, and their biases (see `we-settlers --focus go`).
 pub fn go_part() -> Vec<bool> {

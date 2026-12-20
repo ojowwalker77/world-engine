@@ -2,7 +2,7 @@
 //!
 //!   we-settlers [--seed 5] [--plants 60] [--people 11] [--life-days 6] [--landing 140]
 //!               [--days 360] [--from FILE] [--first-gen 0] [--gens 100] [--pairs 24]
-//!               [--lives 6] [--sigma 0.1] [--lr 0.005] [--judge 6] [--focus ask|go|ask,go] [--out DIR]
+//!               [--lives 6] [--sigma 0.1] [--lr 0.005] [--judge 6] [--focus ask|go|out|ask,go] [--out DIR]
 //!
 //! Grows the sandbox (`--seed`, plants grown `--plants` years) and records a year of it. A band
 //! of `--people` founders (drawn by the genes engine), each person with their own copy of one
@@ -16,7 +16,8 @@
 //!
 //! `--focus ask` trains only the part of the brain an ask reaches (`mind::ask_part`): what
 //! people do when nothing is asked stays exactly as it was. `--focus go` trains only where people
-//! head and whether they tend a fire (`mind::go_part`); `--focus ask,go` both.
+//! head and whether they tend a fire (`mind::go_part`); `--focus out` trains the whole output side (`mind::out_part`); a list such as `--focus
+//! ask,go` trains each part named.
 //!
 //! `--from FILE` starts from a saved brain (an untrained one otherwise), even one saved before
 //! inputs or outputs were added (they start at nought). To go on from an earlier run, pass its
@@ -92,8 +93,10 @@ fn parse() -> Result<Args, String> {
             "--out" => a.out = PathBuf::from(v()?),
             "--focus" => {
                 let f = v()?;
-                if f.split(',').any(|x| x != "ask" && x != "go") {
-                    return Err(format!("--focus {f}: ask, go or both (ask,go)"));
+                if f.split(',').any(|x| !["ask", "go", "out"].contains(&x)) {
+                    return Err(format!(
+                        "--focus {f}: ask, go, out, or a list such as ask,go"
+                    ));
                 }
                 a.focus = Some(f);
             }
