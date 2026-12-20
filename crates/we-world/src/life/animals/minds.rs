@@ -362,6 +362,30 @@ pub(super) fn hour(
             let t = s.traits();
             let was = bodies[j];
             let e = bodies[j].act(&l, &o.intent(was.dir), dt, &ground);
+            // Ground it cannot stand on stops it at its edge; past the map's edge is the
+            // country beyond, open to it.
+            let took = think::stride(
+                (was.x, was.y),
+                (bodies[j].x, bodies[j].y),
+                h.cell_m,
+                |x, y| {
+                    x >= 0.0
+                        && y >= 0.0
+                        && x < side
+                        && y < side
+                        && h.cell(x, y) != h.cell(was.x, was.y)
+                        && !walkable(h.land, s, h.cell(x, y), h.month)
+                },
+            );
+            if took < 1.0 {
+                let b = bodies[j];
+                bodies[j] = Body {
+                    x: was.x + (b.x - was.x) * took,
+                    y: was.y + (b.y - was.y) * took,
+                    speed: 0.0,
+                    ..b
+                };
+            }
             let b = bodies[j];
             if b.x < 0.0 || b.y < 0.0 || b.x >= side || b.y >= side {
                 // Over the edge and into the country beyond.
@@ -377,14 +401,11 @@ pub(super) fn hour(
                     && a.animal(an.mother).is_some_and(|m| m.condition() > 0.2)
             };
             let an = &mut a.list[k];
-            if !walkable(h.land, s, h.cell(b.x, b.y), h.month) {
-                // Ground it cannot stand on stops it where it was; a step not taken costs no
-                // more than standing.
-                bodies[j] = Body { speed: 0.0, ..was };
-            } else {
+            {
+                // A step cut short costs its share.
                 let (dx, dy) = (b.x - was.x, b.y - was.y);
                 walked[j] += (dx * dx + dy * dy).sqrt() as f64;
-                an.energy -= (e.joules - l.stand_w_kg * l.kg * dt).max(0.0) / l.day_j;
+                an.energy -= took * (e.joules - l.stand_w_kg * l.kg * dt).max(0.0) / l.day_j;
             }
             let b = bodies[j];
             (an.x, an.y, an.dir, an.speed, an.spent_m) = (b.x, b.y, b.dir, b.speed, b.spent_m);

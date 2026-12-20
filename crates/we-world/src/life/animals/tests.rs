@@ -1047,13 +1047,24 @@ fn the_northern_kinds_live_by_their_brains() {
 #[test]
 fn with_no_brains_the_northern_kinds_keep_the_group_rules() {
     let run = |brains: bool| {
-        let mut sim = if brains { north_led(5) } else { north(5) };
+        let mut sim = north(5);
+        if brains {
+            // Brains that walk in circles, so they stay on the land.
+            let circling = |seed| {
+                let mut w = made_up_brain(seed);
+                w[brain::WEIGHTS - brain::OUTPUTS - brain::MEMORY + 1] = 3.0;
+                w
+            };
+            sim.world_mut().resource_mut::<Animals>().minds =
+                minds::Minds::north(circling(1), circling(2));
+        }
         put(&mut sim, Species::RoeDeer, 2, -67.0, 0.0);
-        sim.run(24);
+        sim.run(1);
         let led = {
             let a = sim.world().resource::<Animals>();
             a.list.iter().any(|x| a.minds.doing(x.id).is_some())
         };
+        sim.run(23);
         (led, sim.state_hash())
     };
     let (led, with) = run(true);
@@ -1062,4 +1073,17 @@ fn with_no_brains_the_northern_kinds_keep_the_group_rules() {
     assert_ne!(with, without);
     // And the same brains give the same world every time.
     assert_eq!(run(true).1, with);
+}
+
+#[test]
+fn a_long_stride_stops_at_the_waters_edge() {
+    // Water from x = 30 m on: a 50 m stride from x = 0 ends at the edge, not back at the start.
+    let took = think::stride((0.0, 5.0), (50.0, 5.0), 4.0, |x, _| x >= 30.0);
+    let x = 50.0 * took;
+    assert!((26.0..30.0).contains(&x), "{x}");
+    // Open ground all the way: the whole stride.
+    assert_eq!(
+        think::stride((0.0, 5.0), (50.0, 5.0), 4.0, |_, _| false),
+        1.0
+    );
 }

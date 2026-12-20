@@ -113,6 +113,27 @@ impl Around<'_> {
     }
 }
 
+/// Share of a step from `from` to `to`, 0..=1, an animal walks before ground it cannot stand on
+/// (`blocked`) stops it: it stops at the water's edge or the foot of a cliff instead of
+/// not moving at all, and never crosses what it cannot stand on in one long stride.
+pub fn stride(
+    from: (f32, f32),
+    to: (f32, f32),
+    cell_m: f32,
+    blocked: impl Fn(f32, f32) -> bool,
+) -> f32 {
+    let (dx, dy) = (to.0 - from.0, to.1 - from.1);
+    let d = (dx * dx + dy * dy).sqrt();
+    let n = (d / (cell_m * 0.5)).ceil().max(1.0) as u32;
+    for k in 1..=n {
+        let f = k as f32 / n as f32;
+        if blocked(from.0 + dx * f, from.1 + dy * f) {
+            return (k - 1) as f32 / n as f32;
+        }
+    }
+    1.0
+}
+
 /// Water to drink on cell `i` or one touching it, in month `m`.
 pub fn by_water(land: &Land, i: usize, m: usize) -> bool {
     let n = land.size();

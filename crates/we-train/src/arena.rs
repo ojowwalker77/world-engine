@@ -10,7 +10,9 @@
 //!
 //! The score is only how well each animal lived: days alive, and for those alive at the end,
 //! the food and water they carry. Nothing scores where they went, who they stood near or what
-//! they did.
+//! they did. The arena's edge is open, as the world's is: an animal that walks over it goes on
+//! into the country, and its life in the arena ends there with the stores it carried out, so
+//! leaving pays only when staying would pay less.
 
 use we_world::life::animals::body::{Body, Locomotion};
 use we_world::life::animals::brain::{INPUTS, Mind, Out};
@@ -87,6 +89,9 @@ pub struct Outcome {
     pub died_thirst: u32,
     pub died_hunger: u32,
     pub died_killed: u32,
+    /// Walked over the arena's edge and on into the country: the life ends there, scored by
+    /// the days it lived and the stores it carried out.
+    pub left: u32,
     /// Animal-seconds alive, in daylight, feeding in daylight, around midday, lying at midday.
     pub alive_s: f64,
     pub day_s: f64,
@@ -159,6 +164,7 @@ impl Outcome {
         self.died_thirst += r.died_thirst;
         self.died_hunger += r.died_hunger;
         self.died_killed += r.died_killed;
+        self.left += r.left;
         self.alive_s += r.alive_s;
         self.day_s += r.day_s;
         self.day_feed_s += r.day_feed_s;
@@ -192,6 +198,8 @@ struct One {
     legs: Locomotion,
     mind: Option<Mind>,
     alive: bool,
+    /// Left over the edge (its life ends, but it carries its stores away).
+    gone: bool,
     drinking: bool,
     lying: bool,
     /// Clock time of its last sip, s.
@@ -324,6 +332,7 @@ pub fn run(world: &Frozen, setup: &Setup, drivers: &[Driver], seed: u64) -> Vec<
                     Driver::Still => None,
                 },
                 alive: true,
+                gone: false,
                 drinking: false,
                 lying: false,
                 last_drink_s: f32::MIN,
@@ -432,21 +441,42 @@ pub fn run(world: &Frozen, setup: &Setup, drivers: &[Driver], seed: u64) -> Vec<
                     let intent = o.intent(one.body.dir);
                     let before = one.body;
                     let e = one.body.act(&l, &intent, dt, &ground);
-                    let inside = one.body.x >= 0.0
-                        && one.body.y >= 0.0
-                        && one.body.x < side
-                        && one.body.y < side;
-                    if !inside || !walkable(land, s, cell(one.body.x, one.body.y), month) {
-                        // Ground it cannot stand on stops it where it was, and a step not taken
-                        // costs nothing more than standing.
+                    // Ground it cannot stand on, and the arena's walls, stop it at their edge;
+                    // a step cut short costs its share.
+                    let took = think::stride(
+                        (before.x, before.y),
+                        (one.body.x, one.body.y),
+                        cell_m,
+                        |x, y| {
+                            x >= 0.0
+                                && y >= 0.0
+                                && x < side
+                                && y < side
+                                && (cell(x, y) != cell(before.x, before.y)
+                                    && !walkable(land, s, cell(x, y), month))
+                        },
+                    );
+                    if took < 1.0 {
+                        let b = one.body;
                         one.body = Body {
+                            x: before.x + (b.x - before.x) * took,
+                            y: before.y + (b.y - before.y) * took,
                             speed: 0.0,
-                            ..before
+                            ..b
                         };
-                    } else {
-                        let (dx, dy) = (one.body.x - before.x, one.body.y - before.y);
-                        o_.metres += (dx * dx + dy * dy).sqrt() as f64;
-                        one.a.energy -= (e.joules - l.stand_w_kg * l.kg * dt).max(0.0) / l.day_j;
+                    }
+                    let (dx, dy) = (one.body.x - before.x, one.body.y - before.y);
+                    o_.metres += (dx * dx + dy * dy).sqrt() as f64;
+                    one.a.energy -= took * (e.joules - l.stand_w_kg * l.kg * dt).max(0.0) / l.day_j;
+                    if one.body.x < 0.0
+                        || one.body.y < 0.0
+                        || one.body.x >= side
+                        || one.body.y >= side
+                    {
+                        one.alive = false;
+                        one.gone = true;
+                        o_.left += 1;
+                        continue;
                     }
                     let slow = one.body.speed <= l.walk.1;
                     (
@@ -663,9 +693,11 @@ pub fn run(world: &Frozen, setup: &Setup, drivers: &[Driver], seed: u64) -> Vec<
     }
     let mut totals: Vec<f64> = out.iter().map(|o| o.alive_s / 86_400.0).collect();
     for one in &herd {
-        if one.alive {
+        if one.alive || one.gone {
             let t = one.a.traits();
-            out[one.kind].alive_end += 1;
+            if one.alive {
+                out[one.kind].alive_end += 1;
+            }
             let stores = one.a.condition() + (one.a.water / t.dies_dry_days as f32).clamp(0.0, 1.0);
             // More for carrying full stores of food and water.
             totals[one.kind] += (setup.keep_days * 0.5 * stores) as f64;
