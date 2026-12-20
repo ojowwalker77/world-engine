@@ -1,3 +1,6 @@
+> Superseded: these seeds are for the older Rift Coast setting. The game now uses the designed
+> northern sandbox (`--sandbox`). See `HANDOFF.md`.
+
 # Candidate seeds
 
 The game will use one world seed. These five came out on top of a survey of seeds 1 to 150 on
