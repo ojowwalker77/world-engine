@@ -155,6 +155,9 @@ pub const ASK_WOOD_KG_H: f32 = 10.0;
 pub const ASK_FOOD_KCAL_H: f32 = 1500.0;
 /// Share of training lives that land in the cold half of the year (days 280 to 90).
 pub const COLD_LIVES: f32 = 0.5;
+/// Share of training lives in the cold half of the year whose camp was laid in for it (roof,
+/// a big pile of wood, often a fire going).
+pub const WINTER_CAMPS: f32 = 0.6;
 /// Days a training life lasts.
 pub const LIFE_DAYS: u32 = 10;
 /// Weight of the body's food balance in the score: food stored in the body at the end against
@@ -211,6 +214,8 @@ pub struct Start {
     pub roof: bool,
     /// Wood laid for a fire, kg.
     pub pile_kg: f32,
+    /// That wood is burning.
+    pub fire: bool,
     /// Food stored, kcal.
     pub store_kcal: f32,
     /// Food each person carries, kcal.
@@ -227,6 +232,7 @@ impl Default for Start {
         Start {
             roof: false,
             pile_kg: 0.0,
+            fire: false,
             store_kcal: 0.0,
             provisions_kcal: PROVISIONS_KCAL,
             wood_kg: 0.0,
@@ -329,7 +335,16 @@ pub fn everyday(base: &Setup, v: &Valley, seed: u64) -> Setup {
         provisions_kcal: PROVISIONS_KCAL * r.unit_f32(),
         worn: r.unit_f32() < 0.7,
         wood_kg: 0.0,
+        fire: false,
     };
+    // A camp laid in for the cold, as a band that was asked well has it: a roof, a big pile
+    // of wood, and often a fire going.
+    let cold = !(90..280).contains(&s.landing_day);
+    if cold && r.unit_f32() < WINTER_CAMPS {
+        s.start.roof = true;
+        s.start.pile_kg = 200.0 + 1300.0 * r.unit_f32();
+        s.start.fire = r.unit_f32() < 0.5;
+    }
     // Some lives begin with wood in hand, picked up on the way.
     if r.unit_f32() < 0.4 {
         s.start.wood_kg = 5.0 + 25.0 * r.unit_f32();
@@ -655,8 +670,10 @@ pub struct Settler {
     pub died_day: Option<u32>,
     /// Sum over its steps alive of how well its body was kept: fed, watered, warm, rested.
     pub ease: f64,
-    /// Hours' worth of asked work it did.
+    /// Hours' worth of asked work it did, each day's counted up to [`ASK_H_DAY`].
     pub answered: f64,
+    /// Hours' worth of asked work it did today.
+    pub answered_today: f64,
     /// The ask it last sensed and what its asked work in hand was worth then (see
     /// [`CARRY_SHARE`]): only changes under one ask count.
     pub in_hand: Option<((Ask, usize), f32)>,
@@ -773,6 +790,7 @@ fn band(setup: &Setup, valley: &Valley, d: Driver, seed: u64) -> Vec<Settler> {
                 died_day: None,
                 ease: 0.0,
                 answered: 0.0,
+                answered_today: 0.0,
                 in_hand: None,
                 carried: 0.0,
                 stored0,
@@ -935,6 +953,7 @@ pub fn live_watched(
         camp.roof_work[camp_at] = ROOF_WORK_H;
     }
     camp.pile_kg[camp_at] = setup.start.pile_kg;
+    camp.burning[camp_at] = setup.start.fire && setup.start.pile_kg >= FIRE_START_KG;
     camp.store[camp_at] = setup.start.store_kcal;
     let mut asked_paths = Paths::new(cells);
     let mut stock = Stock {
@@ -1287,7 +1306,7 @@ pub fn live_watched(
                     };
                     if near_enough {
                         let done = (asked_work(valley, &camp, &out, a, at) - b) as f64;
-                        p.answered += done;
+                        p.answered_today += done;
                         out.answered_h += done;
                     }
                 }
@@ -1353,6 +1372,12 @@ pub fn live_watched(
                     }
                 }
             }
+        }
+        // A day's asked work counts up to a working day's worth: answering past it is felt
+        // only as lost sleep and food.
+        for p in people.iter_mut() {
+            p.answered += p.answered_today.min(ASK_H_DAY);
+            p.answered_today = 0.0;
         }
         if day_of_year == 350 {
             out.alive_midwinter =
