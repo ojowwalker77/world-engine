@@ -1,0 +1,236 @@
+//! The path-traced view in a window: the iso renderer draws straight into it (a CAMetalLayer on
+//! macOS, the window itself on Windows). The picture keeps getting better while it holds still;
+//! once it no longer changes, no more frames are drawn until something moves.
+//!
+//! Drag to pan, scroll to zoom, Q/E to turn by an eighth, Esc to quit.
+
+#[cfg(not(target_os = "macos"))]
+use std::ffi::c_void;
+use std::time::{Duration, Instant};
+
+use winit::application::ApplicationHandler;
+use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, EventLoop};
+use winit::keyboard::{Key, NamedKey};
+use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use winit::window::{Window, WindowId};
+
+use crate::iso::{self, Shot};
+use crate::world::Grown;
+
+struct Open {
+    // Dropped first: the renderer lets go of the surface before the layer and window go.
+    scene: iso::Scene,
+    #[cfg(target_os = "macos")]
+    _layer: raw_window_metal::Layer,
+    window: Window,
+}
+
+struct App {
+    grown: Grown,
+    shot: Shot,
+    open: Option<Open>,
+    error: Option<String>,
+    dragging: bool,
+    last_cursor: Option<(f64, f64)>,
+    started: Instant,
+    frames: u32,
+    since: Instant,
+    gpu_ms: f32,
+}
+
+impl App {
+    fn start(&mut self, el: &ActiveEventLoop) -> Result<Open, String> {
+        let attrs = Window::default_attributes()
+            .with_title("world")
+            .with_inner_size(winit::dpi::LogicalSize::new(
+                self.shot.width,
+                self.shot.height,
+            ));
+        let window = el.create_window(attrs).map_err(|e| e.to_string())?;
+        let size = window.inner_size();
+        let shot = Shot {
+            width: size.width.max(1),
+            height: size.height.max(1),
+            ..self.shot
+        };
+        let handle = window.window_handle().map_err(|e| e.to_string())?.as_raw();
+        #[cfg(target_os = "macos")]
+        let (layer, surface) = match handle {
+            // SAFETY: the view comes from the live window, which outlives the layer.
+            RawWindowHandle::AppKit(h) => {
+                let layer = unsafe { raw_window_metal::Layer::from_ns_view(h.ns_view) };
+                let p = layer.as_ptr().as_ptr();
+                (layer, p)
+            }
+            _ => return Err("not an AppKit window".into()),
+        };
+        #[cfg(not(target_os = "macos"))]
+        let surface = match handle {
+            RawWindowHandle::Win32(h) => h.hwnd.get() as *mut c_void,
+            _ => return Err("not a Win32 window".into()),
+        };
+        // SAFETY: the surface is held in `Open` next to the scene, which drops first.
+        let scene = unsafe { iso::open(&self.grown, &shot, surface) }?;
+        Ok(Open {
+            scene,
+            #[cfg(target_os = "macos")]
+            _layer: layer,
+            window,
+        })
+    }
+
+    fn draw(&mut self, el: &ActiveEventLoop) {
+        let Some(o) = &mut self.open else { return };
+        o.scene.frame.time = self.started.elapsed().as_secs_f64();
+        o.window.pre_present_notify();
+        match o.scene.engine.render(&o.scene.frame) {
+            Ok(still) => {
+                // Keep drawing until the light has settled; then rest until something moves.
+                if !still {
+                    o.window.request_redraw();
+                }
+            }
+            Err(e) => {
+                self.error = Some(e.to_string());
+                el.exit();
+                return;
+            }
+        }
+        self.frames += 1;
+        self.gpu_ms += o.scene.engine.stats().gpu_ms;
+        if self.since.elapsed() >= Duration::from_secs(2) {
+            eprintln!(
+                "{} frames, gpu {:.1} ms each",
+                self.frames,
+                self.gpu_ms / self.frames.max(1) as f32
+            );
+            self.frames = 0;
+            self.gpu_ms = 0.0;
+            self.since = Instant::now();
+        }
+    }
+
+    /// The camera changed: snap it to whole pixels and draw again.
+    fn moved(&mut self) {
+        if let Some(o) = &mut self.open {
+            o.scene.frame.camera = o.scene.engine.snap(&o.scene.frame.camera);
+            o.window.request_redraw();
+        }
+    }
+}
+
+impl ApplicationHandler for App {
+    fn resumed(&mut self, el: &ActiveEventLoop) {
+        if self.open.is_some() {
+            return;
+        }
+        match self.start(el) {
+            Ok(o) => {
+                o.window.request_redraw();
+                self.open = Some(o);
+            }
+            Err(e) => {
+                self.error = Some(e);
+                el.exit();
+            }
+        }
+    }
+
+    fn window_event(&mut self, el: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+        match event {
+            WindowEvent::CloseRequested => el.exit(),
+            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+                let turn = match event.logical_key.as_ref() {
+                    Key::Named(NamedKey::Escape) => {
+                        el.exit();
+                        return;
+                    }
+                    Key::Character("q") => 1,
+                    Key::Character("e") => -1,
+                    _ => return,
+                };
+                if let Some(o) = &mut self.open {
+                    let c = &mut o.scene.frame.camera;
+                    c.heading = (c.heading + turn).rem_euclid(we_iso::HEADINGS as i32);
+                }
+                self.moved();
+            }
+            WindowEvent::Resized(size) => {
+                if let Some(o) = &mut self.open
+                    && let Err(e) = o.scene.engine.resize(size.width.max(1), size.height.max(1))
+                {
+                    self.error = Some(e.to_string());
+                    el.exit();
+                    return;
+                }
+                self.moved();
+            }
+            WindowEvent::MouseInput {
+                state,
+                button: MouseButton::Left | MouseButton::Right,
+                ..
+            } => {
+                self.dragging = state == ElementState::Pressed;
+                self.last_cursor = None;
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                if !self.dragging {
+                    return;
+                }
+                if let (Some((x, y)), Some(o)) = (self.last_cursor, &mut self.open) {
+                    let height = o.window.inner_size().height.max(1) as f64;
+                    let c = &mut o.scene.frame.camera;
+                    let k = c.view_height as f64 / height;
+                    let (dx, dy) = ((position.x - x) * k, (position.y - y) * k);
+                    // The renderer's view basis: right is (cos, 0, -sin) of the heading's
+                    // turn; the ground runs away from the eye along (-sin, 0, -cos), seen
+                    // foreshortened by the true-isometric rise.
+                    let turn = c.heading as f64 / we_iso::HEADINGS as f64 * std::f64::consts::TAU;
+                    let (s, co) = turn.sin_cos();
+                    let rise = (std::f64::consts::SQRT_2 / 2.0).atan().sin();
+                    let away = dy / rise;
+                    c.target[0] += -dx * co - away * s;
+                    c.target[2] += dx * s - away * co;
+                }
+                self.last_cursor = Some((position.x, position.y));
+                self.moved();
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                let steps = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => y,
+                    MouseScrollDelta::PixelDelta(p) => p.y as f32 / 40.0,
+                };
+                if let Some(o) = &mut self.open {
+                    let c = &mut o.scene.frame.camera;
+                    c.view_height = (c.view_height * 0.9f32.powf(steps)).clamp(8.0, 400.0);
+                }
+                self.moved();
+            }
+            WindowEvent::RedrawRequested => self.draw(el),
+            _ => {}
+        }
+    }
+}
+
+/// Open the window and run until it is closed.
+pub fn run(grown: Grown, shot: Shot) -> Result<(), String> {
+    let el = EventLoop::new().map_err(|e| e.to_string())?;
+    let mut app = App {
+        grown,
+        shot,
+        open: None,
+        error: None,
+        dragging: false,
+        last_cursor: None,
+        started: Instant::now(),
+        frames: 0,
+        since: Instant::now(),
+        gpu_ms: 0.0,
+    };
+    el.run_app(&mut app).map_err(|e| e.to_string())?;
+    match app.error {
+        Some(e) => Err(e),
+        None => Ok(()),
+    }
+}
