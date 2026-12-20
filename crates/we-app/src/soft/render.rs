@@ -213,7 +213,7 @@ fn sprite_vs(@builtin(vertex_index) v: u32, s: Sprite) -> SOut {
     }
     // Upright: the foot at the bottom middle, swaying more towards the top.
     let up = 1.0 - corner.y;
-    let sway = sin(u.screen.z * 1.1 + s.foot.w) * 0.03 * s.size.y * up * up;
+    let sway = select(sin(u.screen.z * 1.1 + s.foot.w) * 0.03 * s.size.y * up * up, 0.0, s.foot.w < 0.0);
     let lift = vec2<f32>((corner.x - 0.5) * s.size.x * ppm + sway * ppm, -up * s.size.y * ppm + s.foot.z);
     o.pos = to_clip(vec2<f32>(s.foot.x, s.foot.y), lift);
     let cu = select(corner.x, 1.0 - corner.x, s.size.z > 0.5);

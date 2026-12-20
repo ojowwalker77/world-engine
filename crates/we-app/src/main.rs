@@ -172,6 +172,13 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
             "--clip" => a.clip = Some(PathBuf::from(value("--clip")?)),
             "--plain" => a.plain = true,
             "--soft" => a.soft = true,
+            "--soft-lineup" => {
+                let path = PathBuf::from(value("--soft-lineup")?);
+                let (w, h, rgba) = soft::lineup();
+                write_png(&path, w, h, &rgba)?;
+                eprintln!("wrote {}", path.display());
+                std::process::exit(0);
+            }
             "--at" => {
                 let v = value("--at")?;
                 let (x, z) = v.split_once(',').ok_or("--at looks like 120,80")?;
@@ -369,7 +376,26 @@ fn run(args: Args) -> Result<(), String> {
         let land = (grown.scene.size as u32 * grown.scene.cell_m) as f32;
         let ppm = args.height as f32 / (land * soft::TILT) * args.zoom;
         let view = soft::View {
-            centre: args.at.unwrap_or([land / 2.0, land / 2.0]),
+            centre: args.at.unwrap_or_else(|| {
+                // With --follow, the middle of the band at that hour.
+                let h = args.hour.floor() as u8;
+                let spots: Vec<[f32; 2]> = grown
+                    .day
+                    .people
+                    .iter()
+                    .flat_map(|p| p.spots.iter().filter(|s| s.hour == h))
+                    .map(|s| [s.x_dm as f32 / 10.0, s.y_dm as f32 / 10.0])
+                    .collect();
+                if args.follow && !spots.is_empty() {
+                    let n = spots.len() as f32;
+                    [
+                        spots.iter().map(|s| s[0]).sum::<f32>() / n,
+                        spots.iter().map(|s| s[1]).sum::<f32>() / n,
+                    ]
+                } else {
+                    [land / 2.0, land / 2.0]
+                }
+            }),
             ppm,
             width: args.width,
             height: args.height,

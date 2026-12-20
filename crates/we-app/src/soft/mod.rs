@@ -2,6 +2,7 @@
 //! cells and everything standing on it (trees, bushes, rocks, reeds) drawn in code as upright
 //! sprites. Simple, warm and readable; light enough for a small laptop.
 
+pub mod folk;
 pub mod ground;
 pub mod paint;
 pub mod render;
@@ -18,7 +19,7 @@ use crate::world::Grown;
 use ground::Ground;
 use paint::hash;
 use render::{Instance, Uniform};
-use sprites::{Atlas, Dress, Look, VARIANTS};
+use sprites::{Atlas, Dress, Key, Look, VARIANTS};
 
 /// How much shorter the ground looks than it is wide: the view looks down at a slant.
 pub const TILT: f32 = 0.8;
@@ -29,12 +30,15 @@ pub struct Thing {
     /// Metres from the north-west corner: east, south.
     pub x: f32,
     pub z: f32,
-    pub look: Look,
-    pub variant: u32,
+    pub key: Key,
     /// Drawn size, metres.
     pub w: f32,
     pub h: f32,
     pub mirror: bool,
+    /// Its shadow's width as a share of its own; 0 for none.
+    pub shadow: f32,
+    /// Moves in the wind.
+    pub sway: bool,
 }
 
 /// How tall a plant is drawn: trees shorter than life so people and the land between them
@@ -112,8 +116,9 @@ pub fn things(scene: &Scene, day: &Day, ground: &Ground) -> Vec<Thing> {
         out.push(Thing {
             x,
             z,
-            look,
-            variant: (hash(seed) * VARIANTS as f32) as u32,
+            key: Key::Plant(look, (hash(seed) * VARIANTS as f32) as u32),
+            shadow: if look == Look::Reeds { 0.6 } else { 0.75 },
+            sway: true,
             w: h * look.aspect() * (0.85 + 0.3 * hash(seed + 1)),
             h,
             mirror: hash(seed + 2) > 0.5,
@@ -159,8 +164,9 @@ pub fn things(scene: &Scene, day: &Day, ground: &Ground) -> Vec<Thing> {
                     out.push(Thing {
                         x,
                         z,
-                        look,
-                        variant: (hash(s * 5) * VARIANTS as f32) as u32,
+                        key: Key::Plant(look, (hash(s * 5) * VARIANTS as f32) as u32),
+                        shadow: if look == Look::Reeds { 0.6 } else { 0.75 },
+                        sway: true,
                         w: h * look.aspect(),
                         h,
                         mirror: hash(s * 7) > 0.5,
@@ -170,10 +176,7 @@ pub fn things(scene: &Scene, day: &Day, ground: &Ground) -> Vec<Thing> {
         }
     }
     // Rocks on bare bedrock.
-    for i in 0..n * n {
-        if !scene.outcrop[i] {
-            continue;
-        }
+    for (i, _) in scene.outcrop.iter().enumerate().filter(|(_, bare)| **bare) {
         let (r, c) = (i / n, i % n);
         for j in 0..2u64 {
             let s = (i as u64) << 4 | j | 1 << 40;
@@ -189,8 +192,9 @@ pub fn things(scene: &Scene, day: &Day, ground: &Ground) -> Vec<Thing> {
             out.push(Thing {
                 x,
                 z,
-                look: Look::Rock,
-                variant: (hash(s * 5) * VARIANTS as f32) as u32,
+                key: Key::Plant(Look::Rock, (hash(s * 5) * VARIANTS as f32) as u32),
+                shadow: 0.75,
+                sway: false,
                 w: h * Look::Rock.aspect(),
                 h,
                 mirror: hash(s * 7) > 0.5,
@@ -268,28 +272,25 @@ pub fn uniform(scene: &Scene, day: &Day, ground: &Ground, view: &View) -> Unifor
 pub fn instances(things: &[Thing], atlas: &Atlas, ground: &Ground) -> Vec<Instance> {
     let (aw, ah) = (atlas.w as f32, atlas.h as f32);
     let mut out = Vec::with_capacity(things.len() * 2);
-    for t in things {
-        let shadow_size = if matches!(t.look, Look::Reeds) {
-            t.w * 0.6
-        } else {
-            t.w * 0.75
-        };
+    for t in things.iter().filter(|t| t.shadow > 0.0) {
         out.push(Instance {
             foot: [t.x, t.z, 0.0, 0.0],
-            size: [shadow_size, t.h, 0.0, 1.0],
+            size: [t.w * t.shadow, t.h, 0.0, 1.0],
             uv: [0.0; 4],
             tint: [1.0, 1.0, 1.0, 1.0],
         });
     }
     for (k, t) in things.iter().enumerate() {
-        let s = atlas.slot(t.look, t.variant);
+        let Some(s) = atlas.get(t.key) else { continue };
         let [x, y, w, h] = s.rect.map(|v| v as f32);
         // Things lower on the land sit a touch darker, as the light falls off into hollows.
         let hgt = ground.height_at(t.x, t.z);
         let dim = 0.94 + 0.06 * (hgt / 12.0).clamp(0.0, 1.0);
-        let sway = matches!(t.look, Look::Rock)
-            .then_some(0.0)
-            .unwrap_or(hash(k as u64) * std::f32::consts::TAU);
+        let sway = if t.sway {
+            hash(k as u64) * std::f32::consts::TAU
+        } else {
+            -1.0
+        };
         out.push(Instance {
             foot: [t.x, t.z, 0.0, sway],
             size: [t.w, t.h, if t.mirror { 1.0 } else { 0.0 }, 0.0],
@@ -305,12 +306,154 @@ pub fn instances(things: &[Thing], atlas: &Atlas, ground: &Ground) -> Vec<Instan
     out
 }
 
+/// Shoulder height each animal is drawn at in the atlas, metres (the view scales to the real
+/// animal).
+fn ref_shoulder(sp: we_world::life::animals::Species) -> f32 {
+    use we_world::life::animals::Species;
+    match sp {
+        Species::Moose => 1.9,
+        Species::RoeDeer => 0.75,
+        Species::MountainHare => 0.3,
+        Species::Wolf => 0.8,
+        _ => 1.2,
+    }
+}
+
+/// The band, their camp and the animals at `hour`, as things standing on the land, with the
+/// sprites they need drawn.
+pub fn living(scene: &Scene, day: &Day, hour: f64) -> (Vec<Thing>, Vec<(Key, paint::Canvas)>) {
+    use crate::people_figures::{self as pf, Kept};
+    use folk::{Act, CampKey, Gait};
+    let cell = scene.cell_m as f32;
+    let half = cell / 2.0;
+    let frame = scene.frame(day);
+    let mut things = Vec::new();
+    let mut need: BTreeMap<Key, paint::Canvas> = BTreeMap::new();
+    if let Some(people) = &day.people {
+        let camp = pf::place_camp(scene, day, &frame, people, hour);
+        for c in &camp {
+            let key = match c.kind {
+                Kept::Hearth(lit) => CampKey::Hearth(!lit),
+                Kept::Pile(n) => CampKey::Pile(n.clamp(1, 10)),
+                Kept::Store(n) => CampKey::Store(n.clamp(1, 6)),
+                Kept::Hut(t) => CampKey::Hut(t.min(10)),
+                Kept::Boat => CampKey::Boat,
+                Kept::Sail => CampKey::Sail,
+            };
+            let (w, h) = key.size();
+            need.entry(Key::Camp(key))
+                .or_insert_with(|| folk::camp(key));
+            things.push(Thing {
+                x: c.x + half,
+                z: c.z + half,
+                key: Key::Camp(key),
+                w,
+                h,
+                mirror: c.heading.cos() < 0.0,
+                shadow: if matches!(key, CampKey::Hearth(_)) {
+                    0.0
+                } else {
+                    0.8
+                },
+                sway: false,
+            });
+            if let Kept::Hearth(true) = c.kind {
+                let f = CampKey::Flame(((hour * 7.0) as u32) % folk::FLAME_FRAMES);
+                let (w, h) = f.size();
+                need.entry(Key::Camp(f)).or_insert_with(|| folk::camp(f));
+                things.push(Thing {
+                    x: c.x + half,
+                    z: c.z + half + 0.05,
+                    key: Key::Camp(f),
+                    w,
+                    h,
+                    mirror: false,
+                    shadow: 0.0,
+                    sway: false,
+                });
+            }
+        }
+        for p in pf::place_people(scene, day, &frame, people, &camp, hour) {
+            let act = match p.pose {
+                pf::Pose::Walk(_) | pf::Pose::Run(_) => {
+                    let along = p.x * p.heading.cos() + p.z * p.heading.sin();
+                    let n = ((along / 1.4).rem_euclid(1.0) * folk::STRIDE_FRAMES as f32) as u32;
+                    if matches!(p.pose, pf::Pose::Run(_)) {
+                        Act::Run(n)
+                    } else {
+                        Act::Walk(n)
+                    }
+                }
+                pose => Act::Still(pose),
+            };
+            let key = Key::Person(p.id, p.carry, p.wrap, act);
+            need.entry(key).or_insert_with(|| {
+                let look = folk::Look {
+                    stature: p.stature,
+                    female: matches!(p.body, pf::Body::Woman | pf::Body::Girl),
+                    child: matches!(p.body, pf::Body::Boy | pf::Body::Girl),
+                    garment: folk::srgb(p.dress.garment),
+                    legs: folk::srgb(p.dress.legs),
+                    cloak: folk::srgb(p.dress.cloak),
+                    hair: folk::srgb(p.dress.hair),
+                    beard: p.beard,
+                    scarf: p.scarf,
+                    wrap: p.wrap,
+                    carry: p.carry,
+                };
+                folk::person(&look, act)
+            });
+            things.push(Thing {
+                x: p.x + half,
+                z: p.z + half,
+                key,
+                w: folk::PERSON_W * p.stature,
+                h: folk::PERSON_H * p.stature,
+                mirror: p.heading.cos() < 0.0,
+                shadow: 0.35,
+                sway: false,
+            });
+        }
+    }
+    let h = (hour.floor() as i64).clamp(0, 23) as u8;
+    for a in crate::figures::place(scene, day, h) {
+        let gait = match a.form.pose {
+            crate::figures::Pose::Stand => Gait::Stand,
+            crate::figures::Pose::Feed => Gait::Feed,
+            crate::figures::Pose::Lie => Gait::Lie,
+            crate::figures::Pose::Run => Gait::Run(((a.x + a.z) as u32) % folk::STRIDE_FRAMES),
+        };
+        let f = a.form;
+        let key = Key::Beast(f.species, f.winter, f.antlers, gait);
+        let shoulder = ref_shoulder(f.species);
+        need.entry(key)
+            .or_insert_with(|| folk::animal(f.species, f.winter, f.antlers, shoulder, gait));
+        let k = a.height / shoulder;
+        things.push(Thing {
+            x: a.x + half,
+            z: a.z + half,
+            key,
+            w: folk::BEAST_W * shoulder * k,
+            h: folk::BEAST_H * shoulder * k,
+            mirror: a.heading.cos() < 0.0,
+            shadow: 0.5,
+            sway: false,
+        });
+    }
+    (things, need.into_iter().collect())
+}
+
 /// Draw one still and return it as RGBA rows.
 pub fn still(grown: &Grown, view: &View) -> Result<Vec<u8>, String> {
     let t0 = std::time::Instant::now();
     let ground = Ground::new(&grown.scene, &grown.day);
-    let things = things(&grown.scene, &grown.day, &ground);
-    let atlas = Atlas::build(&dress(&grown.day));
+    let mut things = things(&grown.scene, &grown.day, &ground);
+    let (alive, drawn) = living(&grown.scene, &grown.day, view.hour);
+    things.extend(alive);
+    things.sort_by(|a, b| a.z.total_cmp(&b.z));
+    let mut sprites = sprites::plants(&dress(&grown.day));
+    sprites.extend(drawn);
+    let atlas = Atlas::build(sprites);
     eprintln!(
         "soft view: ground {0}x{0}, {1} things, atlas {2}x{3}, made in {4:.2} s",
         ground.side,
@@ -387,4 +530,112 @@ pub fn still(grown: &Grown, view: &View) -> Result<Vec<u8>, String> {
         out.extend_from_slice(&data[start..start + (width * 4) as usize]);
     }
     Ok(out)
+}
+
+/// Every person act, animal gait and camp thing in rows on a plain ground, to review how they
+/// are drawn: `world --soft-lineup out.png`.
+pub fn lineup() -> (u32, u32, Vec<u8>) {
+    use crate::people_figures::{Carry, Wrap};
+    use folk::{Act, CampKey, Gait};
+    use we_world::life::animals::Species;
+    let looks = [
+        folk::Look {
+            stature: 1.78,
+            female: false,
+            child: false,
+            garment: paint::rgb(58, 76, 108),
+            legs: paint::rgb(104, 86, 66),
+            cloak: paint::rgb(118, 114, 106),
+            hair: paint::rgb(168, 128, 80),
+            beard: true,
+            scarf: false,
+            wrap: Wrap::Cape,
+            carry: Carry::None,
+        },
+        folk::Look {
+            stature: 1.66,
+            female: true,
+            child: false,
+            garment: paint::rgb(146, 58, 40),
+            legs: paint::rgb(72, 60, 50),
+            cloak: paint::rgb(86, 100, 62),
+            hair: paint::rgb(196, 164, 108),
+            beard: false,
+            scarf: true,
+            wrap: Wrap::None,
+            carry: Carry::Wood,
+        },
+        folk::Look {
+            stature: 1.2,
+            female: true,
+            child: true,
+            garment: paint::rgb(180, 152, 70),
+            legs: paint::rgb(118, 114, 106),
+            cloak: paint::rgb(112, 74, 80),
+            hair: paint::rgb(150, 80, 46),
+            beard: false,
+            scarf: false,
+            wrap: Wrap::None,
+            carry: Carry::Food,
+        },
+    ];
+    let mut rows: Vec<Vec<paint::Canvas>> = Vec::new();
+    for l in &looks {
+        rows.push(Act::all().into_iter().map(|a| folk::person(l, a)).collect());
+    }
+    for (sp, sh, antl) in [
+        (Species::Moose, 1.9, true),
+        (Species::RoeDeer, 0.75, false),
+        (Species::MountainHare, 0.3, false),
+        (Species::Wolf, 0.8, false),
+    ] {
+        rows.push(
+            Gait::all()
+                .into_iter()
+                .map(|g| folk::animal(sp, false, antl, sh, g))
+                .collect(),
+        );
+    }
+    rows.push(CampKey::all().into_iter().map(folk::camp).collect());
+    let w = 3000usize;
+    let mut y = 10usize;
+    let mut places = Vec::new();
+    for row in &rows {
+        let mut x = 10usize;
+        let mut tall = 0;
+        for c in row {
+            if x + c.w > w {
+                x = 10;
+                y += tall + 10;
+                tall = 0;
+            }
+            places.push((x, y));
+            x += c.w + 8;
+            tall = tall.max(c.h);
+        }
+        y += tall + 16;
+    }
+    let mut out = paint::Canvas::new(w, y);
+    out.fill(
+        [0.0, 0.0, w as f32, y as f32],
+        |_, _| true,
+        paint::rgb(150, 150, 96),
+    );
+    let mut k = 0;
+    for row in &rows {
+        for c in row {
+            let (x, yy) = places[k];
+            k += 1;
+            for r in 0..c.h {
+                for q in 0..c.w {
+                    let s = c.px[r * c.w + q];
+                    let d = &mut out.px[(yy + r) * w + x + q];
+                    for i in 0..3 {
+                        d[i] = s[i] + d[i] * (1.0 - s[3]);
+                    }
+                }
+            }
+        }
+    }
+    (w as u32, y as u32, out.bytes())
 }

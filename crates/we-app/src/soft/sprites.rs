@@ -109,41 +109,67 @@ pub struct Slot {
     pub rect: [u32; 4],
 }
 
+/// What an atlas sprite is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Key {
+    Plant(Look, u32),
+    /// A person by id, doing something.
+    Person(
+        u32,
+        crate::people_figures::Carry,
+        crate::people_figures::Wrap,
+        super::folk::Act,
+    ),
+    /// An animal: species, winter coat, antlers, gait.
+    Beast(
+        we_world::life::animals::Species,
+        bool,
+        bool,
+        super::folk::Gait,
+    ),
+    Camp(super::folk::CampKey),
+}
+
 pub struct Atlas {
     pub w: u32,
     pub h: u32,
     /// Premultiplied RGBA.
     pub rgba: Vec<u8>,
-    slots: std::collections::BTreeMap<(Look, u32), Slot>,
+    slots: std::collections::BTreeMap<Key, Slot>,
+}
+
+/// Every plant look and variant for one day's dress.
+pub fn plants(dress: &std::collections::BTreeMap<Look, Dress>) -> Vec<(Key, Canvas)> {
+    let looks = [
+        Look::Spruce,
+        Look::Pine,
+        Look::Birch,
+        Look::Broadleaf,
+        Look::Willow,
+        Look::Bush,
+        Look::Heather,
+        Look::Rock,
+        Look::Reeds,
+    ];
+    let mut drawn = Vec::new();
+    for look in looks {
+        let d = dress.get(&look).copied().unwrap_or_default();
+        for v in 0..VARIANTS {
+            drawn.push((Key::Plant(look, v), draw(look, v, d)));
+        }
+    }
+    drawn
 }
 
 impl Atlas {
-    pub fn slot(&self, look: Look, variant: u32) -> Slot {
-        self.slots[&(look, variant % VARIANTS)]
+    pub fn get(&self, key: Key) -> Option<Slot> {
+        self.slots.get(&key).copied()
     }
 
-    /// Draw every look and variant for one day's dress.
-    pub fn build(dress: &std::collections::BTreeMap<Look, Dress>) -> Self {
-        let looks = [
-            Look::Spruce,
-            Look::Pine,
-            Look::Birch,
-            Look::Broadleaf,
-            Look::Willow,
-            Look::Bush,
-            Look::Heather,
-            Look::Rock,
-            Look::Reeds,
-        ];
-        let mut drawn = Vec::new();
-        for look in looks {
-            let d = dress.get(&look).copied().unwrap_or_default();
-            for v in 0..VARIANTS {
-                drawn.push(((look, v), draw(look, v, d)));
-            }
-        }
-        // Shelf packing into a fixed width.
-        let w = 2048usize;
+    /// Pack drawn sprites into one atlas, tallest first, in shelves.
+    pub fn build(mut drawn: Vec<(Key, Canvas)>) -> Self {
+        drawn.sort_by(|a, b| b.1.h.cmp(&a.1.h).then(a.0.cmp(&b.0)));
+        let w = 4096usize;
         let (mut x, mut y, mut row) = (0usize, 0usize, 0usize);
         let mut places = Vec::new();
         for (_, c) in &drawn {
@@ -156,7 +182,7 @@ impl Atlas {
             x += c.w + 2;
             row = row.max(c.h);
         }
-        let h = (y + row).next_power_of_two();
+        let h = (y + row).next_power_of_two().max(64);
         let mut atlas = Canvas::new(w, h);
         let mut slots = std::collections::BTreeMap::new();
         for ((key, c), (x, y)) in drawn.iter().zip(places) {
