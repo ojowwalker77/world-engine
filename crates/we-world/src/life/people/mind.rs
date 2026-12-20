@@ -199,7 +199,14 @@ impl Mind {
 
     /// One step: `input` is the [`INPUTS`] numbers from the senses.
     pub fn step(&mut self, input: &[f32; INPUTS]) -> Choice {
-        let (c, memory) = think(&self.weights, input, &self.memory);
+        self.step_with(input, &[0.0; OUTPUTS])
+    }
+
+    /// One step with a whim: `whim` is added to each output's score before the highest is
+    /// taken, so a person who leans only a little one way sometimes goes the other. Draw it
+    /// from the world's seeded stream (see [`whim`]) to keep a replay the same.
+    pub fn step_with(&mut self, input: &[f32; INPUTS], whim: &[f32; OUTPUTS]) -> Choice {
+        let (c, memory) = think(&self.weights, input, &self.memory, whim);
         self.memory = memory;
         c
     }
@@ -217,7 +224,12 @@ fn best(ys: &[f32]) -> usize {
 }
 
 /// The forward pass on bare weights.
-pub fn think(w: &[f32], input: &[f32; INPUTS], memory: &[f32; MEMORY]) -> (Choice, [f32; MEMORY]) {
+pub fn think(
+    w: &[f32],
+    input: &[f32; INPUTS],
+    memory: &[f32; MEMORY],
+    whim: &[f32; OUTPUTS],
+) -> (Choice, [f32; MEMORY]) {
     debug_assert_eq!(w.len(), WEIGHTS);
     let mut x = [0.0f32; IN];
     x[..INPUTS].copy_from_slice(input);
@@ -243,6 +255,9 @@ pub fn think(w: &[f32], input: &[f32; INPUTS], memory: &[f32; MEMORY]) -> (Choic
         }
         *yo = s;
     }
+    for (yo, w) in y.iter_mut().zip(whim) {
+        *yo += w;
+    }
     let go = GOES[best(&y[..1 + PLACES])];
     let task = TASK_LIST[best(&y[1 + PLACES..1 + PLACES + TASKS])];
     let c = Choice {
@@ -255,6 +270,199 @@ pub fn think(w: &[f32], input: &[f32; INPUTS], memory: &[f32; MEMORY]) -> (Choic
         *m = squash(y[OUTPUTS + k]);
     }
     (c, mem)
+}
+
+/// How strong a whim can be against the brain's scores.
+pub const WHIM: f32 = 0.5;
+
+/// A whim for each output from `unit`, a source of numbers in 0..1: even, between -[`WHIM`]
+/// and [`WHIM`].
+pub fn whim(mut unit: impl FnMut() -> f32) -> [f32; OUTPUTS] {
+    std::array::from_fn(|_| WHIM * (2.0 * unit() - 1.0))
+}
+
+/// The name of each input, in the order the senses give them. A saved brain carries these, so
+/// a brain saved before an input was added still loads (see [`from_file`]).
+pub const INPUT_NAMES: [&str; INPUTS] = [
+    "hunger",
+    "thirst",
+    "cold",
+    "hot",
+    "sleepy",
+    "wet",
+    "full",
+    "weak",
+    "core_low",
+    "food_carried",
+    "wood_carried",
+    "here_berries",
+    "here_fish",
+    "here_wood",
+    "here_water",
+    "here_fire",
+    "here_roof",
+    "here_store",
+    "here_field",
+    "here_others",
+    "water_far",
+    "water_there",
+    "berries_far",
+    "berries_there",
+    "shore_far",
+    "shore_there",
+    "wood_far",
+    "wood_there",
+    "fire_far",
+    "fire_there",
+    "roof_far",
+    "roof_there",
+    "store_far",
+    "store_there",
+    "field_far",
+    "field_there",
+    "person_far",
+    "people",
+    "light",
+    "day_length",
+    "summer",
+    "spring",
+    "air",
+    "wind",
+    "rain",
+    "snow",
+    "nearest_person_m",
+    "hunger_near",
+    "boldness",
+    "curiosity",
+    "sociability",
+    "diligence",
+    "empathy",
+    "temper",
+    "patience",
+];
+
+/// The name of each output, then of each number of memory carried on.
+pub const OUTPUT_NAMES: [&str; OUTPUTS + MEMORY] = [
+    "go_here",
+    "go_water",
+    "go_berries",
+    "go_shore",
+    "go_wood",
+    "go_fire",
+    "go_shelter",
+    "go_store",
+    "go_field",
+    "go_person",
+    "sleep",
+    "rest",
+    "eat",
+    "drink",
+    "pick",
+    "fish",
+    "gather",
+    "fire",
+    "build",
+    "drop",
+    "take",
+    "farm",
+    "hurry",
+    "memory0",
+    "memory1",
+    "memory2",
+    "memory3",
+    "memory4",
+    "memory5",
+    "memory6",
+    "memory7",
+];
+
+const FILE_HEAD: &str = "settler brain 1";
+
+fn memory_name(k: usize) -> String {
+    format!("memory{k}")
+}
+
+/// A brain as a file: a short text head naming every input and output, then the weights as
+/// little-endian f32s.
+pub fn to_file(w: &[f32]) -> Vec<u8> {
+    let mut ins: Vec<String> = INPUT_NAMES.iter().map(|s| s.to_string()).collect();
+    ins.extend((0..MEMORY).map(memory_name));
+    let head = format!(
+        "{FILE_HEAD}\nhidden {HIDDEN}\ninputs {}\noutputs {}\nweights\n",
+        ins.join(","),
+        OUTPUT_NAMES.join(",")
+    );
+    let mut out = head.into_bytes();
+    out.extend(to_bytes(w));
+    out
+}
+
+/// A brain from a file written by [`to_file`], by any version of this module: each weight goes
+/// to the input and output of the same name. Inputs, outputs and hidden units the file does
+/// not have start at nought, so they change nothing until training finds a use for them;
+/// inputs and outputs that are no longer read are dropped. Bare weights of today's shape (an
+/// older save) load as they are.
+pub fn from_file(b: &[u8]) -> Option<Vec<f32>> {
+    if !b.starts_with(FILE_HEAD.as_bytes()) {
+        return from_bytes(b);
+    }
+    let mark = b"\nweights\n";
+    let at = b.windows(mark.len()).position(|w| w == mark)?;
+    let head = std::str::from_utf8(&b[..at]).ok()?;
+    let body = &b[at + mark.len()..];
+    let mut hidden = 0usize;
+    let mut ins: Vec<&str> = Vec::new();
+    let mut outs: Vec<&str> = Vec::new();
+    for line in head.lines() {
+        if let Some(v) = line.strip_prefix("hidden ") {
+            hidden = v.trim().parse().ok()?;
+        } else if let Some(v) = line.strip_prefix("inputs ") {
+            ins = v.split(',').collect();
+        } else if let Some(v) = line.strip_prefix("outputs ") {
+            outs = v.split(',').collect();
+        }
+    }
+    let (fi, fo) = (ins.len(), outs.len());
+    let n = fi * hidden + hidden + hidden * fo + fo;
+    if body.len() != n * 4 || hidden == 0 {
+        return None;
+    }
+    let (chunks, _) = body.as_chunks::<4>();
+    let old: Vec<f32> = chunks.iter().map(|c| f32::from_le_bytes(*c)).collect();
+    let (o_in, rest) = old.split_at(fi * hidden);
+    let (o_bh, rest) = rest.split_at(hidden);
+    let (o_out, o_bo) = rest.split_at(hidden * fo);
+    let mut now_ins: Vec<String> = INPUT_NAMES.iter().map(|s| s.to_string()).collect();
+    now_ins.extend((0..MEMORY).map(memory_name));
+    let in_of: Vec<Option<usize>> = now_ins
+        .iter()
+        .map(|nm| ins.iter().position(|o| o == nm))
+        .collect();
+    let out_of: Vec<Option<usize>> = OUTPUT_NAMES
+        .iter()
+        .map(|nm| outs.iter().position(|o| o == nm))
+        .collect();
+    let mut w = vec![0.0f32; WEIGHTS];
+    let (w_in, rest) = w.split_at_mut(W_IN);
+    let (b_h, rest) = rest.split_at_mut(HIDDEN);
+    let (w_out, b_out) = rest.split_at_mut(W_OUT);
+    for j in 0..HIDDEN.min(hidden) {
+        for (k, from) in in_of.iter().enumerate() {
+            if let Some(f) = from {
+                w_in[j * IN + k] = o_in[j * fi + f];
+            }
+        }
+        b_h[j] = o_bh[j];
+    }
+    for (o, from) in out_of.iter().enumerate() {
+        if let Some(f) = from {
+            for j in 0..HIDDEN.min(hidden) {
+                w_out[o * HIDDEN + j] = o_out[f * hidden + j];
+            }
+            b_out[o] = o_bo[*f];
+        }
+    }
+    Some(w)
 }
 
 /// Weights as bytes: little-endian f32s, in [`think`]'s order.
@@ -340,6 +548,50 @@ mod tests {
         let w = weights(9);
         assert_eq!(from_bytes(&to_bytes(&w)).unwrap(), w);
         assert!(from_bytes(&[0; 8]).is_none());
+    }
+
+    #[test]
+    fn a_brain_file_round_trips_and_survives_a_new_input() {
+        let w = weights(5);
+        assert_eq!(from_file(&to_file(&w)).unwrap(), w);
+        // An older brain without the input "snow": every other weight carries over, and the
+        // missing input reads nothing.
+        let file = String::from_utf8_lossy(&to_file(&w)).to_string();
+        let head_end = file.find("\nweights\n").unwrap();
+        let mut ins: Vec<String> = INPUT_NAMES.iter().map(|s| s.to_string()).collect();
+        ins.extend((0..MEMORY).map(memory_name));
+        let gone = ins.iter().position(|s| s == "snow").unwrap();
+        let old_ins: Vec<String> = ins.iter().filter(|s| *s != "snow").cloned().collect();
+        let mut old = Vec::new();
+        for j in 0..HIDDEN {
+            for k in 0..IN {
+                if k != gone {
+                    old.push(w[j * IN + k]);
+                }
+            }
+        }
+        old.extend_from_slice(&w[W_IN..]);
+        let head = file[..head_end]
+            .lines()
+            .map(|l| {
+                if l.starts_with("inputs ") {
+                    format!("inputs {}", old_ins.join(","))
+                } else {
+                    l.to_string()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let mut bytes = format!("{head}\nweights\n").into_bytes();
+        bytes.extend(to_bytes(&old));
+        let back = from_file(&bytes).unwrap();
+        for j in 0..HIDDEN {
+            for k in 0..IN {
+                let want = if k == gone { 0.0 } else { w[j * IN + k] };
+                assert_eq!(back[j * IN + k], want);
+            }
+        }
+        assert_eq!(&back[W_IN..], &w[W_IN..]);
     }
 
     #[test]

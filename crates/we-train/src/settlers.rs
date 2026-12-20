@@ -127,6 +127,9 @@ pub const BOAT_ROOF: f32 = 0.5;
 
 // --- Bodies ------------------------------------------------------------------------------
 
+/// Weight of a body kept well (fed, watered, warm, rested) in the score, against a whole
+/// for a year alive.
+pub const EASE_WEIGHT: f64 = 0.3;
 /// Food each person carries off the boat: what is left from the crossing, a few days' worth.
 pub const PROVISIONS_KCAL: f32 = 6000.0;
 /// Walking and running speed on bare ground, m/s, and loaded (over 15 kg).
@@ -448,6 +451,8 @@ pub struct Settler {
     pub wood_kg: f32,
     pub born: u32,
     pub died_day: Option<u32>,
+    /// Sum over its steps alive of how well its body was kept: fed, watered, warm, rested.
+    pub ease: f64,
 }
 
 /// What came of a run.
@@ -536,6 +541,7 @@ fn band(setup: &Setup, valley: &Valley, d: Driver, seed: u64) -> Vec<Settler> {
                 wood_kg: 0.0,
                 born: 0,
                 died_day: None,
+                ease: 0.0,
             }
         })
         .collect()
@@ -763,7 +769,10 @@ pub fn live(valley: &Valley, setup: &Setup, driver: Driver, seed: u64) -> Outcom
                     day_h,
                 );
                 let choice = match driver {
-                    Driver::Brain(_) => people[k].mind.step(&input),
+                    Driver::Brain(_) => {
+                        let whim = mind::whim(|| rng.unit_f32());
+                        people[k].mind.step_with(&input, &whim)
+                    }
                     Driver::Still => Choice {
                         go: Go::Here,
                         task: if light > 0.0 { Task::Rest } else { Task::Sleep },
@@ -856,6 +865,9 @@ pub fn live(valley: &Valley, setup: &Setup, driver: Driver, seed: u64) -> Outcom
                 p.body
                     .live(&p.build, &dress(&ex, act, p.body.core_c), act, task_h);
                 out.task_h[choice.task as usize] += task_h as f64;
+                let f = p.body.feel(&p.build);
+                p.ease += ((1.0 - f.hunger) * (1.0 - f.thirst) * (1.0 - f.cold) * (1.0 - f.sleepy))
+                    as f64;
             }
             // Deaths and the hourly sample.
             for p in people.iter_mut() {
@@ -906,8 +918,11 @@ pub fn live(valley: &Valley, setup: &Setup, driver: Driver, seed: u64) -> Outcom
     let mut score = 0.0;
     let mut cond = 0.0;
     for p in &people {
-        let lived = p.died_day.map_or(setup.days, |d| d) as f64 / setup.days.max(1) as f64;
+        let lived = p.died_day.unwrap_or(setup.days) as f64 / setup.days.max(1) as f64;
         score += lived;
+        // A fading nudge toward a body kept well (hunger, thirst, cold and sleep relieved):
+        // the homeostatic drives the body already feels, not any way of living.
+        score += EASE_WEIGHT * p.ease / (setup.days as f64 * steps_per_day as f64);
         if p.body.dead.is_none() {
             let c = p.body.condition() as f64;
             score += 0.5 * c;

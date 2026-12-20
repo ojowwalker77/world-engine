@@ -1,8 +1,8 @@
 //! Train the settlers' brain in the sandbox valley and report what came of it.
 //!
 //!   we-settlers [--seed 5] [--plants 60] [--people 11] [--landing 140] [--days 360]
-//!               [--from FILE] [--gens 100] [--pairs 16] [--lives 2]
-//!               [--sigma 0.1] [--lr 0.02] [--judge 6] [--out DIR]
+//!               [--from FILE] [--first-gen 0] [--gens 100] [--pairs 24] [--lives 3]
+//!               [--sigma 0.1] [--lr 0.005] [--judge 6] [--out DIR]
 //!
 //! Grows the sandbox (`--seed`, plants grown `--plants` years) and records a year of it. A band
 //! of `--people` founders (drawn by the genes engine) lands on day `--landing` of the year with
@@ -10,7 +10,9 @@
 //! of one brain. Each generation tries `--pairs` pairs of small changes to the brain, each on the
 //! same `--lives` bands.
 //!
-//! `--from FILE` starts from a saved brain (an untrained one otherwise). Writes into `--out`
+//! `--from FILE` starts from a saved brain (an untrained one otherwise), even one saved before
+//! inputs or outputs were added (they start at nought). To go on from an earlier run, pass its
+//! brain and `--first-gen` past its last generation, so the bands are new. Writes into `--out`
 //! (default `settlers`): `curve.csv`, `people.bin` (the brain) and `report.md`, which sets the
 //! band standing still, the starting brain and the trained brain side by side on `--judge`
 //! bands none of them trained on. `--gens 0` only judges.
@@ -32,6 +34,7 @@ struct Args {
     setup: Setup,
     from: Option<PathBuf>,
     gens: u64,
+    first_gen: u64,
     pairs: usize,
     lives: u64,
     sigma: f32,
@@ -47,10 +50,11 @@ fn parse() -> Result<Args, String> {
         setup: Setup::default(),
         from: None,
         gens: 100,
-        pairs: 16,
-        lives: 2,
+        first_gen: 0,
+        pairs: 24,
+        lives: 3,
         sigma: 0.1,
-        lr: 0.02,
+        lr: 0.005,
         judge: 6,
         out: PathBuf::from("settlers"),
     };
@@ -66,6 +70,7 @@ fn parse() -> Result<Args, String> {
             "--days" => a.setup.days = num(v()?)? as u32,
             "--from" => a.from = Some(PathBuf::from(v()?)),
             "--gens" => a.gens = num(v()?)? as u64,
+            "--first-gen" => a.first_gen = num(v()?)? as u64,
             "--pairs" => a.pairs = num(v()?)? as usize,
             "--lives" => a.lives = num(v()?)? as u64,
             "--sigma" => a.sigma = num(v()?)? as f32,
@@ -172,7 +177,7 @@ fn main() -> ExitCode {
         valley.landing
     );
     let start: Vec<f32> = match &a.from {
-        Some(p) => match std::fs::read(p).ok().and_then(|b| mind::from_bytes(&b)) {
+        Some(p) => match std::fs::read(p).ok().and_then(|b| mind::from_file(&b)) {
             Some(w) => w,
             None => {
                 eprintln!("{}: not a brain of {WEIGHTS} weights", p.display());
@@ -187,7 +192,7 @@ fn main() -> ExitCode {
     let mut es = Es::new(start.clone(), a.pairs, a.sigma, a.lr);
     let mut curve = String::from("generation,mean,best,seconds\n");
     let t0 = Instant::now();
-    for g in 0..a.gens {
+    for g in a.first_gen..a.first_gen + a.gens {
         let lives: Vec<u64> = (0..a.lives).map(|k| mix(g, k)).collect();
         let (v, s) = (&valley, &a.setup);
         let score = |w: &[f32]| -> f64 {
@@ -200,10 +205,10 @@ fn main() -> ExitCode {
         let r = es.step(g, score);
         let secs = t0.elapsed().as_secs_f64();
         let _ = writeln!(curve, "{g},{:.4},{:.4},{secs:.1}", r.mean, r.best);
-        if g % 5 == 0 || g + 1 == a.gens {
+        if g % 5 == 0 || g + 1 == a.first_gen + a.gens {
             println!("gen {g:>4}  {:.3}/{:.3}  {secs:.0} s", r.mean, r.best);
             let _ = std::fs::write(a.out.join("curve.csv"), &curve);
-            let _ = std::fs::write(a.out.join("people.bin"), mind::to_bytes(&es.theta));
+            let _ = std::fs::write(a.out.join("people.bin"), mind::to_file(&es.theta));
         }
     }
     let train_s = t0.elapsed().as_secs_f64();
@@ -261,7 +266,7 @@ fn main() -> ExitCode {
     let _ = writeln!(r, "- untrained: {}", hours(&first));
     let _ = writeln!(r, "- trained: {}", hours(&trained));
     let _ = std::fs::write(a.out.join("report.md"), &r);
-    let _ = std::fs::write(a.out.join("people.bin"), mind::to_bytes(&es.theta));
+    let _ = std::fs::write(a.out.join("people.bin"), mind::to_file(&es.theta));
     print!("{r}");
     ExitCode::SUCCESS
 }
