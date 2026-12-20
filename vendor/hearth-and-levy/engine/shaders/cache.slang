@@ -46,9 +46,10 @@ void cacheMain(uint3 id : SV_DispatchThreadID) {
   let index = cacheIndex(cell);
   let old = cacheCell(cell);
   let refreshes = min(old.age, view.cacheRefreshes);
-  // While panning/zooming, only warm newly uncovered cache cells so camera motion stays fast.
+  // While panning/zooming, refresh on even frames and only warm newly uncovered cells.
   let moved = any(view.origin != view.previousOrigin) || isZooming();
-  if (refreshes >= SETTLED || (moved && old.place != 0u && old.age >= 6.0)) { return; }
+  if (moved && (frame & 1u) != 0u) { return; }
+  if (refreshes >= most || (moved && old.place != 0u && old.age >= 6.0)) { return; }
   seed = scramble(uint(index) ^ scramble(frame));
 
   let corner = float3(cell) * CACHE_CELL;

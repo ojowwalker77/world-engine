@@ -98,7 +98,7 @@ void waterMain(uint3 id : SV_DispatchThreadID) {
     // Interleave mirror rays per 8x8 tile once initial reflection samples exist.
     let tile = scramble(id.x / 8u + scramble(id.y / 8u));
     let moved = any(view.origin != view.previousOrigin) || isZooming();
-    let mirrorStep = select(moved, 6u, 4u);
+    let mirrorStep = select(moved, 8u, select(water.z >= 12.0, 8u, 4u));
     if (water.z < 2.0 || (tile + view.frame) % mirrorStep == 0u) {
       let rise = depth / view.toEye.y;
       let found = mirrored(pixel, position + view.toEye * rise, height + rise);

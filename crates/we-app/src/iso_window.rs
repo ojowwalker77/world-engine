@@ -40,14 +40,22 @@ struct App {
     gpu_ms: f32,
 }
 
-/// Internal render size for a window of physical size `phys` at `scale_factor`.
-/// On Retina/HiDPI displays, tracing at logical points (0.5x on 2x Retina) and temporally
-/// upscaling to the full physical drawable keeps frame times fast without losing sharpness.
-fn internal_size(phys_w: u32, phys_h: u32, scale_factor: f64) -> (u32, u32) {
+/// Output (TSR) and internal (path-traced) sizes for a window of physical size `phys` at
+/// `scale_factor`. Tracing at 2/3 of logical points (e.g. 960x600 for a 1440x900 Retina window)
+/// and temporally upscaling into a logical-resolution buffer (hardware-blitted to Retina) keeps
+/// frame times at ~100 fps while preserving sharpness and smooth edges.
+fn window_sizes(phys_w: u32, phys_h: u32, scale_factor: f64) -> ((u32, u32), (u32, u32)) {
     let scale = scale_factor.max(1.0);
-    let rw = ((phys_w as f64 / scale).round() as u32).max(2) & !1;
-    let rh = ((phys_h as f64 / scale).round() as u32).max(2) & !1;
-    (rw.max(2).min(phys_w.max(2)), rh.max(2).min(phys_h.max(2)))
+    let lw = (((phys_w as f64 / scale).round() as u32).max(2) & !1).min(phys_w.max(2));
+    let lh = (((phys_h as f64 / scale).round() as u32).max(2) & !1).min(phys_h.max(2));
+    let (rw, rh) = if u64::from(lw) * u64::from(lh) > 800 * 600 {
+        let w = (((lw as f64 * 2.0 / 3.0).round() as u32).max(2) & !1).min(lw);
+        let h = (((lh as f64 * 2.0 / 3.0).round() as u32).max(2) & !1).min(lh);
+        (w.max(2), h.max(2))
+    } else {
+        (lw.max(2), lh.max(2))
+    };
+    ((lw.max(2), lh.max(2)), (rw, rh))
 }
 
 impl App {
@@ -61,10 +69,10 @@ impl App {
         let window = el.create_window(attrs).map_err(|e| e.to_string())?;
         let size = window.inner_size();
         let (pw, ph) = (size.width.max(2), size.height.max(2));
-        let (rw, rh) = internal_size(pw, ph, window.scale_factor());
+        let ((ow, oh), (rw, rh)) = window_sizes(pw, ph, window.scale_factor());
         let shot = Shot {
-            width: pw,
-            height: ph,
+            width: ow,
+            height: oh,
             render_width: rw,
             render_height: rh,
             ..self.shot
@@ -174,8 +182,8 @@ impl ApplicationHandler for App {
             WindowEvent::Resized(size) => {
                 if let Some(o) = &mut self.open {
                     let (pw, ph) = (size.width.max(2), size.height.max(2));
-                    let (rw, rh) = internal_size(pw, ph, o.window.scale_factor());
-                    if let Err(e) = o.scene.engine.resize_scaled(pw, ph, rw, rh) {
+                    let ((ow, oh), (rw, rh)) = window_sizes(pw, ph, o.window.scale_factor());
+                    if let Err(e) = o.scene.engine.resize_scaled(ow, oh, rw, rh) {
                         self.error = Some(e.to_string());
                         el.exit();
                         return;
@@ -262,13 +270,13 @@ pub fn run(grown: Grown, shot: Shot) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::internal_size;
+    use super::window_sizes;
 
     #[test]
-    fn internal_size_uses_logical_points_on_retina_and_full_size_at_1x() {
-        assert_eq!(internal_size(2880, 1800, 2.0), (1440, 900));
-        assert_eq!(internal_size(1440, 900, 1.0), (1440, 900));
-        assert_eq!(internal_size(2560, 1440, 2.0), (1280, 720));
-        assert_eq!(internal_size(1921, 1081, 1.5), (1280, 720));
+    fn window_sizes_scales_for_tsr_on_large_and_retina_windows() {
+        assert_eq!(window_sizes(2880, 1800, 2.0), ((1440, 900), (960, 600)));
+        assert_eq!(window_sizes(1440, 900, 1.0), ((1440, 900), (960, 600)));
+        assert_eq!(window_sizes(2560, 1440, 2.0), ((1280, 720), (852, 480)));
+        assert_eq!(window_sizes(640, 360, 1.0), ((640, 360), (640, 360)));
     }
 }

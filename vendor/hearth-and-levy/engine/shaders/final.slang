@@ -81,7 +81,14 @@ float4 finalFragment(float4 position : SV_Position) : SV_Target {
   if (all(max(max(r0, max(r1, r2)), max(r3, r4)) == float3(0.0))) {
     return float4(0.0, 0.0, 0.0, 1.0);
   }
-  let curr = saturate(catmullRom(image, place));
+  let currRaw = saturate(catmullRom(image, place));
+  // Mild contrast-adaptive sharpening clamped to the 5-tap neighbourhood restores foliage
+  // crispness after 1.5x upscaling without ringing or haloing.
+  let mn = min(min(r0, min(r1, r2)), min(r3, r4));
+  let mx = max(max(r0, max(r1, r2)), max(r3, r4));
+  let amp = sqrt(saturate(min(mn, 1.0 - mx) / max(mx, float3(1e-4))));
+  let crossAvg = (r1 + r2 + r3 + r4) * 0.25;
+  let curr = clamp(currRaw + (currRaw - crossAvg) * (amp * 0.32), mn, mx);
   if (view.taauReset != 0u) { return float4(curr, 1.0); }
 
   // Exact orthographic reprojection in output pixel space.
@@ -108,14 +115,21 @@ float4 finalFragment(float4 position : SV_Position) : SV_Target {
   let lo = m1 - gamma * sigma;
   let hi = m1 + gamma * sigma;
 
-  // Panning shifts by exact integer output pixels on 2x displays so bilinear is lossless;
-  // use Catmull-Rom during zooming to keep scaled history sharp.
-  let prev = select(
-    isZooming(),
-    saturate(catmullRom(history, prevOutXY)),
-    saturate(history.SampleLevel(linearClamp, prevOutXY / view.outputSize, 0.0).rgb)
-  );
+  // When still, history is at the exact current output pixel. During panning or zooming,
+  // use Catmull-Rom when reprojected history falls between output pixels (e.g. 1.5x pan)
+  // and fast bilinear when it lands on an output pixel centre.
+  float3 prev;
+  if (!moved) {
+    prev = history[int2(position.xy)].rgb;
+  } else {
+    let subpx = abs(frac(prevOutXY - 0.5) - 0.5);
+    if (all(subpx > float2(0.49))) {
+      prev = saturate(history.SampleLevel(linearClamp, prevOutXY / view.outputSize, 0.0).rgb);
+    } else {
+      prev = saturate(catmullRom(history, prevOutXY));
+    }
+  }
   let prevClipped = saturate(yCoCgToRgb(clamp(rgbToYCoCg(prev), lo, hi)));
-  let alpha = select(isZooming(), 0.30, select(moved, 0.16, 0.22));
+  let alpha = select(isZooming(), 0.28, select(moved, 0.14, 0.18));
   return float4(lerp(prevClipped, curr, alpha), 1.0);
 }

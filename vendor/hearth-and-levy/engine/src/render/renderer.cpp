@@ -10,9 +10,9 @@ using namespace gpu;
 
 namespace {
 
-// Reduced from 48 to 18 (16 px beyond t.shown, matching the 4-pass filter's max radius)
+// Reduced from 48 to 16 (14 px beyond t.shown, matching 3x3 A-Trous footprint)
 // to cut per-pixel ray tracing, rasterisation and VRAM without border artefacts.
-constexpr uint32_t guard = 18;       // pixels lit beyond each edge, so panning reveals finished light
+constexpr uint32_t guard = 16;       // pixels lit beyond each edge, so panning reveals finished light
 constexpr uint32_t edge = 2;         // pixels around the image that is shown, for the curve in final.slang
 constexpr double zoom_history = 10;  // frames a pixel may lean on while the image changes its scale
 constexpr double overhang = 12;      // metres a plant may reach beyond its chunk
@@ -161,10 +161,10 @@ void Renderer::render(const Projection& camera, const Scene& scene,
 
   const bool camera_moved = starts_over || past.origin[0] != camera.origin[0] || past.origin[1] != camera.origin[1] ||
                             past.pixels_per_metre != camera.pixels_per_metre;
-  // When still, rasterise a fresh jittered G-buffer every 2nd frame (128 jitters over 256 frames)
-  // and reuse the G-buffer on in-between frames while continuing to trace new shadow/bounce rays.
+  // When still, rasterise a fresh jittered G-buffer every 3rd frame (85+ Halton jitters over
+  // 256 frames) and reuse the G-buffer on in-between frames while continuing to trace new rays.
   const bool need_gbuffer = !gbuffer_valid_ || camera_moved || !land_.changes.empty() || scene.cut_moved ||
-                            frame_ < 4 || (frame_ % 2 == 0);
+                            frame_ < 6 || (frame_ % 3 == 0);
   if (!scene.is_finished && need_gbuffer) jitter_frame_++;
 
   View view = viewOf(camera, past, scene, starts_over);
