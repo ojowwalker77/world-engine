@@ -8,7 +8,7 @@ use we_world::life::animals::Species;
 use we_world::life::animals::brain::{self, WEIGHTS};
 
 fn main() {
-    let w = grow(&Ground::default());
+    let w = grow(&Ground::default()).remove(0);
     let z = std::env::args()
         .nth(1)
         .and_then(|p| std::fs::read(p).ok())

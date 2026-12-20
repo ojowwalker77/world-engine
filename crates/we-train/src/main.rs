@@ -1,19 +1,21 @@
 //! Train brains in the arena and report what came of it.
 //!
-//!   we-train [--seed 85] [--cells 136] [--plants 60] [--month M]
+//!   we-train [--map rift-floor|north-shore|sandbox] [--seed 85] [--cells 136] [--plants 60]
+//!            [--months 0,3,6,9]
 //!            [--kinds zebra:20,lion:4] [--from DIR]
-//!            [--days 3] [--step 20] [--gens 200] [--pairs 24] [--lives 1]
-//!            [--sigma 0.1] [--lr 0.02] [--out DIR]
+//!            [--days 3] [--step 20] [--fine 2] [--gens 200] [--pairs 24] [--lives 1]
+//!            [--keep 0.5] [--sigma 0.1] [--lr 0.02] [--out DIR]
 //!
-//! Grows the world of `--seed` (the game's rift floor, `--cells` across, plants grown for
-//! `--plants` years) and starts each life in the middle of `--month` (default: the driest).
+//! Grows the world of `--seed` (`--map`, `--cells` across, plants grown for `--plants` years)
+//! and holds it in the middle of each of `--months` (default: the driest). Lives take the
+//! months in turn, so a generation with as many lives as months meets every season once.
 //! Plants keep growing, and being eaten, through the life. `--kinds` says which animals live in
 //! the arena and how many of each. Kinds that share a brain group (all herd prey, all hunters,
 //! ...) share one brain, and every animal carries its own copy of it.
 //!
 //! Each generation trains every group in turn against the others' current brains: `--pairs`
 //! pairs of small changes, each tried on the same `--lives` arena lives of `--days` days,
-//! choosing every `--step` seconds (every 2 s for a hunter and prey near each other). A group's
+//! choosing every `--step` seconds (every `--fine` seconds for a hunter and prey near each other). A group's
 //! score is the mean score of its animals.
 //!
 //! `--from DIR` starts each group from `DIR/<group>.bin` where that file exists (an untrained
@@ -29,7 +31,7 @@ use std::time::Instant;
 use rayon::prelude::*;
 use we_train::arena::{self, Driver, Outcome, Setup};
 use we_train::es::Es;
-use we_train::world::{Frozen, Ground, grow};
+use we_train::world::{Frozen, Ground, Map, grow};
 use we_train::{Rng, mix};
 use we_world::life::animals::brain::{self, WEIGHTS};
 use we_world::life::animals::{ALL_SPECIES, Brain, Species};
@@ -40,6 +42,8 @@ struct Args {
     from: Option<PathBuf>,
     days: f32,
     step_s: f32,
+    fine_s: f32,
+    keep: f32,
     gens: u64,
     pairs: usize,
     lives: u64,
@@ -72,6 +76,8 @@ fn parse() -> Result<Args, String> {
         from: None,
         days: 3.0,
         step_s: 20.0,
+        fine_s: 2.0,
+        keep: 0.5,
         gens: 200,
         pairs: 24,
         lives: 1,
@@ -87,11 +93,25 @@ fn parse() -> Result<Args, String> {
             "--seed" => a.ground.seed = num(v()?)? as u64,
             "--cells" => a.ground.cells = num(v()?)? as u32,
             "--plants" => a.ground.plant_years = num(v()?)? as u32,
-            "--month" => a.ground.month = Some(num(v()?)? as u32),
+            "--map" => {
+                let m = v()?;
+                a.ground.map = Map::parse(&m).ok_or(format!("no map called {m}"))?;
+            }
+            "--months" => {
+                a.ground.months = v()?
+                    .split(',')
+                    .map(|m| m.trim().parse::<u32>().map_err(|e| format!("{m}: {e}")))
+                    .collect::<Result<_, _>>()?;
+                if a.ground.months.iter().any(|&m| m > 11) {
+                    return Err("months are 0 (January) to 11".into());
+                }
+            }
             "--kinds" => a.kinds = kinds(&v()?)?,
             "--from" => a.from = Some(PathBuf::from(v()?)),
             "--days" => a.days = num(v()?)? as f32,
             "--step" => a.step_s = num(v()?)? as f32,
+            "--fine" => a.fine_s = num(v()?)? as f32,
+            "--keep" => a.keep = num(v()?)? as f32,
             "--gens" => a.gens = num(v()?)? as u64,
             "--pairs" => a.pairs = num(v()?)? as usize,
             "--lives" => a.lives = num(v()?)? as u64,
@@ -115,13 +135,28 @@ fn load(dir: &Option<PathBuf>, g: Brain, seed: u64) -> Result<Vec<f32>, String> 
         if p.exists() {
             return std::fs::read(&p)
                 .ok()
-                .and_then(|b| brain::from_bytes(&b))
+                .and_then(|b| brain::read(&b))
                 .ok_or(format!("{}: not a brain of {WEIGHTS} weights", p.display()));
         }
     }
     let mut r = Rng::new(seed);
     Ok((0..WEIGHTS).map(|_| 0.1 * r.normal()).collect())
 }
+
+const MONTHS: [&str; 12] = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+];
 
 /// Lives no try ever trained on, to judge brains fairly.
 const HELD_OUT: u64 = 1_000_000;
@@ -230,6 +265,21 @@ fn yardstick(s: Species) -> Option<&'static str> {
         Species::Baboon => {
             "Baboon: troops walk 4-6 km a day, feed about half the day, sleep in trees or on cliffs."
         }
+        Species::Moose => {
+            "Moose: alone or a cow with calves; feeds most at dawn and dusk; moves 1-3 km a day in summer and well \
+             under 1 km a day in deep snow, standing still to save energy (Scandinavian GPS collars)."
+        }
+        Species::RoeDeer => {
+            "Roe deer: small home ranges, under 1-2 km a day; feeds in many short bouts day and night; snow over \
+             half a metre is hard going."
+        }
+        Species::MountainHare => {
+            "Mountain hare: lies up in a form by day, feeds at night; a few hundred metres to a km a night."
+        }
+        Species::Wolf => {
+            "Wolf: packs travel 10-30 km a day; most tries at moose fail, calves and roe deer are taken more often; \
+             deep snow helps wolves, which sink less than their prey."
+        }
         _ => return None,
     })
 }
@@ -251,18 +301,22 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
     let started = Instant::now();
-    let world = grow(&a.ground);
+    let worlds = grow(&a.ground);
     let grown_s = started.elapsed().as_secs_f64();
+    let month_names: Vec<&str> = worlds.iter().map(|w| MONTHS[w.month]).collect();
     println!(
-        "world     seed {} grown in {:.1} s, month {}",
+        "world     {} seed {} grown in {:.1} s, months {}",
+        a.ground.map.name(),
         a.ground.seed,
         grown_s,
-        world.month + 1
+        month_names.join(", ")
     );
     let setup = Setup {
         kinds: a.kinds.clone(),
         days: a.days,
         step_s: a.step_s,
+        fine_s: a.fine_s,
+        keep_days: a.keep,
         ..Setup::default()
     };
     // The brain groups in the arena, in the order they first appear, and each kind's group.
@@ -307,7 +361,7 @@ fn main() -> ExitCode {
         let mut shown = String::new();
         for gi in 0..groups.len() {
             let others: Vec<Vec<f32>> = es.iter().map(|e| e.theta.clone()).collect();
-            let world = &world;
+            let worlds = &worlds;
             let setup = &setup;
             let of_kind = &of_kind;
             let lives = &lives;
@@ -324,8 +378,9 @@ fn main() -> ExitCode {
                     .collect();
                 lives
                     .iter()
-                    .map(|&s| {
-                        let out = arena::run(world, setup, &d, s);
+                    .enumerate()
+                    .map(|(li, &s)| {
+                        let out = arena::run(&worlds[li % worlds.len()], setup, &d, s);
                         let (mut sum, mut n) = (0.0, 0.0);
                         for (o, &k) in out.iter().zip(of_kind) {
                             if k == gi {
@@ -364,9 +419,21 @@ fn main() -> ExitCode {
     }
     tries.push(("start", drive(&of_kind, &starts)));
     tries.push(("trained", drive(&of_kind, &trained)));
-    let results: Vec<(&str, Vec<Outcome>)> = tries
+    // Every try in every month; with more than one month, rows are named by month.
+    let results: Vec<(String, Vec<Outcome>)> = tries
         .iter()
-        .map(|(n, d)| (*n, judge(&world, &setup, d)))
+        .flat_map(|(n, d)| {
+            let several = worlds.len() > 1;
+            let setup = &setup;
+            worlds.iter().map(move |w| {
+                let name = if several {
+                    format!("{n}, {}", MONTHS[w.month])
+                } else {
+                    n.to_string()
+                };
+                (name, judge(w, setup, d))
+            })
+        })
         .collect();
 
     let names: Vec<String> = a
@@ -386,16 +453,18 @@ fn main() -> ExitCode {
     );
     let _ = writeln!(
         r,
-        "World seed {}, {} cells across, lives start mid month {} and plants keep growing. {} per life, {} days, \
-         a choice every {} s (every 2 s for a hunter and prey within 80 m of each other). {} generations; each group \
+        "{} seed {}, {} cells across, lives start mid {} and plants keep growing. {} per life, {} days, \
+         a choice every {} s (every {} s for a hunter and prey within 80 m of each other). {} generations; each group \
          tries {} pairs of changes a generation, {} life each, sigma {}, step {}. {} weights a brain. World grown in \
          {:.0} s, training took {:.0} s.\n",
+        a.ground.map.name(),
         a.ground.seed,
-        a.ground.cells,
-        world.month + 1,
+        worlds[0].land.size(),
+        month_names.join(" / "),
         names.join(", "),
         a.days,
         a.step_s,
+        a.fine_s,
         a.gens,
         a.pairs,
         a.lives,
@@ -407,8 +476,9 @@ fn main() -> ExitCode {
     );
     let _ = writeln!(
         r,
-        "Judged on {JUDGE_LIVES} lives none of them trained on. Score = days alive, plus up to half a day for the food \
-         and water carried at the end. \"Start\" is the brains training began from.\n"
+        "Judged on {JUDGE_LIVES} lives none of them trained on. Score = days alive, plus up to {} days for the food \
+         and water carried at the end. \"Start\" is the brains training began from.\n",
+        a.keep
     );
     let is_hunter = |s: Species| s.traits().brain == Brain::Hunter;
     if a.kinds.iter().any(|(s, _)| !is_hunter(*s)) {

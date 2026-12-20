@@ -13,16 +13,14 @@
 //! they did.
 
 use we_world::life::animals::body::{Body, Locomotion};
-use we_world::life::animals::brain::{
-    self, GROUND, INPUTS, KIND, Mind, NEIGHBOURS, Out, PER_NEIGHBOUR,
-};
-use we_world::life::animals::senses::{self, Senses};
+use we_world::life::animals::brain::{INPUTS, Mind, Out};
+use we_world::life::animals::senses;
+use we_world::life::animals::think::{self, Around, Meat, Other, by_water};
 use we_world::life::animals::{
-    self as an, Animal, Animals, Doing, MEAT_SHARE, Sex, Species, drinkable, feed, fights_back,
-    ground_at, heat_load, herd_stands, meal_kg, temp_at, tire, upkeep_days, walkable, water_from,
-    water_loss_days,
+    Animal, MEAT_SHARE, Sex, Species, feed, fights_back, ground_at, heat_load, herd_stands,
+    meal_kg, temp_at, tire, upkeep_days, walkable, water_from, water_loss_days,
 };
-use we_world::life::plants::{FULL, Layer, Plants};
+use we_world::life::plants::Plants;
 
 use crate::Rng;
 use crate::world::Frozen;
@@ -32,7 +30,7 @@ pub const CONTACT_M: f32 = 2.0;
 /// How long a hunter needs after a failed try before it can try again, s.
 pub const RETRY_S: f32 = 30.0;
 /// How close a hunter can stand to its carcass and still eat, m.
-pub const EAT_M: f32 = 4.0;
+pub const EAT_M: f32 = think::EAT_M;
 /// Others of its kind within this of a prey count as the herd around it, m.
 pub const HERD_M: f32 = 15.0;
 
@@ -50,6 +48,9 @@ pub struct Setup {
     pub near_m: f32,
     /// Hour of the day the run starts.
     pub start_hour: u32,
+    /// Days of score a body ends with when its stores of food and water are full (scaled
+    /// down by how full they are).
+    pub keep_days: f32,
 }
 
 impl Default for Setup {
@@ -61,6 +62,7 @@ impl Default for Setup {
             fine_s: 2.0,
             near_m: 80.0,
             start_hour: 6,
+            keep_days: 0.5,
         }
     }
 }
@@ -77,8 +79,8 @@ pub enum Driver<'a> {
 /// What came of a run for one kind.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Outcome {
-    /// Mean score per animal: days alive, plus up to half a day for the food and water it
-    /// carries if alive at the end.
+    /// Mean score per animal: days alive, plus up to [`Setup::keep_days`] for the food and
+    /// water it carries if alive at the end.
     pub score: f64,
     pub count: u32,
     pub alive_end: u32,
@@ -182,9 +184,6 @@ impl Outcome {
 /// How much of a hunter's odds a prey running at its top speed takes away.
 const DODGE: f64 = 0.7;
 
-/// How many of the nearest others an animal looks for in one choice.
-const LOOKS: usize = 2 * NEIGHBOURS;
-
 struct One {
     kind: usize,
     a: Animal,
@@ -262,7 +261,6 @@ pub fn run(world: &Frozen, setup: &Setup, drivers: &[Driver], seed: u64) -> Vec<
     let month = world.month;
     let mut plants: Plants = world.plants.clone();
     let mut fields = world.fields.clone();
-    let none = Animals::default();
     let cell = |x: f32, y: f32| -> usize {
         let cx = ((x.max(0.0) / cell_m) as usize).min(n - 1);
         let cy = ((y.max(0.0) / cell_m) as usize).min(n - 1);
@@ -314,9 +312,11 @@ pub fn run(world: &Frozen, setup: &Setup, drivers: &[Driver], seed: u64) -> Vec<
                 gut: Default::default(),
             };
             let inward = (side * 0.5 - x, side * 0.5 - y);
+            let body = Body::new(x, y, inward);
+            let a = Animal { dir: body.dir, ..a };
             herd.push(One {
                 kind,
-                body: Body::new(x, y, inward),
+                body,
                 legs: Locomotion::sized(s, a.mass_share()),
                 a,
                 mind: match drivers[kind] {
@@ -368,23 +368,46 @@ pub fn run(world: &Frozen, setup: &Setup, drivers: &[Driver], seed: u64) -> Vec<
         // Everyone senses first, from where things stand now; then everyone acts.
         let mut outs: Vec<Option<Out>> = vec![None; herd.len()];
         {
-            let sn = Senses {
+            let at = Around {
                 land,
                 plants: &plants,
                 weather: &world.weather,
-                animals: &none,
+                nearest_water: &world.nearest_water,
+                month,
+                month_share: 0.5,
                 hour,
+                temp,
+                food: None,
             };
-            for k in 0..herd.len() {
-                if !herd[k].alive || herd[k].mind.is_none() {
+            let others: Vec<Other> = herd
+                .iter()
+                .filter(|o| o.alive)
+                .map(|o| Other {
+                    a: &o.a,
+                    lying: o.lying,
+                })
+                .collect();
+            let meat: Vec<Meat> = carcasses
+                .iter()
+                .map(|c| Meat {
+                    x: c.x,
+                    y: c.y,
+                    kg: c.meat_kg,
+                })
+                .collect();
+            let mut inputs: Vec<(usize, [f32; INPUTS])> = Vec::new();
+            for (k, one) in herd.iter().enumerate() {
+                if !one.alive
+                    || one.mind.is_none()
+                    || !due(one, close[k], clock_s, dt, setup.step_s)
+                {
                     continue;
                 }
-                if !due(&herd[k], close[k], clock_s, dt, setup.step_s) {
-                    continue;
-                }
-                encode(
-                    &mut input, world, &sn, &herd, &carcasses, k, light, temp, cell_m, month,
-                );
+                think::encode(&mut input, &at, &one.a, &one.legs, &others, &meat);
+                inputs.push((k, input));
+            }
+            drop(others);
+            for (k, input) in inputs {
                 outs[k] = herd[k].mind.as_mut().map(|m| m.step(&input));
             }
         }
@@ -480,7 +503,7 @@ pub fn run(world: &Frozen, setup: &Setup, drivers: &[Driver], seed: u64) -> Vec<
                     o_.day_feed_s += dt as f64;
                 }
             }
-            let at_water = drink && near_water(land, i, n, month);
+            let at_water = drink && by_water(land, i, month);
             if at_water {
                 // A drink counts when it starts after an hour or more away from water.
                 if !one.drinking && clock_s - one.last_drink_s >= 3600.0 {
@@ -644,226 +667,12 @@ pub fn run(world: &Frozen, setup: &Setup, drivers: &[Driver], seed: u64) -> Vec<
             let t = one.a.traits();
             out[one.kind].alive_end += 1;
             let stores = one.a.condition() + (one.a.water / t.dies_dry_days as f32).clamp(0.0, 1.0);
-            // Up to half a day more for carrying full stores of food and water.
-            totals[one.kind] += 0.25 * stores as f64;
+            // More for carrying full stores of food and water.
+            totals[one.kind] += (setup.keep_days * 0.5 * stores) as f64;
         }
     }
     for (o, total) in out.iter_mut().zip(totals) {
         o.score = total / o.count.max(1) as f64;
     }
     out
-}
-
-/// Water to drink on this cell or one touching it.
-fn near_water(land: &we_world::land::Land, i: usize, n: usize, m: usize) -> bool {
-    let (x, y) = ((i % n) as i64, (i / n) as i64);
-    for dy in -1..=1 {
-        for dx in -1..=1 {
-            let (cx, cy) = (x + dx, y + dy);
-            if cx >= 0
-                && cy >= 0
-                && (cx as usize) < n
-                && (cy as usize) < n
-                && drinkable(land, cy as usize * n + cx as usize, m)
-            {
-                return true;
-            }
-        }
-    }
-    false
-}
-
-/// Turn a map offset into the animal's own frame: (ahead, to the right).
-fn frame(facing: (f32, f32), dx: f32, dy: f32) -> (f32, f32) {
-    (
-        dx * facing.0 + dy * facing.1,
-        -dx * facing.1 + dy * facing.0,
-    )
-}
-
-/// Food on a cell for this animal as a number about 0..1: plants it can reach, and for a
-/// meat-eater, meat it can see lying there.
-fn food_at(p: &Plants, i: usize, t: &an::Traits) -> f32 {
-    if t.plant_share() <= 0.0 {
-        return 0.0;
-    }
-    let (graze, browse) = an::forage_kg_m2(p, i, t.reach_m);
-    brain::squash(((graze + browse) / 0.2) as f32)
-}
-
-/// Fill the senses an animal's brain reads: only what it can see from where it stands, the
-/// ground under and around it, its own body, and the light and heat.
-#[allow(clippy::too_many_arguments)]
-fn encode(
-    input: &mut [f32; INPUTS],
-    world: &Frozen,
-    sn: &Senses,
-    herd: &[One],
-    carcasses: &[Carcass],
-    k: usize,
-    light: f32,
-    temp: f32,
-    cell_m: f32,
-    month: usize,
-) {
-    input.fill(0.0);
-    let me = &herd[k].a;
-    let t = me.traits();
-    let land = &world.land;
-    let n = land.size();
-    let facing = herd[k].body.dir;
-    let share = me.mass_share();
-    let eye = senses::profile_m(me.species, share, Doing::Walking) * 1.15;
-    let sight = t.sight_m as f32
-        * (light + (1.0 - light) * t.night_sight as f32)
-        * (1.0 - 0.5 * world.weather.haze.min(1000) as f32 / 1000.0);
-    let cell = |x: f32, y: f32| -> usize {
-        let cx = ((x.max(0.0) / cell_m) as usize).min(n - 1);
-        let cy = ((y.max(0.0) / cell_m) as usize).min(n - 1);
-        cy * n + cx
-    };
-
-    // Others it can see, nearest first, of any kind: candidates in range by distance, then
-    // line of sight checked in that order until enough are seen.
-    let mut near: Vec<(f32, usize)> = herd
-        .iter()
-        .enumerate()
-        .filter(|&(j, o)| j != k && o.alive)
-        .map(|(j, o)| (dist(me, &o.a), j))
-        .filter(|&(d, _)| d <= sight)
-        .collect();
-    near.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-    let mut seen: Vec<(f32, usize)> = Vec::with_capacity(NEIGHBOURS);
-    // It looks at no more than the nearest few: what is hidden behind them goes unnoticed.
-    for (d, j) in near.into_iter().take(LOOKS) {
-        if seen.len() == NEIGHBOURS {
-            break;
-        }
-        let o = &herd[j];
-        let doing = if o.lying {
-            Doing::Resting
-        } else {
-            Doing::Walking
-        };
-        let tall = senses::profile_m(o.a.species, o.a.mass_share(), doing);
-        if sn.view(me.x, me.y, eye, o.a.x, o.a.y, tall) >= 0.3 {
-            seen.push((d, j));
-        }
-    }
-    for (slot, &(d, j)) in seen.iter().take(NEIGHBOURS).enumerate() {
-        let o = &herd[j].a;
-        let v = &mut input[slot * PER_NEIGHBOUR..(slot + 1) * PER_NEIGHBOUR];
-        let (ahead, right) = frame(facing, o.x - me.x, o.y - me.y);
-        let dd = d.max(0.01);
-        let (h_ahead, h_right) = frame(facing, o.dir.0, o.dir.1);
-        let ot = o.traits();
-        v[0] = 1.0;
-        v[1] = ahead / dd;
-        v[2] = right / dd;
-        v[3] = d / sight.max(1.0);
-        v[4] = if o.species == me.species { 1.0 } else { 0.0 };
-        v[5] = ot.flesh() as f32;
-        v[6] = (o.mass() / (o.mass() + me.mass())) as f32;
-        v[7] = brain::squash(o.speed / 5.0);
-        v[8] = h_ahead;
-        v[9] = h_right;
-        v[10] = 1.0;
-    }
-
-    // Ground.
-    let g0 = NEIGHBOURS * PER_NEIGHBOUR;
-    let g = &mut input[g0..g0 + GROUND];
-    let here = cell(me.x, me.y);
-    // A meat-eater reads meat lying in sight as its food.
-    let meat = if t.flesh() > 0.0 {
-        carcasses
-            .iter()
-            .filter(|c| c.meat_kg > 0.0)
-            .map(|c| (((c.x - me.x).powi(2) + (c.y - me.y).powi(2)).sqrt(), c))
-            .filter(|(d, c)| *d <= sight && sn.view(me.x, me.y, eye, c.x, c.y, 0.5) > 0.3)
-            .min_by(|a, b| a.0.total_cmp(&b.0))
-    } else {
-        None
-    };
-    g[0] = match meat {
-        Some((d, _)) if d <= EAT_M => 1.0,
-        _ => food_at(sn.plants, here, t),
-    };
-    let r = 20.0;
-    let around = [
-        (facing.0, facing.1),
-        (facing.1, -facing.0),
-        (-facing.1, facing.0),
-        (-facing.0, -facing.1),
-    ];
-    for (q, (dx, dy)) in around.iter().enumerate() {
-        g[1 + q] = food_at(sn.plants, cell(me.x + dx * r, me.y + dy * r), t);
-    }
-    if let Some((d, c)) = meat {
-        // Meat in sight shows on the side it lies.
-        let (ahead, right) = frame(facing, c.x - me.x, c.y - me.y);
-        let near = 1.0 - (d / sight.max(1.0)).min(1.0);
-        let q = if ahead.abs() >= right.abs() {
-            if ahead >= 0.0 { 0 } else { 3 }
-        } else if right < 0.0 {
-            1
-        } else {
-            2
-        };
-        g[1 + q] = g[1 + q].max(near);
-    }
-    let w = world.nearest_water[here];
-    if w != usize::MAX {
-        let (wx, wy) = (
-            (w % n) as f32 * cell_m + cell_m * 0.5,
-            (w / n) as f32 * cell_m + cell_m * 0.5,
-        );
-        let d = ((wx - me.x) * (wx - me.x) + (wy - me.y) * (wy - me.y)).sqrt();
-        if d <= sight && (d < cell_m * 2.0 || sn.view(me.x, me.y, eye, wx, wy, 0.2) > 0.3) {
-            let (ahead, right) = frame(facing, wx - me.x, wy - me.y);
-            let dd = d.max(0.01);
-            g[5] = 1.0;
-            g[6] = ahead / dd;
-            g[7] = right / dd;
-            g[8] = d / sight.max(1.0);
-        }
-    }
-    g[9] = if near_water(land, here, n, month) {
-        1.0
-    } else {
-        0.0
-    };
-    let ahead_cell = cell(me.x + facing.0 * 8.0, me.y + facing.1 * 8.0);
-    let rise = (land.height_m(ahead_cell) - land.height_m(here)) as f32 / 8.0;
-    g[10] = brain::squash(rise * 5.0);
-    let cover = (sn.plants.layer(Layer::Shrub, here) as f32
-        + sn.plants.layer(Layer::Canopy, here) as f32)
-        / FULL as f32;
-    g[11] = cover.min(1.0);
-
-    // Body.
-    let b0 = g0 + GROUND;
-    let l = herd[k].legs;
-    let b = &mut input[b0..b0 + brain::BODY];
-    b[0] = me.hunger();
-    b[1] = me.thirst();
-    b[2] = me.sleepy().min(2.0) * 0.5;
-    b[3] = heat_load(t, temp);
-    b[4] = me.condition();
-    b[5] = me.speed / l.top().max(0.1);
-    b[6] = me.breath();
-    b[7] = if me.grown() { 0.0 } else { 1.0 };
-    b[8] = if me.grown() { 1.0 } else { 0.0 };
-
-    // The hour as felt.
-    let d0 = b0 + brain::BODY;
-    input[d0] = light;
-    input[d0 + 1] = brain::squash((temp - 25.0) / 10.0);
-
-    // Its kind.
-    let k0 = d0 + brain::DAY;
-    let kind = &mut input[k0..k0 + KIND];
-    kind[0] = (t.kg / 1000.0) as f32;
-    kind[1] = t.flesh() as f32;
-    kind[2] = l.top() / 30.0;
 }
