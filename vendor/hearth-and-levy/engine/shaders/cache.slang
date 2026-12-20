@@ -4,10 +4,10 @@
 
 [[vk::binding(9)]] RWStructuredBuffer<CacheCell> cache;
 
-static const uint RAYS = 2u; // reduced from 4; 8-cell trilinear jitter + pixel accumulation keeps bounce smooth
-static const float CACHE_REACH = 36.0; // metres before falling back to cache/sky, avoids walking 400m of trees
+static const uint RAYS = 1u; // 1 R2-stratified sphere ray per refresh; 8-cell trilinear jitter + pixel accumulation stays smooth
+static const float CACHE_REACH = 24.0; // metres before falling back to cache/sky
 static const int BELOW_GROUND = 2; // layers under the middle of a column, for slopes
-static const float SETTLED = 48.0; // refreshes after which a cell rests, until the light changes
+static const float SETTLED = 32.0; // refreshes after which a cell rests, until the light changes
 static const float LEARNING = 24.0; // the most that counts near the edge of the window, where the neighbours are missing
 static const float EDGE = 48.0; // metres
 
@@ -33,30 +33,41 @@ void cacheMain(uint3 id : SV_DispatchThreadID) {
   let middle = (float2(column) + 0.5) * CACHE_CELL;
   let edgeDist = windowEdge(middle);
   if (edgeDist < 0.0) { return; }
+  // Skip cells far outside the camera's visible frustum (keep 20 m margin for off-screen bounce).
+  let ground = groundHeight(middle);
+  let rel = float3(middle.x, ground, middle.y) - view.focus;
+  let halfSpan = view.size * 0.5 / view.pixelsPerMetre + 20.0;
+  if (abs(dot(rel, view.right)) > halfSpan.x || abs(dot(rel, view.up)) > halfSpan.y) { return; }
   let most = select(edgeDist < EDGE, LEARNING, SETTLED);
 
   // The layers follow the ground up and down, so mountains need no taller cache than plains.
-  let floorLayer = int(floor(groundHeight(middle) / CACHE_CELL)) - BELOW_GROUND;
+  let floorLayer = int(floor(ground / CACHE_CELL)) - BELOW_GROUND;
   let cell = int3(column.x, unwrap(int2(slot.y), int2(floorLayer), CACHE_LAYERS).x, column.y);
   let index = cacheIndex(cell);
   let old = cacheCell(cell);
   let refreshes = min(old.age, view.cacheRefreshes);
-  if (refreshes >= SETTLED) { return; }
+  // While panning/zooming, only warm newly uncovered cache cells so camera motion stays fast.
+  let moved = any(view.origin != view.previousOrigin) || isZooming();
+  if (refreshes >= SETTLED || (moved && old.place != 0u && old.age >= 6.0)) { return; }
   seed = scramble(uint(index) ^ scramble(frame));
 
   let corner = float3(cell) * CACHE_CELL;
   let top = corner.y + CACHE_CELL;
   var p = corner + float3(random(), random(), random()) * CACHE_CELL;
-  let ground = groundHeight(p.xz) + 0.1;
-  if (ground > top) { return; }
-  if (p.y < ground) { p.y = lerp(ground, top, random()); }
+  let groundAtP = groundHeight(p.xz) + 0.1;
+  if (groundAtP > top) { return; }
+  if (p.y < groundAtP) { p.y = lerp(groundAtP, top, random()); }
   let roof = cells[cellIndex(int2(floor(p.xz / CELL)))].roof;
   if (corner.y > roof + CACHE_CELL) { return; } // open air, where no ray can end
 
   CacheCell fresh = {};
   fresh.sun = visibility(p, sunSample(random2()), FAR);
+  // Low-discrepancy R2 sphere direction per cell converges faster than white noise.
+  let base = float2(float(scramble(uint(index) + 3u) >> 8u), float(scramble(uint(index) + 80u) >> 8u)) / 16777216.0;
+  let ageIdx = uint(old.age) % 4096u;
   for (var i = 0u; i < RAYS; i++) {
-    let direction = sphereDirection(float2((float(i) + random()) / float(RAYS), random()));
+    let xi = frac(base + float(ageIdx * RAYS + i) * float2(0.7548776662, 0.569840291));
+    let direction = sphereDirection(xi);
     gather(fresh, incoming(p, direction, CACHE_REACH) / float(RAYS), direction);
   }
   let odds = lanternOdds(p);

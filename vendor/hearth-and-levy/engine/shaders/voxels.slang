@@ -148,10 +148,12 @@ Hit traceRay(float3 origin, float3 along, float limit, bool anyHit) {
       var hit = MISS;
       var nearest = leave;
       if (lowest < data.ground && mayDescend) {
-        // Four samples per cell are enough for rolling hills.
+        // Climbing shadow rays need fewer terrain checks per 4 m cell than grazing/descending rays.
+        let steps = select(anyHit && direction.y > 0.2, 2, 4);
+        let invSteps = 1.0 / float(steps);
         var before = t;
-        for (var i = 1; i <= 4; i++) {
-          let after = lerp(t, leave, float(i) * 0.25);
+        for (var i = 1; i <= steps; i++) {
+          let after = lerp(t, leave, float(i) * invSteps);
           let q = origin + direction * after;
           if (q.y < groundHeight(q.xz)) {
             nearest = groundHit(origin, direction, before, after);
