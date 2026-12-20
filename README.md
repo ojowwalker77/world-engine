@@ -4,6 +4,19 @@ Every balance report CI makes on main (`we-headless --report --check`), newest f
 Each run's numbers are one line of `runs.jsonl`; the report itself is kept under `runs/`
 whenever its numbers differ from the last one kept. Written by `scripts/sim_history.py`.
 
+## 2026-12-20 20:59 · c936dad · Point new agents at the deed-card game first; add the Shore of deeds page as the gameplay reference (#152)
+
+Seed 3, rift floor, 20 years (0.3 years a second). Checks: 11 ok, 1 known failures, 1 skipped. Warnings: 5.
+
+Same numbers as the run before.
+
+Numbers:
+
+- checks: rain 114, drought 13.2, lightning 4.73, fire 8.64, termite mounds 14.6, woody cover 37.6, grass 0.427, plant-eaters 99.9, wolves 0 (skip), fish 262, animal budget 0, food budget 0, life settles 5 (known)
+- plants, % of the land in the last year: grass 0.0, reed 11.1, shrub 0.0, oak 0.0, willow 0.0, acacia 28.7, fever_tree 7.3, red_oat_grass 4.1, star_grass 0.3, guinea_grass 6.8, wire_grass 25.8, salt_grass 6.2, sedge 5.5, papyrus 0.4, sodom_apple 0.0, leleshwa 0.0, croton 4.4, toothbrush_bush 27.3, raisin_bush 5.2, aloe 0.1, sansevieria 0.3, whistling_thorn 0.1, commiphora 7.7, candelabra 0.0, doum_palm 0.4, sycamore_fig 1.5, desert_date 5.9, scots_pine 0.0, norway_spruce 0.0, birch 0.0, heather 0.0, bilberry 0.0, moss 0.0, bog sedge 0.0, peat moss 0.0
+- animals on the land, mean: zebra 0.39, wildebeest 1.02, buffalo 0.24, gazelle 0.77, impala 0.88, giraffe 0.05, warthog 0.23, elephant 0.08, hippo 0.05, lion 0.05, leopard 0.03, cheetah 0.0, wild dog 0.0, hyena 0.13, jackal 0.13, baboon 0.56, vulture 0.0, flamingo 0.0, crocodile 0.02, moose 0.0, roe deer 0.0, mountain hare 0.0, wolf 0.0
+- report: [runs/2026-12-20-1c7ed6f](runs/2026-12-20-1c7ed6f/report.md), [CI run](https://github.com/ojowwalker77/world-engine/actions/runs/50679129537)
+
 ## 2026-12-20 20:45 · 2118586 · Let children born in the valley join the band, and run the generation pass there (#151)
 
 Seed 3, rift floor, 20 years (0.2 years a second). Checks: 11 ok, 1 known failures, 1 skipped. Warnings: 5.
