@@ -14,7 +14,7 @@
 //! body's (it takes the shortest way over walkable ground).
 //!
 //! Shape: inputs and the carried memory feed one layer of [`HIDDEN`] units; the hidden layer
-//! feeds the outputs and the next step's memory ([`MEMORY`] numbers). About 2,900 weights.
+//! feeds the outputs and the next step's memory ([`MEMORY`] numbers). About 3,100 weights.
 //! One brain per people: every person starts with their own copy of it, and their temperament
 //! (from their genes) is part of what it reads, so two people with one brain still choose
 //! differently.
