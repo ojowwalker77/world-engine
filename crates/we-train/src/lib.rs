@@ -10,6 +10,9 @@
 //!
 //! - [`settlers`] lets a band of people live a year in the sandbox valley, each driven by their
 //!   own copy of one people's brain, and scores how well they lived.
+//! - [`kin`] gives the band families: partners, children born with bodies built from their
+//!   parents' genes, small children kept by a carer, and the generation pass (15 years lived
+//!   in the valley, the children raised toward the elders' picks).
 //!
 //! The `we-train` binary runs it all for animals and writes a report; `we-settlers` does the
 //! same for the settlers.
@@ -18,6 +21,7 @@
 
 pub mod arena;
 pub mod es;
+pub mod kin;
 pub mod settlers;
 pub mod world;
 
