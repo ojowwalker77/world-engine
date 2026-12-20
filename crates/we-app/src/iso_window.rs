@@ -6,8 +6,9 @@
 //! and the days turn. While time runs the picture changes every frame.
 //!
 //! Drag to pan, scroll to zoom, Q/E to turn by an eighth, Space to stop or start time, 1 / 2 / 3
-//! for 1x, 4x, 16x, Esc to quit. W, F, R or S and then a click on the land asks the band for
-//! something there (`play.rs`); Esc stops choosing.
+//! for 1x, 4x, 16x, Esc to quit. Hold the right button on the land to ask the band for something
+//! there; rest the pointer on a person to follow them or listen to them (`play.rs`). Esc closes
+//! those first.
 
 use std::cell::RefCell;
 #[cfg(not(target_os = "macos"))]
@@ -62,8 +63,8 @@ struct App {
     since: Instant,
     gpu_ms: f32,
     play: Play,
-    /// Asks placed with a click, waiting to go to the band.
-    asks: Rc<RefCell<Vec<we_scene::people::AskSpot>>>,
+    /// Asks given on the wheel (`None` calls the ask back), waiting to go to the band.
+    asks: Rc<RefCell<Vec<Option<we_scene::people::AskSpot>>>>,
 }
 
 /// Output (TSR) and internal (path-traced) sizes for a window of physical size `phys` at
@@ -138,7 +139,24 @@ impl App {
         let seconds = self.last.elapsed().as_secs_f64().min(0.1);
         self.last = Instant::now();
         for ask in self.asks.borrow_mut().drain(..) {
-            self.live.ask(Some(ask));
+            self.live.ask(ask);
+        }
+        // Following someone: the camera eases after them and the crowns over them open.
+        if let Some(id) = self.play.follow {
+            match self.live.seen().iter().find(|p| p.id == id) {
+                Some(p) => {
+                    let c = &mut o.scene.frame.camera;
+                    for k in 0..3 {
+                        c.target[k] += (p.feet[k] - c.target[k]) * 0.15;
+                    }
+                    o.scene.frame.camera = o.scene.engine.snap(&o.scene.frame.camera);
+                    o.scene.frame.opening = Some(we_iso::Opening {
+                        feet: p.feet.map(|v| v as f32),
+                        radius: 9.0,
+                    });
+                }
+                None => self.play.follow = None,
+            }
         }
         if let Err(e) = self.live.update(&mut o.scene, seconds) {
             self.error = Some(e);
@@ -153,7 +171,7 @@ impl App {
             }
             self.play.state.standing = standing.map(|a| a.kind);
         }
-        self.play.show(&o.window);
+        self.play.show(&self.live, &o.scene, &o.window);
         o.scene.frame.time = self.started.elapsed().as_secs_f64();
         o.window.pre_present_notify();
         match o.scene.engine.render(&o.scene.frame) {
@@ -181,6 +199,13 @@ impl App {
             self.frames = 0;
             self.gpu_ms = 0.0;
             self.since = Instant::now();
+        }
+    }
+
+    /// Something laid over the picture changed: draw again.
+    fn redraw(&self) {
+        if let Some(o) = &self.open {
+            o.window.request_redraw();
         }
     }
 
@@ -214,15 +239,13 @@ impl ApplicationHandler for App {
         match event {
             WindowEvent::CloseRequested => el.exit(),
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
-                if self
-                    .play
-                    .key(&event.logical_key, self.open.as_ref().map(|o| &o.window))
-                {
-                    return;
-                }
                 let turn = match event.logical_key.as_ref() {
                     Key::Named(NamedKey::Escape) => {
-                        el.exit();
+                        if self.play.escape() {
+                            self.redraw();
+                        } else {
+                            el.exit();
+                        }
                         return;
                     }
                     Key::Character("q") => 1,
@@ -258,28 +281,37 @@ impl ApplicationHandler for App {
                 }
                 self.moved();
             }
-            WindowEvent::MouseInput {
-                state,
-                button: button @ (MouseButton::Left | MouseButton::Right),
-                ..
-            } => {
-                if button == MouseButton::Left {
-                    let open = self.open.as_ref().map(|o| (&o.scene, &o.window));
-                    let land = self.live.day().map(|d| (&*self.live.scene, d));
-                    self.play.button(state == ElementState::Pressed, land, open);
-                }
-                self.dragging = state == ElementState::Pressed;
-                self.last_cursor = None;
-                if self.dragging
-                    && let Some(o) = &self.open
-                {
-                    self.drag_target = o.scene.frame.camera.target;
+            WindowEvent::MouseInput { state, button, .. } => {
+                let pressed = state == ElementState::Pressed;
+                let open = self.open.as_ref().map(|o| (&o.scene, &o.window));
+                match button {
+                    MouseButton::Right => {
+                        self.play.right(pressed, &self.live, open);
+                        self.redraw();
+                    }
+                    MouseButton::Left => {
+                        if self.play.left(pressed, &self.live, open.map(|(_, w)| w)) {
+                            self.dragging = false;
+                            self.redraw();
+                            return;
+                        }
+                        self.dragging = pressed;
+                        self.last_cursor = None;
+                        if pressed && let Some(o) = &self.open {
+                            // Taking the view in hand lets go of whoever it followed.
+                            self.play.follow = None;
+                            self.drag_target = o.scene.frame.camera.target;
+                        }
+                    }
+                    _ => {}
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
-                let window = self.open.as_ref().map(|o| &o.window);
-                self.play.cursor(position.x, position.y, window);
-                if !self.dragging {
+                let open = self.open.as_ref().map(|o| (&o.scene, &o.window));
+                if self.play.cursor(position.x, position.y, &self.live, open) {
+                    self.redraw();
+                }
+                if !self.dragging || self.play.busy() {
                     return;
                 }
                 if let (Some((x, y)), Some(o)) = (self.last_cursor, &mut self.open) {
@@ -307,6 +339,11 @@ impl ApplicationHandler for App {
                     MouseScrollDelta::LineDelta(_, y) => y,
                     MouseScrollDelta::PixelDelta(p) => p.y as f32 / 40.0,
                 };
+                // While the ask wheel is open the scroll turns it.
+                if self.play.scroll(steps as f64) {
+                    self.redraw();
+                    return;
+                }
                 if let Some(o) = &mut self.open {
                     let c = &mut o.scene.frame.camera;
                     c.view_height = zoomed(c.view_height, steps);

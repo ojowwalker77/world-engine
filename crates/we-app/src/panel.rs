@@ -345,6 +345,7 @@ impl Panel {
     }
 
     /// Lay the panel over an opaque picture of the same size (straight RGBA rows).
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn over(&self, picture: &mut [u8]) {
         for (dst, src) in picture
             .as_chunks_mut::<4>()

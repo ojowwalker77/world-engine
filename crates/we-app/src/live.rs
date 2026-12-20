@@ -481,6 +481,18 @@ pub struct Live {
     /// Time spent making the people's mesh parts anew, ms, and how often.
     pub people_ms: (f64, u32),
     band: Option<Band>,
+    /// The people on the land at the last frame, where they stand.
+    seen: Vec<Seen>,
+}
+
+/// A person on the land as the picture shows them now.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Seen {
+    pub id: u32,
+    /// Their feet, in the renderer's metres.
+    pub feet: [f64; 3],
+    /// Metres, standing (less lying down).
+    pub height: f64,
 }
 
 impl Live {
@@ -534,6 +546,7 @@ impl Live {
             figure_ms: (0.0, 0),
             people_ms: (0.0, 0),
             band: None,
+            seen: Vec::new(),
         })
     }
 
@@ -578,6 +591,121 @@ impl Live {
             // No camp yet: where the first of them stands.
             None => p.spots.first().map(|s| (s.x_dm, s.y_dm)),
         }
+    }
+
+    /// The people on the land as last placed.
+    pub fn seen(&self) -> &[Seen] {
+        &self.seen
+    }
+
+    /// A spot of the land (decimetres, the sim's way) in the renderer's metres, on the ground.
+    pub fn spot_point(&self, x_dm: u16, y_dm: u16) -> Option<[f64; 3]> {
+        let shown = self.shown.as_ref()?;
+        let cell = self.scene.cell_m as f64;
+        let (x, z) = (
+            x_dm as f64 / 10.0 - cell / 2.0,
+            y_dm as f64 / 10.0 - cell / 2.0,
+        );
+        let y = crate::figures::ground_y(
+            &self.scene,
+            &shown.day,
+            shown.figures.frame(),
+            x as f32,
+            z as f32,
+        ) as f64;
+        let shift = self.ground.shift;
+        Some([x + shift, y, z + shift])
+    }
+
+    /// What the ask wheel needs to know of a spot: water there, a roof, the time of year for
+    /// the fields, and whether anything is asked now.
+    pub fn place_at(&self, x_dm: u16, y_dm: u16) -> crate::orders::Place {
+        use crate::orders::{Field, Place};
+        use we_train::settlers::{REAP_DAYS, SOW_DAYS};
+        let size = self.scene.size;
+        let cell_dm = self.scene.cell_m as usize * 10;
+        let (c, r) = (
+            (x_dm as usize / cell_dm).min(size - 1),
+            (y_dm as usize / cell_dm).min(size - 1),
+        );
+        let shown = self.shown.as_ref();
+        let month = shown.map_or(0, |s| s.day.month as usize % 12);
+        let water = self
+            .scene
+            .level
+            .get(r * size + c)
+            .is_some_and(|l| l[month] > 0);
+        let roof = shown.and_then(|s| s.day.people.as_ref()).is_some_and(|p| {
+            p.camp.iter().any(|k| {
+                k.roof == u8::MAX
+                    && (k.x_dm as usize / cell_dm, k.y_dm as usize / cell_dm) == (c, r)
+            })
+        });
+        let of_year = self.panel_clock().day_of_year;
+        let field = if (SOW_DAYS[0]..SOW_DAYS[1]).contains(&of_year) {
+            Field::Sow
+        } else if (REAP_DAYS[0]..REAP_DAYS[1]).contains(&of_year) {
+            Field::Reap
+        } else {
+            Field::Rest
+        };
+        let asked = self
+            .band
+            .as_ref()
+            .is_some_and(|b| b.game.standing().is_some());
+        Place {
+            water,
+            roof,
+            field,
+            asked,
+        }
+    }
+
+    /// A person as listened to: their name, if the chronicle knows it, and how they are, in a
+    /// few words.
+    pub fn listen(&self, id: u32) -> Option<String> {
+        use we_world::life::people::mind::Task;
+        let shown = self.shown.as_ref()?;
+        let h = (self.clock.hour.floor().max(0.0) as u8).min(23);
+        let p = shown
+            .day
+            .people
+            .as_ref()?
+            .at(h)
+            .find(|s| s.id == id)
+            .copied()?;
+        let doing = match p.task {
+            Task::Sleep => "asleep",
+            Task::Rest => "resting",
+            Task::Eat => "eating",
+            Task::Drink => "drinking",
+            Task::Pick => "picking berries",
+            Task::Fish => "fishing",
+            Task::Gather => "gathering wood",
+            Task::Fire => "tending the fire",
+            Task::Build => "building",
+            Task::Drop => "laying things down",
+            Task::Take => "taking food",
+            Task::Farm => "working the field",
+            Task::Answer => "doing what you asked",
+        };
+        let mut feel = Vec::new();
+        if p.cold {
+            feel.push("cold");
+        }
+        if p.condition < 90 {
+            feel.push("hungry");
+        }
+        let how = if feel.is_empty() {
+            doing.to_string()
+        } else {
+            format!("{doing}, {}", feel.join(" and "))
+        };
+        let name = self.band.as_ref().and_then(|b| b.game.name(id));
+        Some(match name {
+            Some(n) => format!("{n}: {how}"),
+            None => how,
+        })
     }
 
     /// Take in what the band has lived up to the clock and give the day shown its people.
@@ -913,6 +1041,15 @@ impl Live {
         let hour = self.clock.hour;
         let h = (hour.floor().max(0.0) as u8).min(23);
         let folk = self.folk(hour)?;
+        self.seen = folk
+            .people
+            .iter()
+            .map(|p| Seen {
+                id: p.id,
+                feet: [p.x as f64, p.y as f64, p.z as f64],
+                height: p.stature as f64,
+            })
+            .collect();
         let shown = self.shown.as_mut().ok_or("no day shown")?;
         s.frame.sun_elevation = light.0;
         s.frame.sun_azimuth = light.1;
@@ -1036,8 +1173,8 @@ fn calm(now: (f32, f32), want: (f32, f32), step: f32) -> (f32, f32) {
 
 /// A sequence of stills across time, as the window would show it running: for each still the
 /// clock runs `shot.frames` frames at 60 a second and `speed` up to its time, and the last frame
-/// is kept. `save` gets the still's number, the clock, the clock as the panel shows it and the
-/// picture.
+/// is kept. `save` gets the still's number, the running world and its view, what the panel
+/// shows and the picture.
 /// With `band`, the settlers live on the land, and each ask in `asks` (run day, hour, what) is
 /// given at their camp once the clock reaches it.
 #[allow(clippy::too_many_arguments)]
@@ -1050,7 +1187,13 @@ pub fn clip(
     every: f64,
     hours: f64,
     speed: u32,
-    mut save: impl FnMut(u32, &Clock, crate::panel::PanelState, &mut [u8]) -> Result<(), String>,
+    mut save: impl FnMut(
+        u32,
+        &Live,
+        &iso::Scene,
+        crate::panel::PanelState,
+        &mut [u8],
+    ) -> Result<(), String>,
 ) -> Result<(), String> {
     let mut live = Live::start(spec, shot.hour, None, fill)?;
     if let Some(c) = band {
@@ -1099,7 +1242,7 @@ pub fn clip(
             state.chronicle = lines.to_vec();
             state.standing = standing.map(|a| a.kind);
         }
-        save(k, &live.clock, state, &mut rgba)?;
+        save(k, &live, &s, state, &mut rgba)?;
     }
     gpu.sort_by(f32::total_cmp);
     eprintln!(
