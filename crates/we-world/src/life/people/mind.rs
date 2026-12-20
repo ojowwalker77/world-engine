@@ -290,8 +290,14 @@ pub const WHIM: f32 = 0.5;
 
 /// A whim for each output from `unit`, a source of numbers in 0..1: even, between -[`WHIM`]
 /// and [`WHIM`].
-pub fn whim(mut unit: impl FnMut() -> f32) -> [f32; OUTPUTS] {
-    std::array::from_fn(|_| WHIM * (2.0 * unit() - 1.0))
+pub fn whim(unit: impl FnMut() -> f32) -> [f32; OUTPUTS] {
+    whim_of(WHIM, unit)
+}
+
+/// A whim up to `strength` either way: training uses stronger whims than life, so a brain
+/// tries what it would seldom choose and finds out what it is worth.
+pub fn whim_of(strength: f32, mut unit: impl FnMut() -> f32) -> [f32; OUTPUTS] {
+    std::array::from_fn(|_| strength * (2.0 * unit() - 1.0))
 }
 
 /// The name of each input, in the order the senses give them. A saved brain carries these, so

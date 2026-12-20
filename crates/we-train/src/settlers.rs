@@ -148,6 +148,11 @@ pub const ASK_H_DAY: f64 = 6.0;
 /// What an hour of asked work brings: wood to the spot, kg; food to the spot, kcal.
 pub const ASK_WOOD_KG_H: f32 = 10.0;
 pub const ASK_FOOD_KCAL_H: f32 = 1500.0;
+/// Whims in training lives: strong enough that a brain now and then does what it scores well
+/// below its pick, such as lighting the fire it never lights.
+pub const TRAIN_WHIM: f32 = 2.5;
+/// Share of training lives that land in the cold half of the year (days 280 to 90).
+pub const COLD_LIVES: f32 = 0.5;
 /// Days a training life lasts.
 pub const LIFE_DAYS: u32 = 10;
 /// Weight of the body's food balance in the score: food stored in the body at the end against
@@ -179,6 +184,9 @@ pub struct Setup {
     pub start: Start,
     /// What the band is asked to do.
     pub asks: Asks,
+    /// How strong people's whims are (see [`mind::whim_of`]); training lives use
+    /// [`TRAIN_WHIM`].
+    pub whim: f32,
 }
 
 impl Default for Setup {
@@ -190,6 +198,7 @@ impl Default for Setup {
             step_h: 0.25,
             start: Start::default(),
             asks: Asks::None,
+            whim: mind::WHIM,
         }
     }
 }
@@ -293,7 +302,12 @@ pub fn player_ask(
 pub fn everyday(base: &Setup, v: &Valley, seed: u64) -> Setup {
     let mut r = WorldRng::from_seed(seed ^ 0xE7E2_4DA7);
     let mut s = base.clone();
-    s.landing_day = ((r.unit_f32() * YEAR_DAYS as f32) as u32).min(YEAR_DAYS - 1);
+    s.whim = TRAIN_WHIM;
+    s.landing_day = if r.unit_f32() < COLD_LIVES {
+        (280 + (r.unit_f32() * 170.0) as u32) % YEAR_DAYS
+    } else {
+        ((r.unit_f32() * YEAR_DAYS as f32) as u32).min(YEAR_DAYS - 1)
+    };
     let people = s.people as f32;
     s.start = Start {
         roof: r.unit_f32() < 0.5,
@@ -989,7 +1003,7 @@ pub fn live(valley: &Valley, setup: &Setup, driver: Driver, seed: u64) -> Outcom
                 );
                 let choice = match driver {
                     Driver::Brain(_) => {
-                        let whim = mind::whim(|| rng.unit_f32());
+                        let whim = mind::whim_of(setup.whim, || rng.unit_f32());
                         people[k].mind.step_with(&input, &whim)
                     }
                     Driver::Still => Choice {
@@ -1000,8 +1014,7 @@ pub fn live(valley: &Valley, setup: &Setup, driver: Driver, seed: u64) -> Outcom
                     Driver::Routine => routine(&people[k], k, &input, light, day_of_year),
                 };
                 // Walk.
-                let p = &mut people[k];
-                let loaded = p.food_kcal / CARRIED_KCAL_KG + p.wood_kg > 15.0;
+                let loaded = people[k].food_kcal / CARRIED_KCAL_KG + people[k].wood_kg > 15.0;
                 let snow = valley.snow_m[day_of_year as usize][here];
                 let speed = if choice.hurry && !loaded {
                     RUN_MS
@@ -1012,7 +1025,24 @@ pub fn live(valley: &Valley, setup: &Setup, driver: Driver, seed: u64) -> Outcom
                 } / (1.0 + 2.0 * snow);
                 let budget_cells = (speed * setup.step_h * 3600.0 / valley.cell_m) as u32;
                 let mut moved = 0u32;
-                let paths = match choice.go {
+                // Staying put means doing the task where it is done: a person who sets out to
+                // fish walks to the nearest fishing shore unless they can fish where they stand.
+                let go = if choice.go == Go::Here {
+                    task_place(
+                        valley,
+                        &stock,
+                        &camp,
+                        &people[k],
+                        choice.task,
+                        here,
+                        m,
+                        day_of_year,
+                    )
+                } else {
+                    choice.go
+                };
+                let p = &mut people[k];
+                let paths = match go {
                     Go::Here => None,
                     Go::Water => Some(&src.water),
                     Go::Berries => Some(&src.berries),
@@ -1031,7 +1061,7 @@ pub fn live(valley: &Valley, setup: &Setup, driver: Driver, seed: u64) -> Outcom
                         cell = path.next[cell] as usize;
                         moved += 1;
                     }
-                } else if choice.go == Go::Person {
+                } else if go == Go::Person {
                     if let Some(&(other, _)) = alive
                         .iter()
                         .filter(|(c, _)| *c != here)
@@ -1175,6 +1205,45 @@ pub fn live(valley: &Valley, setup: &Setup, driver: Driver, seed: u64) -> Outcom
     out.score = score / people.len().max(1) as f64;
     out.condition = cond / out.alive_end.max(1) as f64;
     out
+}
+
+/// Where a task is done, for a person who chose to stay put: here if it can be done here,
+/// otherwise the nearest place for it.
+#[allow(clippy::too_many_arguments)]
+fn task_place(
+    v: &Valley,
+    stock: &Stock,
+    camp: &Camp,
+    p: &Settler,
+    task: Task,
+    i: usize,
+    m: usize,
+    day: u32,
+) -> Go {
+    let here = match task {
+        Task::Sleep | Task::Rest | Task::Build | Task::Drop => true,
+        Task::Eat => p.food_kcal > 0.0 || camp.store[i] > 0.0,
+        Task::Drink => v.drink[m][i],
+        Task::Pick => berries_kg(v, stock, i, day) > 0.0,
+        Task::Fish => fish_reach_kg(v, stock, i, m) > 0.0,
+        Task::Gather => stock.wood[i] * v.cell_m2() > 10.0,
+        Task::Fire => camp.burning[i] || camp.pile_kg[i] > 0.0 || p.wood_kg > 0.0,
+        Task::Take => camp.store[i] > 0.0,
+        Task::Farm => (SOW_DAYS[0]..SOW_DAYS[1]).contains(&day) || crop_kcal(v, camp, i, day) > 0.0,
+    };
+    if here {
+        return Go::Here;
+    }
+    match task {
+        Task::Eat | Task::Take => Go::Store,
+        Task::Drink => Go::Water,
+        Task::Pick => Go::Berries,
+        Task::Fish => Go::Shore,
+        Task::Gather => Go::Wood,
+        Task::Fire => Go::Fire,
+        Task::Farm => Go::Field,
+        _ => Go::Here,
+    }
 }
 
 /// Where diligence sits in the temperament.

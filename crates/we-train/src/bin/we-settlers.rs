@@ -105,7 +105,10 @@ fn judge_everyday(v: &Valley, life: &Setup, d: Driver, lives: u64) -> Vec<(Setup
     (0..lives)
         .into_par_iter()
         .map(|k| {
-            let s = settlers::everyday(life, v, mix(HELD_OUT + 1, k));
+            let s = Setup {
+                whim: mind::WHIM,
+                ..settlers::everyday(life, v, mix(HELD_OUT + 1, k))
+            };
             let o = settlers::live(v, &s, d, mix(HELD_OUT, k));
             (s, o)
         })
