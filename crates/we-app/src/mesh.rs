@@ -6,6 +6,7 @@
 
 use bytemuck::{Pod, Zeroable};
 use we_scene::{Day, Scene, water_class};
+use we_world::land::soil::SoilKind;
 use we_world::life::plants::{ALL, Kind, Layer};
 
 /// One corner of a triangle, in metres: x east, y up, z south.
@@ -82,18 +83,77 @@ fn unit(a: [f32; 3]) -> [f32; 3] {
     }
 }
 
-/// Colour of a cell's ground on the day, sRGB 0..255, before lighting.
-fn ground_colour(scene: &Scene, frame: &[u8], snow: u8, i: usize) -> [f32; 3] {
+/// Colour a ground-layer kind lends the cell it covers, sRGB 0..255, given how green the
+/// season leaves it (0..1); `None` for the grasses, which take the meadow's green and straw.
+fn ground_kind_colour(kind: Kind, green: f32) -> Option<[f32; 3]> {
+    match kind {
+        // Sedge and cotton grass: olive in summer, tawny after the frost.
+        Kind::BogSedge => Some(mix([178.0, 140.0, 84.0], [138.0, 150.0, 76.0], green)),
+        // Peat moss: rust red and ochre.
+        Kind::PeatMoss => Some([172.0, 104.0, 64.0]),
+        Kind::Moss => Some([96.0, 108.0, 58.0]),
+        Kind::Reed => Some(mix([176.0, 156.0, 92.0], [124.0, 140.0, 70.0], green)),
+        _ => None,
+    }
+}
+
+/// Each cell's ground-layer colour mixed by the cover of each kind on it (sRGB, with the
+/// share of that cover the grasses hold in the last channel), or `None` with no plants.
+fn ground_tints(scene: &Scene, day: &Day, frame: &[u8]) -> Option<Vec<[f32; 4]>> {
+    let p = day.plants.as_ref()?;
+    let cells = scene.size * scene.size;
+    let mut sum = vec![[0.0f32; 5]; cells];
+    for kind in Layer::Ground.kinds() {
+        for (i, v) in p.cover[*kind as usize].iter().enumerate().take(cells) {
+            if v == 0 {
+                continue;
+            }
+            let w = v as f32;
+            let green = frame[i * 4 + 3] as f32 / 255.0;
+            match ground_kind_colour(*kind, green) {
+                Some(c) => (0..3).for_each(|j| sum[i][j] += c[j] * w),
+                None => sum[i][3] += w,
+            }
+            sum[i][4] += w;
+        }
+    }
+    Some(
+        sum.into_iter()
+            .map(|s| {
+                let other = s[4] - s[3];
+                if other <= 0.0 {
+                    [0.0, 0.0, 0.0, 1.0]
+                } else {
+                    [s[0] / other, s[1] / other, s[2] / other, s[3] / s[4]]
+                }
+            })
+            .collect(),
+    )
+}
+
+/// Colour of a cell's ground on the day, sRGB 0..255, before lighting. `tint` is the cell's
+/// entry from [`ground_tints`].
+fn ground_colour(
+    scene: &Scene,
+    frame: &[u8],
+    snow: u8,
+    i: usize,
+    tint: Option<[f32; 4]>,
+) -> [f32; 3] {
     let bare = scene.top[i].map(|v| v as f32);
     let cover = frame[i * 4] as f32 / 255.0;
     let green = frame[i * 4 + 3] as f32 / 255.0;
     // Summer meadow green to late-summer straw.
-    let leaf = mix([214.0, 176.0, 88.0], [118.0, 156.0, 62.0], green);
-    // Forest floor and moss show through where little grass grows.
-    let floor = mix(bare, [96.0, 108.0, 58.0], 0.55);
+    let mut leaf = mix([214.0, 176.0, 88.0], [118.0, 156.0, 62.0], green);
+    if let Some([r, g, b, grass]) = tint {
+        leaf = mix([r, g, b], leaf, grass);
+    }
+    // Forest floor and moss show through where little grass grows; clean sand shows as sand.
+    let sand = scene.soil[i] == SoilKind::Sand as u8;
+    let floor = mix(bare, [96.0, 108.0, 58.0], if sand { 0.0 } else { 0.55 });
     let mut c = mix(floor, leaf, cover);
     let water = frame[i * 4 + 1];
-    if (water_class::MARSH..water_class::SALT).contains(&water) {
+    if tint.is_none() && (water_class::MARSH..water_class::SALT).contains(&water) {
         c = mix(c, [86.0, 120.0, 70.0], 0.6);
     }
     if snow > 0 {
@@ -209,6 +269,7 @@ pub fn build(scene: &Scene, day: &Day) -> Mesh {
         s
     };
     let heath: Vec<u8> = low_shrub_cover(scene, day);
+    let tints = ground_tints(scene, day, &frame);
     let month = day.month as usize % 12;
     let mut mesh = Mesh::default();
 
@@ -221,7 +282,8 @@ pub fn build(scene: &Scene, day: &Day) -> Mesh {
             let dx = h(r, c + 1) - h(r, c.saturating_sub(1));
             let dz = h(r + 1, c) - h(r.saturating_sub(1), c);
             let span = 2.0 * cell;
-            let mut colour = ground_colour(scene, &frame, snow[i], i);
+            let tint = tints.as_ref().map(|t| t[i]);
+            let mut colour = ground_colour(scene, &frame, snow[i], i, tint);
             colour = mix(colour, [138.0, 86.0, 112.0], heath[i] as f32 / 255.0 * 0.55);
             mesh.vertices.push(Vertex {
                 pos: [c as f32 * cell, scene.height[i], r as f32 * cell],
@@ -268,6 +330,7 @@ pub fn build(scene: &Scene, day: &Day) -> Mesh {
     push_skirt(&mut mesh, scene);
     push_rocks(&mut mesh, scene);
     push_reeds(&mut mesh, scene, day);
+    push_sedge(&mut mesh, scene, day);
     for s in stems(scene, day) {
         push_stem(&mut mesh, s);
     }
@@ -501,6 +564,53 @@ fn push_reeds(mesh: &mut Mesh, scene: &Scene, day: &Day) {
                     v([x - dx, y, z - dz]),
                     v([x + dx, y, z + dz]),
                     v([x + lean, y + tall, z]),
+                );
+            }
+        }
+    }
+}
+
+/// Sedge and cotton grass on wet ground: short tufts, as many as their cover, tipped white
+/// with cotton in early summer and tawny once the frost has turned them.
+fn push_sedge(mesh: &mut Mesh, scene: &Scene, day: &Day) {
+    let Some(p) = &day.plants else { return };
+    let n = scene.size;
+    let cell = scene.cell_m as f32;
+    let month = day.month as usize % 12;
+    let leafing = p.leafing[Kind::BogSedge as usize] as f32 / 255.0;
+    let foot = linear(mix([170.0, 136.0, 80.0], [104.0, 124.0, 58.0], leafing));
+    // Cotton grass heads stand white from June into August.
+    let tip = if (5..=7).contains(&month) {
+        linear([236.0, 232.0, 220.0])
+    } else {
+        linear(mix([196.0, 160.0, 100.0], [150.0, 160.0, 84.0], leafing))
+    };
+    for (i, v) in p.cover[Kind::BogSedge as usize]
+        .iter()
+        .enumerate()
+        .take(n * n)
+    {
+        let tufts = (v as f32 / 255.0 * 6.0) as u64;
+        let (r, c) = (i / n, i % n);
+        for j in 0..tufts {
+            let k = (i as u64) << 5 | j | 1 << 40;
+            let x = (c as f32 + scatter(k * 3 + 1) - 0.5) * cell;
+            let z = (r as f32 + scatter(k * 3 + 2) - 0.5) * cell;
+            let y = ground_at(scene, x, z);
+            let tall = 0.5 + scatter(k * 3 + 3) * 0.4;
+            let lean = (scatter(k * 7) - 0.5) * 0.3;
+            for a in [0.0f32, 2.1, 4.2] {
+                let (dx, dz) = (a.cos() * 0.25, a.sin() * 0.25);
+                let normal = unit([dz, 0.6, -dx]);
+                let v = |pos: [f32; 3], colour: [f32; 3]| Vertex {
+                    pos,
+                    normal,
+                    colour,
+                };
+                mesh.push_tri(
+                    v([x - dx, y, z - dz], foot),
+                    v([x + dx, y, z + dz], foot),
+                    v([x + lean, y + tall, z], tip),
                 );
             }
         }

@@ -41,6 +41,15 @@ pub const FULL: u16 = 10_000;
 const COLD_TENTHS_C: i16 = 80;
 /// In cold country, a water table nearer than this (cm) makes a bog where trees drown.
 const BOG_TABLE_CM: u16 = 50;
+/// In cold country, a plant of open water (one that stands in this much, cm, or more) keeps
+/// to the water and its edge: on ground above the water it grows at [`REED_ON_LAND`] of its
+/// pace, so sedges, not reed beds, cover the wet meadows and bogs.
+const OPEN_WATER_PLANT_CM: u16 = 50;
+const REED_ON_LAND: f64 = 0.2;
+/// In cold country, waves and spring shore ice rework lake sand every year: plants cover at
+/// most this share of a beach, and trees hardly any.
+const BEACH_COVER_CAP: f32 = 0.3;
+const BEACH_CANOPY_CAP: f32 = 0.05;
 /// In cold country, soil thinner than this (cm) over rock holds no trees.
 const BARE_ROCK_CM: u16 = 4;
 /// Radius, in cells, of a clearing a gale throws in cold country.
@@ -307,9 +316,16 @@ pub enum Kind {
     /// Feather mosses (Hylocomium, Pleurozium): a carpet on the floor of northern woods and over
     /// thin soil, growing whenever it is wet and cool, drying out and waiting when it is not.
     Moss,
+    /// Bog sedges and cotton grass (Carex, Eriophorum): knee-high tufts on cold, waterlogged
+    /// ground, green in summer and tawny after the first frost, cotton grass white with seed
+    /// heads in early summer. The grass of fens and wet meadows in the north.
+    BogSedge,
+    /// Peat moss (Sphagnum): a spongy, rust-red and ochre carpet that holds many times its
+    /// weight in water, keeps the ground sour and cold, and so builds the bog it lives on.
+    PeatMoss,
 }
 
-pub const KINDS: usize = 33;
+pub const KINDS: usize = 35;
 pub const ALL: [Kind; KINDS] = [
     Kind::Grass,
     Kind::Reed,
@@ -344,6 +360,8 @@ pub const ALL: [Kind; KINDS] = [
     Kind::Heather,
     Kind::Bilberry,
     Kind::Moss,
+    Kind::BogSedge,
+    Kind::PeatMoss,
 ];
 /// Where on Earth a kind lives wild, by latitude. Seed from beyond the map only brings the
 /// kinds of the belt the land lies in.
@@ -1763,6 +1781,84 @@ pub const TRAITS: [Traits; KINDS] = [
             bite_ok: 0.8,
         },
     },
+    // Bog sedges and cotton grass: 0.2-0.6 m tufts, roots in water-logged peat, a few
+    // centimetres of standing water at most; moose and deer graze the spring shoots.
+    Traits {
+        name: "bog sedge",
+        layer: Layer::Ground,
+        growth: 1.5,
+        reach: 2,
+        sprout: 1.0,
+        roots_cm: 40.0,
+        wilts_at: 0.35,
+        thrives_at: 0.7,
+        wet_feet: true,
+        needs_table_cm: 60,
+        light: 0.6,
+        soil_cm: 5.0,
+        lifespan: 15.0,
+        die_back: 1.0,
+        survives_fire: 0.7,
+        burns: 0.4,
+        leaves: Leaves::Cold,
+        tall_m: 0.5,
+        wide_m: 0.3,
+        half_grown_years: 1.0,
+        belt: Belt::Temperate,
+        salt_ok: 0.1,
+        hungry: 0.1,
+        fire_escape_years: 0.0,
+        warm_c: (-6.0, 12.0),
+        clay_fit: (1.0, 1.0),
+        stands_in_cm: 15,
+        cures: false,
+        kg_m2: 0.4,
+        forage: Forage {
+            taste: 0.4,
+            protein: (11.0, 5.0),
+            digest: (55.0, 40.0),
+            bite_ok: 0.6,
+        },
+    },
+    // Peat moss: a wet carpet a few centimetres tall, needing the water table at the surface;
+    // it takes half shade, but not a closed wood, and hardly burns while wet.
+    Traits {
+        name: "peat moss",
+        layer: Layer::Ground,
+        growth: 1.5,
+        reach: 3,
+        sprout: 0.6,
+        roots_cm: 5.0,
+        wilts_at: 0.6,
+        thrives_at: 0.9,
+        wet_feet: true,
+        needs_table_cm: 30,
+        light: 0.1,
+        soil_cm: 1.0,
+        lifespan: 30.0,
+        die_back: 0.6,
+        survives_fire: 0.3,
+        burns: 0.2,
+        leaves: Leaves::Evergreen,
+        tall_m: 0.1,
+        wide_m: 0.3,
+        half_grown_years: 2.0,
+        belt: Belt::Temperate,
+        salt_ok: 0.0,
+        hungry: 0.0,
+        fire_escape_years: 0.0,
+        warm_c: (-6.0, 12.0),
+        clay_fit: (0.5, 1.0),
+        stands_in_cm: 5,
+        cures: false,
+        kg_m2: 0.4,
+        forage: Forage {
+            taste: 0.02,
+            protein: (5.0, 4.0),
+            digest: (15.0, 15.0),
+            bite_ok: 0.8,
+        },
+    },
 ];
 
 impl Kind {
@@ -2036,6 +2132,8 @@ pub(crate) struct Site {
     /// How far each cell's canopy can close (0..1). In cold country thin soil over the rock
     /// and dry ground carry only an open wood; deep, moist soil carries a closed one.
     canopy_cap: Vec<f32>,
+    /// The most the ground and shrub layers cover on each cell, 0..1 (1 but on cold beaches).
+    low_cap: Vec<f32>,
 }
 
 /// Water that gets into the soil out of `arrives`, given how full the root zone is (0..1).
@@ -2094,7 +2192,13 @@ fn site(land: &Land) -> Site {
                     // In cold, wet country, ground that stays waterlogged grows peat: the moss
                     // keeps it cold, sour and airless, and trees drown in it, so bogs stay open.
                     let cold = land.climate.temp[i] < COLD_TENTHS_C;
-                    let drowned = if t.wet_feet {
+                    let drowned = if cold && t.stands_in_cm >= OPEN_WATER_PLANT_CM && w.depth[i] < 5
+                    {
+                        REED_ON_LAND
+                    } else if cold && t.layer != Layer::Ground && s.kind[i] == SoilKind::Peat {
+                        // Sour, airless peat starves even the trees that like wet feet.
+                        0.02
+                    } else if t.wet_feet {
                         1.0
                     } else if cold && t.layer != Layer::Ground && w.table[i] < BOG_TABLE_CM {
                         0.02
@@ -2136,9 +2240,21 @@ fn site(land: &Land) -> Site {
                 if land.climate.temp[i] >= COLD_TENTHS_C {
                     return 1.0;
                 }
+                if s.kind[i] == SoilKind::Sand {
+                    return BEACH_CANOPY_CAP;
+                }
                 let deep = smooth(OPEN_WOOD_SOIL_CM, CLOSED_WOOD_SOIL_CM, s.depth[i] as f64);
                 let moist = smooth(CLOSED_WOOD_TABLE_CM, OPEN_WOOD_TABLE_CM, w.table[i] as f64);
                 (OPEN_WOOD_CAP + (1.0 - OPEN_WOOD_CAP) * deep * (1.0 - 0.5 * moist)) as f32
+            })
+            .collect(),
+        low_cap: (0..n)
+            .map(|i| {
+                if land.climate.temp[i] < COLD_TENTHS_C && s.kind[i] == SoilKind::Sand {
+                    BEACH_COVER_CAP
+                } else {
+                    1.0
+                }
             })
             .collect(),
         reach: std::array::from_fn(|k| {
@@ -2576,10 +2692,11 @@ impl Plants {
                     }
                     let (light, room) = match t.layer {
                         Layer::Canopy => (1.0, s.canopy_cap[i] as f64 - canopy),
-                        Layer::Shrub => (1.0 - 0.75 * canopy, 1.0 - shrub),
-                        Layer::Ground => {
-                            ((1.0 - 0.75 * canopy) * (1.0 - 0.6 * shrub), 1.0 - ground)
-                        }
+                        Layer::Shrub => (1.0 - 0.75 * canopy, s.low_cap[i] as f64 - shrub),
+                        Layer::Ground => (
+                            (1.0 - 0.75 * canopy) * (1.0 - 0.6 * shrub),
+                            s.low_cap[i] as f64 - ground,
+                        ),
                     };
                     let light = light * (1.0 - 0.5 * over[k as usize].min(1.0));
                     let lit = (light / t.light).min(1.0);

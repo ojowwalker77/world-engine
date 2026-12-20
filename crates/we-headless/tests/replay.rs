@@ -307,4 +307,6 @@ fn golden_world_hash() {
 // Then the northern kinds came (Scots pine, Norway spruce, birch, heather, bilberry, moss):
 // six more kinds of cover per cell (hashed), able to seed in wherever it is cool enough.
 // Then gentle lake shores got a soil of their own: sand.
-const GOLDEN: &str = "edcb84c7c50839c1";
+// Then the bog kinds came (bog sedge, peat moss): two more kinds of cover per cell (hashed),
+// and only lakes deep enough to raise waves wash a sandy beach.
+const GOLDEN: &str = "38ba4221b8a069ba";
