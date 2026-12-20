@@ -133,6 +133,28 @@ pub struct View {
     pub centre: [f64; 3],
     /// Metres from one side of the land to the other.
     pub span: f64,
+    /// Where the land shown lies in the window.
+    pub ground: Ground,
+}
+
+/// Where the sim's land lies in the renderer's window.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Ground {
+    /// The land shown, in the sim's metres (cell centres at `c * cell`), the same on both
+    /// axes: edge cells that do not fit the window are left out.
+    pub shown: (f64, f64),
+    /// Window metres = sim metres + shift.
+    pub shift: f64,
+}
+
+impl Ground {
+    /// A spot in the sim's metres as the view draws it, in window metres; none on edge cells
+    /// the view leaves out.
+    pub fn onto(&self, x: f32, z: f32) -> Option<(f32, f32)> {
+        let (a, b) = (self.shown.0 as f32, self.shown.1 as f32);
+        let shift = self.shift as f32;
+        (x >= a && x <= b && z >= a && z <= b).then_some((x + shift, z + shift))
+    }
 }
 
 fn hash(mut h: u64) -> u64 {
@@ -586,6 +608,10 @@ pub fn build(scene: &Scene, day: &Day, seed: u64) -> View {
         soils,
         centre: [mid + shift, ground_at(mid, mid), mid + shift],
         span: b - a,
+        ground: Ground {
+            shown: (a, b),
+            shift,
+        },
     }
 }
 

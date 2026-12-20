@@ -8,7 +8,12 @@
 //! world --plain --shot out.png       the flat debug look (wgpu) instead
 //! world --no-animals --shot out.png  the land and plants alone, with nothing grazing them
 //! world --zoom 8 --follow --shot out.png  close in on the busiest group of animals
+//! world --sandbox --days 140 --hour 6 --size 640x360 --frames 12 --clip shots --every 3 --hours 24
+//!                                    a still every 3 game hours for a day, as the window runs
 //! ```
+//!
+//! The window keeps the world running: one game day takes 10 seconds. Space stops and starts
+//! time, 1 / 2 / 3 run it at 1x, 4x and 16x.
 //!
 //! The window (on macOS and Windows) and the stills are path traced by the iso renderer
 //! (`we-iso`): soft sun shadows, sky and bounce light. `--plain`, and the window on Linux, use
@@ -20,6 +25,7 @@ mod gpu;
 mod iso;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod iso_window;
+mod live;
 mod look;
 mod mesh;
 mod window;
@@ -42,6 +48,10 @@ struct Args {
     frames: u32,
     plain: bool,
     follow: bool,
+    clip: Option<PathBuf>,
+    every: f64,
+    hours: f64,
+    speed: u32,
 }
 
 fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
@@ -56,6 +66,10 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
         frames: 400,
         plain: false,
         follow: false,
+        clip: None,
+        every: 3.0,
+        hours: 24.0,
+        speed: 1,
     };
     while let Some(arg) = it.next() {
         let mut value = |name: &str| it.next().ok_or(format!("{name} needs a value"));
@@ -95,6 +109,22 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
                     .parse()
                     .map_err(|e| format!("--frames: {e}"))?
             }
+            "--every" => {
+                a.every = value("--every")?
+                    .parse()
+                    .map_err(|e| format!("--every: {e}"))?
+            }
+            "--hours" => {
+                a.hours = value("--hours")?
+                    .parse()
+                    .map_err(|e| format!("--hours: {e}"))?
+            }
+            "--speed" => {
+                a.speed = value("--speed")?
+                    .parse()
+                    .map_err(|e| format!("--speed: {e}"))?
+            }
+            "--clip" => a.clip = Some(PathBuf::from(value("--clip")?)),
             "--plain" => a.plain = true,
             "--follow" => a.follow = true,
             "--shot" => a.shot = Some(PathBuf::from(value("--shot")?)),
@@ -108,7 +138,7 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
             }
             "-h" | "--help" => {
                 return Err(
-                    "world [--seed N] [--land CELLS] [--sandbox] [--no-animals] [--days N] [--size WxH] [--zoom X] [--hour H] [--heading 0-7] [--frames N] [--plain] [--follow] [--shot out.png]"
+                    "world [--seed N] [--land CELLS] [--sandbox] [--no-animals] [--days N] [--size WxH] [--zoom X] [--hour H] [--heading 0-7] [--frames N] [--plain] [--follow] [--shot out.png] [--clip DIR [--every HOURS] [--hours HOURS] [--speed 1|4|16]]"
                         .into(),
                 );
             }
@@ -127,7 +157,51 @@ fn write_png(path: &PathBuf, width: u32, height: u32, rgba: &[u8]) -> Result<(),
     w.write_image_data(rgba).map_err(|e| e.to_string())
 }
 
+/// The settings of the path-traced view.
+fn shot(args: &Args) -> iso::Shot {
+    iso::Shot {
+        width: args.width,
+        height: args.height,
+        render_width: 0,
+        render_height: 0,
+        hour: args.hour,
+        heading: args.heading,
+        zoom: args.zoom,
+        frames: args.frames,
+        follow: args.follow,
+    }
+}
+
 fn run(args: Args) -> Result<(), String> {
+    if let Some(dir) = &args.clip {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let shot = shot(&args);
+        return live::clip(
+            args.world,
+            &shot,
+            args.every,
+            args.hours,
+            args.speed,
+            |k, clock, rgba| {
+                let minutes = (clock.hour * 60.0).round() as u32;
+                let path = dir.join(format!(
+                    "{k:03}-day{}-{:02}{:02}.png",
+                    clock.day,
+                    minutes / 60,
+                    minutes % 60
+                ));
+                write_png(&path, args.width, args.height, rgba)?;
+                eprintln!("wrote {}", path.display());
+                Ok(())
+            },
+        );
+    }
+    // The window runs the world as it goes.
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    if !args.plain && args.shot.is_none() {
+        let live = live::Live::start(args.world, args.hour, None)?;
+        return iso_window::run(live, shot(&args));
+    }
     let t = std::time::Instant::now();
     let grown = world::grow(args.world);
     let use_iso = !args.plain
@@ -167,29 +241,12 @@ fn run(args: Args) -> Result<(), String> {
             grown.hash
         );
         eprintln!("stems per hectare: {}", per_ha.join(", "));
-        let shot = iso::Shot {
-            width: args.width,
-            height: args.height,
-            render_width: 0,
-            render_height: 0,
-            hour: args.hour,
-            heading: args.heading,
-            zoom: args.zoom,
-            frames: args.frames,
-            follow: args.follow,
-        };
-        return match args.shot {
-            Some(path) => {
-                let rgba = iso::still(&grown, &shot)?;
-                write_png(&path, args.width, args.height, &rgba)?;
-                eprintln!("wrote {}", path.display());
-                Ok(())
-            }
-            #[cfg(any(target_os = "macos", target_os = "windows"))]
-            None => iso_window::run(grown, shot),
-            #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-            None => unreachable!(),
-        };
+        let shot = shot(&args);
+        let path = args.shot.as_ref().expect("the window is handled above");
+        let rgba = iso::still(&grown, &shot)?;
+        write_png(path, args.width, args.height, &rgba)?;
+        eprintln!("wrote {}", path.display());
+        return Ok(());
     }
 
     let mesh = mesh::build(&grown.scene, &grown.day);

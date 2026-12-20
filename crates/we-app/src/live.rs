@@ -1,0 +1,919 @@
+//! The world kept running: the sim goes on day after day on its own thread a few days ahead of
+//! what is shown, each new day is made ready for the renderer on a second thread, and a clock
+//! moves the picture through the hours: the sun follows the hour, the animals walk from one
+//! hour's spot to the next, and when the day turns the new day's land, water, snow, plants and
+//! animals take the old one's place.
+//!
+//! ```text
+//! sim thread:     grow to the first day, then run day after day ──(day, complete)──┐
+//! prepare thread: the day's view, new plant models, soils if they changed, animals ─┤
+//! main thread:    clock ─ hand new models to the renderer ─ swap days ─ sun, figures ┘
+//! ```
+//!
+//! At speed 1 one game day takes [`SECONDS_PER_DAY`] real seconds. The clock never runs past a
+//! day that is not ready to show: then it waits at the end of the day it is on.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, sync_channel};
+use std::time::{Duration, Instant};
+
+use we_core::prelude::*;
+use we_iso::{Engine, Figures, Opening, Piece, SOILS, Soil, Water};
+use we_scene::people::PeopleDay;
+use we_scene::{Day, Scene};
+
+use crate::figures::{self, Form, Placed};
+use crate::iso::{self, Model, Shot};
+use crate::look::{self, SoilPaint};
+use crate::world::{Growing, WorldSpec};
+
+/// Real seconds one game day takes at speed 1.
+pub const SECONDS_PER_DAY: f64 = 10.0;
+/// The speeds keys 1, 2 and 3 choose.
+pub const SPEEDS: [u32; 3] = [1, 4, 16];
+/// Days each thread may run ahead of the next one down the line.
+const AHEAD: usize = 2;
+/// Species the renderer may hold before its world is made anew to make room (it holds 256).
+const ROOM: usize = 240;
+
+/// Game time as the view shows it: which day (counted from the first day the sim recorded),
+/// the hour of it, how fast it runs and whether it is stopped.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Clock {
+    pub day: u32,
+    /// Local sun time, 0..24.
+    pub hour: f64,
+    /// Game days per [`SECONDS_PER_DAY`] real seconds.
+    pub speed: u32,
+    pub paused: bool,
+}
+
+// Keys and `advance` drive the window, which is built on macOS and Windows only.
+#[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
+impl Clock {
+    pub fn new(day: u32, hour: f64) -> Self {
+        Self {
+            day,
+            hour: hour.clamp(0.0, 24.0 - 1e-9),
+            speed: SPEEDS[0],
+            paused: false,
+        }
+    }
+
+    /// Hours since the start of day 0.
+    pub fn hours(&self) -> f64 {
+        self.day as f64 * 24.0 + self.hour
+    }
+
+    pub fn set_hours(&mut self, hours: f64) {
+        let hours = hours.max(0.0);
+        self.day = (hours / 24.0).floor() as u32;
+        self.hour = hours - self.day as f64 * 24.0;
+    }
+
+    /// Space stops and starts the clock, 1, 2 and 3 choose its speed. True if the key was one
+    /// of these.
+    pub fn key(&mut self, key: &str) -> bool {
+        match key {
+            " " => self.paused = !self.paused,
+            "1" => self.speed = SPEEDS[0],
+            "2" => self.speed = SPEEDS[1],
+            "3" => self.speed = SPEEDS[2],
+            _ => return false,
+        }
+        true
+    }
+
+    /// Move on by `seconds` of real time, but not past the end of day `last`, the last day
+    /// ready to show. True if the clock moved.
+    pub fn advance(&mut self, seconds: f64, last: u32) -> bool {
+        if self.paused || seconds <= 0.0 {
+            return false;
+        }
+        let now = self.hours();
+        let end = (last as f64 + 1.0) * 24.0 - 1e-6;
+        let to = (now + seconds * self.speed as f64 * 24.0 / SECONDS_PER_DAY).min(end);
+        if to <= now {
+            return false;
+        }
+        self.set_hours(to);
+        true
+    }
+}
+
+/// Fills in where the settlers were each hour of a day. Called once for each day, in order,
+/// once the sim has run through it (the sim then stands at the start of the next day); what it
+/// returns becomes that day's `people`.
+pub type People = Box<dyn FnMut(u32, &Sim<NoGame>) -> Option<Arc<PeopleDay>> + Send>;
+
+/// The animals of one day: where each was at every hour, as figures, so they can be set down
+/// between one hour's spot and the next at any moment of the day.
+pub struct DayFigures {
+    /// One mesh part per form any animal takes that day; no pieces.
+    pub mesh: Figures,
+    forms: Vec<Form>,
+    /// The animals on the land at each hour 0..24, sorted by id; hour 24 is the next day's first.
+    hours: Vec<Vec<Placed>>,
+    /// `scene.frame(day)`, for the height of the ground under a moving animal.
+    frame: Vec<u8>,
+    ground: look::Ground,
+}
+
+impl DayFigures {
+    pub fn new(scene: &Scene, day: &Day, next: Option<&Day>, ground: look::Ground) -> Self {
+        let mut hours: Vec<Vec<Placed>> = (0..24).map(|h| figures::place(scene, day, h)).collect();
+        hours.push(next.map_or_else(Vec::new, |n| figures::place(scene, n, 0)));
+        let mut forms: Vec<Form> = hours[..24].iter().flatten().map(|p| p.form).collect();
+        forms.sort();
+        forms.dedup();
+        let mesh = figures::mesh(&mut forms);
+        Self {
+            mesh,
+            forms,
+            hours,
+            frame: scene.frame(day),
+            ground,
+        }
+    }
+
+    /// Where each animal on the land at this hour is: on its way from this hour's spot to the
+    /// next hour's, facing the way it goes, its feet on the ground under it. In window metres,
+    /// as the view draws them.
+    pub fn at(&self, scene: &Scene, day: &Day, hour: f64) -> Vec<Placed> {
+        figures::onto(&self.at_sim(scene, day, hour), &self.ground)
+    }
+
+    /// The same in the sim's metres, every animal on the sim's land.
+    fn at_sim(&self, scene: &Scene, day: &Day, hour: f64) -> Vec<Placed> {
+        let h = (hour.floor().max(0.0) as usize).min(23);
+        let f = (hour - h as f64).clamp(0.0, 1.0) as f32;
+        let (now, then) = (&self.hours[h], &self.hours[h + 1]);
+        now.iter()
+            .map(|a| {
+                let mut p = *a;
+                if let Ok(k) = then.binary_search_by_key(&a.id, |b| b.id) {
+                    let b = &then[k];
+                    let (dx, dz) = (b.x - a.x, b.z - a.z);
+                    p.x = a.x + dx * f;
+                    p.z = a.z + dz * f;
+                    if dx.hypot(dz) > 0.3 {
+                        p.heading = dz.atan2(dx);
+                    }
+                    p.y = figures::ground_y(scene, day, &self.frame, p.x, p.z);
+                }
+                p
+            })
+            .collect()
+    }
+
+    /// The pieces that set these animals down, for the mesh of this day.
+    pub fn pieces(&self, placed: &[Placed]) -> Vec<Piece> {
+        placed
+            .iter()
+            .filter_map(|p| {
+                let part = self.forms.binary_search(&p.form).ok()?;
+                Some(figures::piece(p, part as u32))
+            })
+            .collect()
+    }
+}
+
+/// What each step of making a day ready took, in milliseconds.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Costs {
+    /// On the prepare thread: the view (heights, water, soil shares, plants).
+    pub view: f64,
+    /// Painting the eight soils, when they changed.
+    pub soils: f64,
+    /// Growing the plant models the renderer did not have yet.
+    pub grow: f64,
+    /// How many models that was.
+    pub models: usize,
+    /// Where the animals are at each hour.
+    pub figures: f64,
+    /// On the main thread: handing new models to the renderer.
+    pub add: f64,
+    /// Waiting for the renderer to prepare them (only when its world is made anew).
+    pub wait: f64,
+    /// Numbering the plants and handing each chunk its own and its neighbours'.
+    pub plant: f64,
+    /// Handing the chunks and the animals' mesh to the renderer.
+    pub show: f64,
+}
+
+/// One day, ready to be handed to the renderer.
+pub struct Prepared {
+    pub index: u32,
+    pub day: Day,
+    pub view: look::View,
+    /// The soils, painted, when they differ from the day before (or the renderer is full): the
+    /// renderer's world is then made anew and every model of this day is in `models`.
+    pub soils: Option<Vec<Soil>>,
+    /// Models this day plants that were not grown for an earlier day.
+    pub models: Vec<(Model, we_iso::Grown)>,
+    /// The chunks that differ from the day before, by their place in `view.chunks`; none when
+    /// the world is made anew and every chunk is shown.
+    pub changed: Option<Vec<usize>>,
+    pub figures: DayFigures,
+    pub costs: Costs,
+}
+
+fn ms(t: Instant) -> f64 {
+    t.elapsed().as_secs_f64() * 1000.0
+}
+
+/// What the prepare thread remembers between days: the soils the renderer has and the models
+/// it was given since.
+#[derive(Default)]
+struct Given {
+    soils: Option<[SoilPaint; SOILS]>,
+    models: HashSet<Model>,
+    /// The last day's land: heights, soil shares and plants of each chunk.
+    land: Vec<(Vec<f32>, Vec<u8>, Vec<look::Placed>)>,
+}
+
+impl Given {
+    /// The chunks of this view that differ from the last one, and their neighbours where the
+    /// plants changed (each chunk also holds the plants of the chunks around it).
+    fn changed(&self, view: &look::View) -> Vec<usize> {
+        let n = view.chunks.len();
+        if self.land.len() != n {
+            return (0..n).collect();
+        }
+        let side = (n as f64).sqrt() as i32;
+        let mut out = vec![false; n];
+        for (k, (c, last)) in view.chunks.iter().zip(&self.land).enumerate() {
+            if c.heights != last.0 || c.soil != last.1 {
+                out[k] = true;
+            }
+            if view.placed[k] != last.2 {
+                let (ci, cj) = (k as i32 % side, k as i32 / side);
+                for dj in -1..=1 {
+                    for di in -1..=1 {
+                        let (i, j) = (ci + di, cj + dj);
+                        if i >= 0 && j >= 0 && i < side && j < side {
+                            out[(j * side + i) as usize] = true;
+                        }
+                    }
+                }
+            }
+        }
+        (0..n).filter(|&k| out[k]).collect()
+    }
+}
+
+fn prepare(
+    scene: &Scene,
+    seed: u64,
+    (index, day): (u32, Day),
+    next: Option<&Day>,
+    given: &mut Given,
+) -> Result<Prepared, String> {
+    let mut costs = Costs::default();
+    let t = Instant::now();
+    let view = look::build(scene, &day, seed);
+    costs.view = ms(t);
+    let keys = iso::Model::all(&view);
+    let fresh = keys.iter().filter(|k| !given.models.contains(k)).count();
+    let soils = if given.soils != Some(view.soils) || given.models.len() + fresh > ROOM {
+        let t = Instant::now();
+        given.soils = Some(view.soils);
+        given.models.clear();
+        let painted = iso::paint_soils(&view.soils)?;
+        costs.soils = ms(t);
+        Some(painted)
+    } else {
+        None
+    };
+    let changed = if soils.is_some() {
+        None
+    } else {
+        Some(given.changed(&view))
+    };
+    given.land = view
+        .chunks
+        .iter()
+        .zip(&view.placed)
+        .map(|(c, p)| (c.heights.clone(), c.soil.clone(), p.clone()))
+        .collect();
+    let new: Vec<Model> = keys
+        .into_iter()
+        .filter(|k| !given.models.contains(k))
+        .collect();
+    let t = Instant::now();
+    let mut models = Vec::with_capacity(new.len());
+    we_iso::set_threads_per_plant(1);
+    iso::grow_models(&new, |k, m| {
+        models.push((k, m));
+        Ok(())
+    })?;
+    costs.models = new.len();
+    given.models.extend(new);
+    costs.grow = ms(t);
+    let t = Instant::now();
+    let figures = DayFigures::new(scene, &day, next, view.ground);
+    costs.figures = ms(t);
+    Ok(Prepared {
+        index,
+        day,
+        view,
+        soils,
+        models,
+        changed,
+        figures,
+        costs,
+    })
+}
+
+/// Grow the world on its own thread and keep it running; days are handed on as they complete.
+fn run_sim(
+    spec: WorldSpec,
+    mut people: Option<People>,
+    first: SyncSender<(Arc<Scene>, u64)>,
+    days: SyncSender<(u32, Day)>,
+) {
+    let (scene, mut g) = Growing::new(spec);
+    g.skip_to(spec.days);
+    let hash = g.sim.state_hash();
+    if first.send((Arc::new(scene), hash)).is_err() {
+        return;
+    }
+    loop {
+        let (index, mut day) = g.next_day();
+        if let Some(p) = people.as_mut() {
+            day.people = p(index, &g.sim);
+        }
+        if days.send((index, day)).is_err() {
+            return;
+        }
+    }
+}
+
+/// Make each day ready for the renderer. A day is held until the next one comes, so its
+/// animals can walk on into the next day's first hour.
+fn run_prepare(
+    scene: Arc<Scene>,
+    seed: u64,
+    days: Receiver<(u32, Day)>,
+    out: SyncSender<Result<Prepared, String>>,
+) {
+    let mut given = Given::default();
+    let Ok(mut held) = days.recv() else { return };
+    for next in days.iter() {
+        let day = std::mem::replace(&mut held, next);
+        let p = prepare(&scene, seed, day, Some(&held.1), &mut given);
+        let failed = p.is_err();
+        if out.send(p).is_err() || failed {
+            return;
+        }
+    }
+}
+
+struct Waiting {
+    p: Prepared,
+    /// Its new models have been handed to the renderer.
+    given: bool,
+    ready: bool,
+}
+
+struct Shown {
+    index: u32,
+    day: Day,
+    figures: DayFigures,
+}
+
+/// The running world as the main thread sees it: the clock, the day on screen and the days
+/// waiting to be shown.
+pub struct Live {
+    pub clock: Clock,
+    pub scene: Arc<Scene>,
+    rx: Receiver<Result<Prepared, String>>,
+    queue: VecDeque<Waiting>,
+    shown: Option<Shown>,
+    species: HashMap<Model, u32>,
+    follow: bool,
+    /// Where the view starts: the land's middle and its width, metres.
+    centre: [f64; 3],
+    span: f64,
+    /// Time spent setting the figures down each frame, ms, and frames counted.
+    pub figure_ms: (f64, u32),
+}
+
+impl Live {
+    /// Grow the world to its first day (`spec.days`) and start it running. Blocks while the
+    /// world grows.
+    pub fn start(spec: WorldSpec, hour: f64, people: Option<People>) -> Result<Self, String> {
+        let t = Instant::now();
+        let (first_tx, first_rx) = sync_channel(1);
+        let (days_tx, days_rx) = sync_channel(AHEAD);
+        let (out_tx, out_rx) = sync_channel(AHEAD);
+        std::thread::Builder::new()
+            .name("sim".into())
+            .spawn(move || run_sim(spec, people, first_tx, days_tx))
+            .map_err(|e| e.to_string())?;
+        let (scene, seed) = first_rx
+            .recv()
+            .map_err(|_| "the sim stopped while growing")?;
+        eprintln!(
+            "seed {} grown to day {} in {:.1} s, hash {seed:016x}",
+            spec.seed,
+            spec.days,
+            t.elapsed().as_secs_f32()
+        );
+        let s = scene.clone();
+        std::thread::Builder::new()
+            .name("prepare".into())
+            .spawn(move || run_prepare(s, seed, days_rx, out_tx))
+            .map_err(|e| e.to_string())?;
+        Ok(Self {
+            clock: Clock::new(spec.days, hour),
+            scene,
+            rx: out_rx,
+            queue: VecDeque::new(),
+            shown: None,
+            species: HashMap::new(),
+            follow: false,
+            centre: [0.0; 3],
+            span: 1.0,
+            figure_ms: (0.0, 0),
+        })
+    }
+
+    /// Open the renderer (into `window`, or off screen when null) and show the first day.
+    ///
+    /// # Safety
+    /// `window`, when not null, must be a live CAMetalLayer that outlives the returned scene.
+    pub unsafe fn open(
+        &mut self,
+        shot: &Shot,
+        window: *mut std::ffi::c_void,
+    ) -> Result<iso::Scene, String> {
+        let mut engine = unsafe { iso::new_engine(shot, window) }?;
+        self.follow = shot.follow;
+        let first = self.rx.recv().map_err(|_| "the world stopped")??;
+        self.apply(&mut engine, first)?;
+        let shown = self.shown.as_ref().expect("a day is shown");
+        let busiest = iso::busiest(&shown.figures.at(&self.scene, &shown.day, self.clock.hour));
+        let camera = iso::camera_at(self.centre, self.span, shot, busiest);
+        let camera = engine.snap(&camera);
+        let mut s = iso::Scene {
+            engine,
+            frame: we_iso::Frame {
+                camera,
+                time: 0.0,
+                sun_elevation: 0.0,
+                sun_azimuth: 0.0,
+                opening: None,
+            },
+        };
+        self.place(&mut s)?;
+        Ok(s)
+    }
+
+    /// Index of the day on screen.
+    pub fn day_shown(&self) -> Option<u32> {
+        self.shown.as_ref().map(|s| s.index)
+    }
+
+    /// The day on screen.
+    #[allow(dead_code)]
+    pub fn day(&self) -> Option<&Day> {
+        self.shown.as_ref().map(|s| &s.day)
+    }
+
+    /// Take in the days made ready since the last call and hand their new models to the
+    /// renderer, one a call, which prepares them in the background. A day whose world is made anew takes
+    /// its models when it is shown, and the days after it wait for it.
+    fn pump(&mut self, engine: &mut Engine) -> Result<(), String> {
+        loop {
+            match self.rx.try_recv() {
+                Ok(p) => self.queue.push_back(Waiting {
+                    p: p?,
+                    given: false,
+                    ready: false,
+                }),
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => return Err("the world stopped".into()),
+            }
+        }
+        // One model a call: handing one over copies its mesh and pictures, a few milliseconds.
+        for w in self.queue.iter_mut() {
+            if w.p.soils.is_some() {
+                break;
+            }
+            if !w.given {
+                let t = Instant::now();
+                if let Some((k, m)) = w.p.models.pop() {
+                    self.species.insert(k, k.add(engine, &m)?);
+                }
+                w.p.costs.add += ms(t);
+                w.given = w.p.models.is_empty();
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether the next day in line can be shown without waiting.
+    fn next_ready(&mut self, engine: &mut Engine) -> Result<bool, String> {
+        let Some(w) = self.queue.front_mut() else {
+            return Ok(false);
+        };
+        if !w.ready {
+            w.ready = if w.p.soils.is_some() {
+                // Shown at once; the renderer then waits for its models.
+                true
+            } else if !w.given {
+                false
+            } else {
+                let mut all = true;
+                for k in Model::all(&w.p.view) {
+                    match self.species.get(&k) {
+                        Some(&s) if engine.species_ready(s).map_err(|e| e.to_string())? => {}
+                        _ => {
+                            all = false;
+                            break;
+                        }
+                    }
+                }
+                all
+            };
+        }
+        Ok(w.ready)
+    }
+
+    /// Put this day on screen: its soils (and every model again) if they changed, its plants
+    /// and land, and its animals.
+    fn apply(&mut self, engine: &mut Engine, p: Prepared) -> Result<(), String> {
+        let err = |e: we_iso::Error| e.to_string();
+        let Prepared {
+            index,
+            day,
+            mut view,
+            soils,
+            models,
+            changed,
+            figures,
+            mut costs,
+        } = p;
+        let new_world = soils.is_some();
+        if let Some(soils) = soils {
+            engine.world(&soils, &Water::default()).map_err(err)?;
+            self.species.clear();
+            let t = Instant::now();
+            for (k, m) in models {
+                self.species.insert(k, k.add(engine, &m)?);
+            }
+            costs.add = ms(t);
+            let t = Instant::now();
+            for &s in self.species.values() {
+                while !engine.species_ready(s).map_err(err)? {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+            }
+            costs.wait = ms(t);
+        }
+        let t = Instant::now();
+        let (looks, turfs) = iso::numbers(&view, |k| self.species.get(&k).copied());
+        view.plant(&looks, &turfs);
+        costs.plant = ms(t);
+        let t = Instant::now();
+        // Chunks the renderer already holds stay as they are.
+        let chunks = match &changed {
+            None => view.chunks,
+            Some(list) => view
+                .chunks
+                .into_iter()
+                .enumerate()
+                .filter(|(k, _)| list.binary_search(k).is_ok())
+                .map(|(_, c)| c)
+                .collect(),
+        };
+        if !chunks.is_empty() {
+            engine
+                .show(view.origin.0, view.origin.1, &chunks)
+                .map_err(err)?;
+        }
+        engine
+            .set_figures(Some(figures.mesh.clone()))
+            .map_err(err)?;
+        costs.show = ms(t);
+        eprintln!(
+            "day {index} (year day {}) on screen{}: view {:.0} ms, soils {:.0} ms, {} models grown in {:.0} ms, animals {:.0} ms; on the main thread: models in {:.0} ms, waited {:.0} ms, plants numbered in {:.0} ms, {} chunks in {:.0} ms",
+            day.day,
+            if new_world { ", world made anew" } else { "" },
+            costs.view,
+            costs.soils,
+            costs.models,
+            costs.grow,
+            costs.figures,
+            costs.add,
+            costs.wait,
+            costs.plant,
+            chunks.len(),
+            costs.show,
+        );
+        self.centre = view.centre;
+        self.span = view.span;
+        self.shown = Some(Shown {
+            index,
+            day,
+            figures,
+        });
+        Ok(())
+    }
+
+    /// Show the next day in line.
+    fn swap(&mut self, engine: &mut Engine) -> Result<(), String> {
+        let w = self.queue.pop_front().ok_or("no day ready to show")?;
+        if w.p.soils.is_none() && !w.given {
+            return Err("a day was shown before its models were given".into());
+        }
+        self.apply(engine, w.p)
+    }
+
+    /// The sun at the clock's hour, and the animals where they are at it.
+    fn place(&mut self, s: &mut iso::Scene) -> Result<(), String> {
+        let shown = self.shown.as_ref().ok_or("no day shown")?;
+        let (elevation, azimuth) =
+            look::sun(self.scene.latitude as f64, shown.day.day, self.clock.hour);
+        s.frame.sun_elevation = elevation;
+        s.frame.sun_azimuth = azimuth;
+        let t = Instant::now();
+        let placed = shown.figures.at(&self.scene, &shown.day, self.clock.hour);
+        if self.follow {
+            s.frame.opening = iso::busiest(&placed).map(|c| Opening {
+                feet: [c[0] as f32, c[1] as f32, c[2] as f32],
+                radius: 9.0,
+            });
+        }
+        s.engine
+            .move_figures(shown.figures.pieces(&placed))
+            .map_err(|e| e.to_string())?;
+        self.figure_ms.0 += ms(t);
+        self.figure_ms.1 += 1;
+        Ok(())
+    }
+
+    /// Move the clock on by `seconds` of real time and bring the picture up to it. Never waits:
+    /// a day not yet ready holds the clock at the end of the day before. True if anything moved.
+    #[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
+    pub fn update(&mut self, s: &mut iso::Scene, seconds: f64) -> Result<bool, String> {
+        self.pump(&mut s.engine)?;
+        let shown = self.day_shown().ok_or("no day shown")?;
+        let last = if self.next_ready(&mut s.engine)? {
+            shown + 1
+        } else {
+            shown
+        };
+        if !self.clock.advance(seconds, last) {
+            return Ok(false);
+        }
+        while self.clock.day > self.day_shown().unwrap_or(u32::MAX) {
+            self.swap(&mut s.engine)?;
+        }
+        self.place(s)?;
+        Ok(true)
+    }
+
+    /// Bring the picture to this many hours since day 0, waiting for days that are not ready
+    /// yet. For stills; the window uses [`Live::update`].
+    pub fn seek(&mut self, s: &mut iso::Scene, hours: f64) -> Result<(), String> {
+        let shown = self.day_shown().ok_or("no day shown")?;
+        let hours = hours.max(shown as f64 * 24.0);
+        let want = (hours / 24.0).floor() as u32;
+        while self.day_shown().unwrap_or(0) < want {
+            self.pump(&mut s.engine)?;
+            if self.next_ready(&mut s.engine)? {
+                self.swap(&mut s.engine)?;
+            } else {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        self.clock.set_hours(hours);
+        self.place(s)
+    }
+}
+
+/// A sequence of stills across time, as the window would show it running: for each still the
+/// clock runs `shot.frames` frames at 60 a second and `speed` up to its time, and the last frame
+/// is kept. `save` gets the still's number, the clock and the picture.
+pub fn clip(
+    spec: WorldSpec,
+    shot: &Shot,
+    every: f64,
+    hours: f64,
+    speed: u32,
+    mut save: impl FnMut(u32, &Clock, &[u8]) -> Result<(), String>,
+) -> Result<(), String> {
+    let mut live = Live::start(spec, shot.hour, None)?;
+    // SAFETY: off screen, no window.
+    let mut s = unsafe { live.open(shot, std::ptr::null_mut()) }?;
+    let start = live.clock.hours();
+    let per_frame = speed.max(1) as f64 * 24.0 / SECONDS_PER_DAY / 60.0;
+    let stills = (hours / every.max(1e-3)).floor() as u32 + 1;
+    let frames = shot.frames.max(1);
+    let mut gpu = Vec::new();
+    let t = Instant::now();
+    for k in 0..stills {
+        let at = start + k as f64 * every;
+        for f in 0..frames {
+            let h = at - (frames - 1 - f) as f64 * per_frame;
+            live.seek(&mut s, h)?;
+            // Water moves with real time.
+            s.frame.time = (h - start) * SECONDS_PER_DAY / 24.0 / speed.max(1) as f64;
+            s.engine.render(&s.frame).map_err(|e| e.to_string())?;
+            gpu.push(s.engine.stats().gpu_ms);
+        }
+        let rgba = s
+            .engine
+            .pixels(shot.width, shot.height)
+            .map_err(|e| e.to_string())?;
+        save(k, &live.clock, &rgba)?;
+    }
+    gpu.sort_by(f32::total_cmp);
+    eprintln!(
+        "{} frames in {:.1} s; gpu median {:.1} ms, worst {:.1} ms; animals set down in {:.2} ms a frame",
+        gpu.len(),
+        t.elapsed().as_secs_f32(),
+        gpu[gpu.len() / 2],
+        gpu[gpu.len() - 1],
+        live.figure_ms.0 / live.figure_ms.1.max(1) as f64,
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_day_takes_ten_seconds_at_speed_one() {
+        let mut c = Clock::new(140, 6.0);
+        assert!(c.advance(SECONDS_PER_DAY / 4.0, 200));
+        assert_eq!(c.day, 140);
+        assert!((c.hour - 12.0).abs() < 1e-9);
+        c.key("2");
+        assert_eq!(c.speed, 4);
+        c.advance(SECONDS_PER_DAY / 4.0, 200);
+        assert_eq!(c.day, 141);
+        assert!((c.hour - 12.0).abs() < 1e-9);
+        c.key("3");
+        c.advance(SECONDS_PER_DAY, 200);
+        assert_eq!((c.day, c.hour.round() as u32), (157, 12));
+    }
+
+    #[test]
+    fn space_stops_the_clock_and_starts_it_again() {
+        let mut c = Clock::new(3, 10.0);
+        assert!(c.key(" "));
+        assert!(c.paused);
+        assert!(!c.advance(5.0, 10));
+        assert_eq!(
+            c,
+            Clock {
+                paused: true,
+                ..Clock::new(3, 10.0)
+            }
+        );
+        c.key(" ");
+        assert!(c.advance(1.0, 10));
+        assert!(!c.key("x"));
+    }
+
+    #[test]
+    fn the_clock_waits_at_the_end_of_the_last_day_ready() {
+        let mut c = Clock::new(5, 20.0);
+        c.key("3");
+        assert!(c.advance(30.0, 5));
+        assert_eq!(c.day, 5);
+        assert!(c.hour > 23.99 && c.hour < 24.0);
+        // Nothing more to move until the next day is ready.
+        assert!(!c.advance(1.0, 5));
+        assert!(c.advance(0.01, 6));
+        assert_eq!(c.day, 6);
+    }
+
+    fn spec(days: u32) -> WorldSpec {
+        WorldSpec {
+            sandbox: true,
+            days,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn the_running_world_hands_out_the_same_days_as_growing_it() {
+        let (first_tx, first_rx) = sync_channel(1);
+        let (days_tx, days_rx) = sync_channel(AHEAD);
+        let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = asked.clone();
+        let people: People = Box::new(move |i, _sim| {
+            seen.lock().unwrap().push(i);
+            None
+        });
+        std::thread::spawn(move || run_sim(spec(6), Some(people), first_tx, days_tx));
+        let (_, hash) = first_rx.recv().unwrap();
+        let days: Vec<(u32, Day)> = days_rx.iter().take(3).collect();
+        // The first day out is the one `grow` would draw, with every animal hour in it.
+        let grown = crate::world::grow(spec(6));
+        assert_eq!(hash, grown.hash);
+        assert_eq!(days[0].0, 6);
+        assert_eq!(days[0].1.day, grown.day.day);
+        assert_eq!(days[0].1.animals, grown.day.animals);
+        assert_eq!(days[1].0, 7);
+        let seventh = crate::world::grow(spec(7)).day;
+        assert_eq!(days[1].1.day, seventh.day);
+        assert_eq!(days[1].1.animals, seventh.animals);
+        assert_eq!(days[1].1.plants, seventh.plants);
+        assert_eq!(days[2].0, 8);
+        // Asked once per day, in order. The sim runs no more than a few days ahead of what
+        // was taken.
+        std::thread::sleep(Duration::from_millis(500));
+        let asked = asked.lock().unwrap().clone();
+        assert_eq!(asked[..3], [6, 7, 8]);
+        assert!(asked.len() <= 3 + AHEAD + 1, "ran ahead to {asked:?}");
+    }
+
+    #[test]
+    fn animals_walk_from_one_hour_to_the_next() {
+        let (scene, mut g) = Growing::new(spec(10));
+        g.skip_to(10);
+        let (_, day) = g.next_day();
+        let (_, next) = g.next_day();
+        assert!(!day.animals.is_empty());
+        let ground = look::build(&scene, &day, 1).ground;
+        let f = DayFigures::new(&scene, &day, Some(&next), ground);
+        let mut moved = 0;
+        for h in 0..24u8 {
+            let at = f.at_sim(&scene, &day, h as f64);
+            let recorded = figures::place(&scene, &day, h);
+            assert_eq!(at.len(), recorded.len());
+            for (a, r) in at.iter().zip(&recorded) {
+                assert_eq!(
+                    (a.id, a.x, a.y, a.z),
+                    (r.id, r.x, r.y, r.z),
+                    "on the hour, as recorded"
+                );
+            }
+            let half = f.at_sim(&scene, &day, h as f64 + 0.5);
+            let later = if h < 23 {
+                figures::place(&scene, &day, h + 1)
+            } else {
+                figures::place(&scene, &next, 0)
+            };
+            for (a, m) in at.iter().zip(&half) {
+                assert_eq!(a.id, m.id);
+                if let Some(b) = later.iter().find(|b| b.id == a.id) {
+                    assert!((m.x - (a.x + b.x) / 2.0).abs() < 1e-3);
+                    assert!((m.z - (a.z + b.z) / 2.0).abs() < 1e-3);
+                    if (b.x - a.x).hypot(b.z - a.z) > 1.0 {
+                        moved += 1;
+                    }
+                }
+                assert!(m.y.is_finite());
+            }
+            assert_eq!(f.pieces(&half).len(), half.len());
+            // Drawn in the window, only on the land shown.
+            for p in f.at(&scene, &day, h as f64 + 0.5) {
+                let (a, b) = ground.shown;
+                let (x, z) = (p.x as f64 - ground.shift, p.z as f64 - ground.shift);
+                assert!(x >= a && x <= b && z >= a && z <= b);
+            }
+        }
+        assert!(moved > 0, "some animal walks somewhere in a day");
+    }
+
+    #[test]
+    fn only_chunks_that_changed_go_to_the_renderer_again() {
+        let g = crate::world::grow(spec(10));
+        let view = look::build(&g.scene, &g.day, g.hash);
+        let mut given = Given::default();
+        let n = view.chunks.len();
+        assert_eq!(given.changed(&view).len(), n, "everything at first");
+        given.land = view
+            .chunks
+            .iter()
+            .zip(&view.placed)
+            .map(|(c, p)| (c.heights.clone(), c.soil.clone(), p.clone()))
+            .collect();
+        assert!(given.changed(&view).is_empty(), "the same day again");
+        // One chunk in the middle loses a plant: it and the eight around it, which hold its
+        // plants too.
+        let side = (n as f64).sqrt() as usize;
+        let k = (side / 2) * side + side / 2;
+        let mut other = look::build(&g.scene, &g.day, g.hash);
+        let at = (0..n)
+            .min_by_key(|&j| (j as i64 - k as i64).abs() + 1000 * other.placed[j].is_empty() as i64)
+            .unwrap();
+        other.placed[at].pop();
+        let changed = given.changed(&other);
+        assert!(changed.contains(&at));
+        assert!(changed.len() <= 9 && changed.len() >= 4, "{changed:?}");
+        // Water rising in one chunk changes that chunk alone.
+        let mut wet = look::build(&g.scene, &g.day, g.hash);
+        wet.chunks[0].heights[1] += 0.1;
+        assert_eq!(given.changed(&wet), vec![0]);
+    }
+}

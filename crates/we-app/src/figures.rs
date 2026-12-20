@@ -726,44 +726,67 @@ pub fn place(scene: &Scene, day: &Day, hour: u8) -> Vec<Placed> {
     out
 }
 
+/// These animals as the view draws them: in the window's metres, without those standing on
+/// edge cells the view leaves out.
+pub fn onto(placed: &[Placed], ground: &crate::look::Ground) -> Vec<Placed> {
+    placed
+        .iter()
+        .filter_map(|p| {
+            let (x, z) = ground.onto(p.x, p.z)?;
+            Some(Placed { x, z, ..*p })
+        })
+        .collect()
+}
+
 /// The figures for these animals: one mesh part per form they take, one piece per animal.
 pub fn figures(placed: &[Placed]) -> Figures {
-    let mut out = Figures::default();
     let mut forms: Vec<Form> = placed.iter().map(|p| p.form).collect();
     forms.sort();
     forms.dedup();
+    let mut out = mesh(&mut forms);
+    for p in placed {
+        if let Ok(part) = forms.binary_search(&p.form) {
+            out.pieces.push(piece(p, part as u32));
+        }
+    }
+    out
+}
+
+/// One mesh part for each of these forms (sorted, without repeats), as many as the renderer
+/// holds; the rest are dropped from `forms`. No pieces yet.
+pub fn mesh(forms: &mut Vec<Form>) -> Figures {
+    let mut out = Figures::default();
     forms.truncate(FIGURE_PARTS as usize);
     for (i, &f) in forms.iter().enumerate() {
         shape(&mut out, i as u32, f);
     }
-    for p in placed {
-        let Ok(part) = forms.binary_search(&p.form) else {
-            continue;
-        };
-        let r = yaw(p.heading);
-        let s = p.height;
-        // Each animal's coat a shade lighter or darker than the next.
-        let shade = 0.9 + 0.2 * (hash(p.id as u64 ^ 0x5eed) % 1000) as f32 / 1000.0;
-        out.pieces.push(Piece {
-            transform: [
-                r[0][0] * s,
-                r[0][1] * s,
-                r[0][2] * s,
-                p.x,
-                r[1][0] * s,
-                r[1][1] * s,
-                r[1][2] * s,
-                p.y,
-                r[2][0] * s,
-                r[2][1] * s,
-                r[2][2] * s,
-                p.z,
-            ],
-            tint: [shade; 3],
-            joint: part as u32,
-        });
-    }
     out
+}
+
+/// One animal set down as mesh part `part`.
+pub fn piece(p: &Placed, part: u32) -> Piece {
+    let r = yaw(p.heading);
+    let s = p.height;
+    // Each animal's coat a shade lighter or darker than the next.
+    let shade = 0.9 + 0.2 * (hash(p.id as u64 ^ 0x5eed) % 1000) as f32 / 1000.0;
+    Piece {
+        transform: [
+            r[0][0] * s,
+            r[0][1] * s,
+            r[0][2] * s,
+            p.x,
+            r[1][0] * s,
+            r[1][1] * s,
+            r[1][2] * s,
+            p.y,
+            r[2][0] * s,
+            r[2][1] * s,
+            r[2][2] * s,
+            p.z,
+        ],
+        tint: [shade; 3],
+        joint: part,
+    }
 }
 
 #[cfg(test)]

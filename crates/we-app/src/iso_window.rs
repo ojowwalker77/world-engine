@@ -2,7 +2,11 @@
 //! macOS, the window itself on Windows). The picture keeps getting better while it holds still;
 //! once it no longer changes, no more frames are drawn until something moves.
 //!
-//! Drag to pan, scroll to zoom, Q/E to turn by an eighth, Esc to quit.
+//! The world runs while the window is open (see `live`): time moves the sun and the animals,
+//! and the days turn. While time runs the picture changes every frame.
+//!
+//! Drag to pan, scroll to zoom, Q/E to turn by an eighth, Space to stop or start time, 1 / 2 / 3
+//! for 1x, 4x, 16x, Esc to quit.
 
 #[cfg(not(target_os = "macos"))]
 use std::ffi::c_void;
@@ -16,7 +20,7 @@ use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::{Window, WindowId};
 
 use crate::iso::{self, Shot};
-use crate::world::Grown;
+use crate::live::Live;
 
 struct Open {
     // Dropped first: the renderer lets go of the surface before the layer and window go.
@@ -27,7 +31,9 @@ struct Open {
 }
 
 struct App {
-    grown: Grown,
+    live: Live,
+    /// When the clock was last moved on.
+    last: Instant,
     shot: Shot,
     open: Option<Open>,
     error: Option<String>,
@@ -94,7 +100,7 @@ impl App {
             _ => return Err("not a Win32 window".into()),
         };
         // SAFETY: the surface is held in `Open` next to the scene, which drops first.
-        let scene = unsafe { iso::open(&self.grown, &shot, surface) }?;
+        let scene = unsafe { self.live.open(&shot, surface) }?;
         Ok(Open {
             scene,
             #[cfg(target_os = "macos")]
@@ -105,12 +111,21 @@ impl App {
 
     fn draw(&mut self, el: &ActiveEventLoop) {
         let Some(o) = &mut self.open else { return };
+        // A long rest (paused, nothing moving) counts as no time.
+        let seconds = self.last.elapsed().as_secs_f64().min(0.1);
+        self.last = Instant::now();
+        if let Err(e) = self.live.update(&mut o.scene, seconds) {
+            self.error = Some(e);
+            el.exit();
+            return;
+        }
         o.scene.frame.time = self.started.elapsed().as_secs_f64();
         o.window.pre_present_notify();
         match o.scene.engine.render(&o.scene.frame) {
             Ok(still) => {
-                // Keep drawing until the light has settled; then rest until something moves.
-                if !still {
+                // Keep drawing while time runs or until the light has settled; then rest until
+                // something moves.
+                if !still || !self.live.clock.paused {
                     o.window.request_redraw();
                 }
             }
@@ -171,6 +186,17 @@ impl ApplicationHandler for App {
                     }
                     Key::Character("q") => 1,
                     Key::Character("e") => -1,
+                    Key::Named(NamedKey::Space) => {
+                        self.live.clock.key(" ");
+                        self.moved();
+                        return;
+                    }
+                    Key::Character(k) => {
+                        if self.live.clock.key(k) {
+                            self.moved();
+                        }
+                        return;
+                    }
                     _ => return,
                 };
                 if let Some(o) = &mut self.open {
@@ -246,10 +272,11 @@ impl ApplicationHandler for App {
 }
 
 /// Open the window and run until it is closed.
-pub fn run(grown: Grown, shot: Shot) -> Result<(), String> {
+pub fn run(live: Live, shot: Shot) -> Result<(), String> {
     let el = EventLoop::new().map_err(|e| e.to_string())?;
     let mut app = App {
-        grown,
+        live,
+        last: Instant::now(),
         shot,
         open: None,
         error: None,
