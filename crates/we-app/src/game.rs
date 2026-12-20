@@ -142,6 +142,18 @@ impl<H: Hours> Game<H> {
             .collect()
     }
 
+    /// Whether the session has already lived past run day `d`, hour `hour`: every hour up to
+    /// the clock is then in.
+    pub fn caught_up(&self, d: u32, hour: f64) -> bool {
+        let now = (d, hour.floor().clamp(0.0, 23.0) as u8);
+        self.waiting.as_ref().is_some_and(|h| (h.d, h.hour) > now)
+    }
+
+    /// The ask standing now, as the band last heard it.
+    pub fn standing(&self) -> Option<AskSpot> {
+        self.today.ask
+    }
+
     /// The band's day so far, for the figures (none before the landing).
     pub fn people(&self, d: u32) -> Option<Arc<PeopleDay>> {
         (d == self.today_d).then(|| self.shared.clone()).flatten()
