@@ -4,9 +4,10 @@
 
 [[vk::binding(9)]] RWStructuredBuffer<CacheCell> cache;
 
-static const uint RAYS = 4u;
+static const uint RAYS = 2u; // reduced from 4; 8-cell trilinear jitter + pixel accumulation keeps bounce smooth
+static const float CACHE_REACH = 36.0; // metres before falling back to cache/sky, avoids walking 400m of trees
 static const int BELOW_GROUND = 2; // layers under the middle of a column, for slopes
-static const float SETTLED = 256.0; // refreshes after which a cell rests, until the light changes
+static const float SETTLED = 48.0; // refreshes after which a cell rests, until the light changes
 static const float LEARNING = 24.0; // the most that counts near the edge of the window, where the neighbours are missing
 static const float EDGE = 48.0; // metres
 
@@ -22,14 +23,17 @@ void gather(inout CacheCell cell, float3 light, float3 direction) {
 
 // entry: cacheMain compute rays
 [shader("compute")]
-[numthreads(4, 4, 4)]
+[numthreads(8, 1, 8)]
 void cacheMain(uint3 id : SV_DispatchThreadID) {
   let frame = view.frame;
   // Interleave the slices, so neighbouring cells refresh at different times.
   let slot = int3(uint3(id.x, id.y * CACHE_SLICES + (id.x + id.z * 3u + frame) % CACHE_SLICES, id.z));
+  if (slot.y >= CACHE_LAYERS) { return; }
   let column = unwrap(slot.xz, int2(view.cacheCorner), CACHE_SIDE);
   let middle = (float2(column) + 0.5) * CACHE_CELL;
-  let most = select(windowEdge(middle) < EDGE, LEARNING, SETTLED);
+  let edgeDist = windowEdge(middle);
+  if (edgeDist < 0.0) { return; }
+  let most = select(edgeDist < EDGE, LEARNING, SETTLED);
 
   // The layers follow the ground up and down, so mountains need no taller cache than plains.
   let floorLayer = int(floor(groundHeight(middle) / CACHE_CELL)) - BELOW_GROUND;
@@ -53,7 +57,7 @@ void cacheMain(uint3 id : SV_DispatchThreadID) {
   fresh.sun = visibility(p, sunSample(random2()), FAR);
   for (var i = 0u; i < RAYS; i++) {
     let direction = sphereDirection(float2((float(i) + random()) / float(RAYS), random()));
-    gather(fresh, incoming(p, direction, FAR) / float(RAYS), direction);
+    gather(fresh, incoming(p, direction, CACHE_REACH) / float(RAYS), direction);
   }
   let odds = lanternOdds(p);
   if (random() < odds) {

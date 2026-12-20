@@ -14,6 +14,9 @@ use crate::world::Grown;
 pub struct Shot {
     pub width: u32,
     pub height: u32,
+    /// Internal render resolution (0 means match `width`/`height`).
+    pub render_width: u32,
+    pub render_height: u32,
     /// Local sun time.
     pub hour: f64,
     /// One of the renderer's eight headings.
@@ -137,44 +140,116 @@ pub unsafe fn open(
 ) -> Result<Scene, String> {
     let start = Instant::now();
     let err = |e: we_iso::Error| e.to_string();
-    let mut engine = unsafe { Engine::new(window, shot.width, shot.height) }.map_err(err)?;
+    let (render_w, render_h) = if shot.render_width > 0 && shot.render_height > 0 {
+        (shot.render_width, shot.render_height)
+    } else {
+        (shot.width, shot.height)
+    };
+    let mut engine =
+        unsafe { Engine::new_scaled(window, shot.width, shot.height, render_w, render_h) }
+            .map_err(err)?;
     eprintln!(
-        "renderer on {} (hardware rays {})",
-        engine.device, engine.hardware_rays
+        "renderer on {} (hardware rays {}, render {}x{}, output {}x{})",
+        engine.device, engine.hardware_rays, render_w, render_h, shot.width, shot.height
     );
 
+    // Build the view and paint its 8 soils (TreeGen ground, snow or ice) in parallel.
+    we_iso::set_threads_per_plant(1);
     let mut view = look::build(&grown.scene, &grown.day, grown.hash);
-    let soils = view
-        .soils
-        .iter()
-        .map(|p| match *p {
-            SoilPaint::Ground(preset, earth) => Soil::paint(preset, earth, SOIL_TEXELS),
-            SoilPaint::Snow => Ok(snow(SOIL_TEXELS)),
-            SoilPaint::Ice => Ok(ice(SOIL_TEXELS)),
-        })
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(err)?;
+    let soils: Vec<Soil> = std::thread::scope(|s| {
+        let handles: Vec<_> = view
+            .soils
+            .iter()
+            .copied()
+            .map(|p| {
+                s.spawn(move || match p {
+                    SoilPaint::Ground(preset, earth) => Soil::paint(preset, earth, SOIL_TEXELS),
+                    SoilPaint::Snow => Ok(snow(SOIL_TEXELS)),
+                    SoilPaint::Ice => Ok(ice(SOIL_TEXELS)),
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| h.join().expect("soil thread panicked"))
+            .collect::<Result<Vec<_>, _>>()
+    })
+    .map_err(err)?;
     engine.world(&soils, &Water::default()).map_err(err)?;
+    drop(soils);
     timed("soils painted", start, ());
 
-    let mut models = Vec::new();
-    let mut look_species = Vec::new();
-    for &l in &view.looks {
-        let name = look::treegen_species(l.kind).expect("looks only for kinds with a model");
-        let model = Model::plant(name, &look::recipe(l)).map_err(err)?;
-        let small = l.kind.traits().layer != Layer::Canopy;
-        look_species.push(engine.species(name, &model, false, small).map_err(err)?);
-        models.push(model);
+    // Grow plant looks and turfs across 4 worker threads and hand each finished model to the
+    // renderer right away so Baker runs concurrently and models are dropped immediately (low RAM).
+    enum Job {
+        Plant(usize, look::Look),
+        Turf(usize, u8),
     }
-    let mut turf_species = Vec::new();
-    for &t in &view.turfs {
-        let model = Model::turf("meadow", t as f64, TURF_DRYNESS[t as usize]).map_err(err)?;
-        turf_species.push(engine.species("turf", &model, true, true).map_err(err)?);
-        models.push(model);
-    }
+    let mut jobs: Vec<Job> = view
+        .looks
+        .iter()
+        .enumerate()
+        .map(|(i, &l)| Job::Plant(i, l))
+        .chain(view.turfs.iter().enumerate().map(|(i, &t)| Job::Turf(i, t)))
+        .collect();
+    let mut look_species = vec![0u32; view.looks.len()];
+    let mut turf_species = vec![0u32; view.turfs.len()];
+    let workers = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .clamp(1, 4);
+    let queue = std::sync::Mutex::new(std::mem::take(&mut jobs));
+    let (tx, rx) = std::sync::mpsc::sync_channel::<Result<(Job, Model), we_iso::Error>>(workers);
+    std::thread::scope(|s| -> Result<(), String> {
+        for _ in 0..workers {
+            let queue = &queue;
+            let tx = tx.clone();
+            s.spawn(move || {
+                loop {
+                    let job = {
+                        let mut q = queue.lock().unwrap();
+                        q.pop()
+                    };
+                    let Some(job) = job else { break };
+                    let res = match job {
+                        Job::Plant(_, l) => {
+                            let name = look::treegen_species(l.kind)
+                                .expect("looks only for kinds with a model");
+                            Model::plant(name, &look::recipe(l))
+                        }
+                        Job::Turf(_, t) => {
+                            Model::turf("meadow", t as f64, TURF_DRYNESS[t as usize])
+                        }
+                    };
+                    if tx.send(res.map(|m| (job, m))).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+        drop(tx);
+        for item in rx {
+            let (job, model) = item.map_err(err)?;
+            match job {
+                Job::Plant(i, l) => {
+                    let name =
+                        look::treegen_species(l.kind).expect("looks only for kinds with a model");
+                    let small = l.kind.traits().layer != Layer::Canopy;
+                    look_species[i] = engine.species(name, &model, false, small).map_err(err)?;
+                }
+                Job::Turf(i, _) => {
+                    turf_species[i] = engine.species("turf", &model, true, true).map_err(err)?;
+                }
+            }
+            // `engine.species` copied the mesh/maps; drop `model` now to keep peak RAM low.
+            drop(model);
+        }
+        Ok(())
+    })?;
+    we_iso::set_threads_per_plant(0);
     for &s in look_species.iter().chain(&turf_species) {
         while !engine.species_ready(s).map_err(err)? {
-            std::thread::sleep(std::time::Duration::from_millis(20));
+            std::thread::sleep(std::time::Duration::from_millis(10));
         }
     }
     timed(
@@ -186,7 +261,6 @@ pub unsafe fn open(
         start,
         (),
     );
-    drop(models);
 
     view.plant(&look_species, &turf_species);
     let plants: usize = view.chunks.iter().map(|c| c.plants.len()).sum();

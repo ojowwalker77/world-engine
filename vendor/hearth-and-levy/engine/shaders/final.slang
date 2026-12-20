@@ -1,10 +1,13 @@
 // Shows the finished image. The path tracer works on whole pixels of the world, but the camera glides
-// between them, so the image is moved by the part of a pixel that is left.
+// between them, so the image is moved by the part of a pixel that is left. When the output is larger
+// than the internal render resolution, temporal upscaling (Catmull-Rom + exact reprojection + YCoCg
+// variance clipping) keeps edges smooth while panning and zooming.
 #include "view.slang"
 
 [[vk::binding(0)]] ConstantBuffer<View> view;
 [[vk::binding(1)]] Texture2D<float4> image;
 [[vk::binding(2)]] SamplerState linearClamp;
+[[vk::binding(3)]] Texture2D<float4> history;
 
 [vk::constant_id(0)] const float EDGE = 2.0; // spare pixels around the image
 
@@ -16,10 +19,7 @@ float4 finalVertex(uint index : SV_VertexID) : SV_Position {
 
 // A Catmull-Rom curve through four by four pixels, read with five filtered taps. It keeps edges sharp
 // where plain filtering would blur them, and leaves an image alone that does not move at all.
-// entry: finalFragment fragment
-[shader("fragment")]
-float4 finalFragment(float4 position : SV_Position) : SV_Target {
-  let place = position.xy + EDGE + view.shift * float2(1.0, -1.0);
+float3 catmullRom(Texture2D<float4> tex, float2 place) {
   let middle = floor(place - 0.5) + 0.5;
   let f = place - middle;
   let w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
@@ -28,14 +28,85 @@ float4 finalFragment(float4 position : SV_Position) : SV_Target {
   let w3 = f * f * (-0.5 + 0.5 * f);
   let both = w1 + w2;
   float2 size;
-  image.GetDimensions(size.x, size.y);
+  tex.GetDimensions(size.x, size.y);
   let low = (middle - 1.0) / size;
   let mid = (middle + w2 / both) / size;
   let high = (middle + 2.0) / size;
-  let sum = float4(image.SampleLevel(linearClamp, mid, 0.0).rgb, 1.0) * both.x * both.y
-    + float4(image.SampleLevel(linearClamp, float2(low.x, mid.y), 0.0).rgb, 1.0) * w0.x * both.y
-    + float4(image.SampleLevel(linearClamp, float2(high.x, mid.y), 0.0).rgb, 1.0) * w3.x * both.y
-    + float4(image.SampleLevel(linearClamp, float2(mid.x, low.y), 0.0).rgb, 1.0) * both.x * w0.y
-    + float4(image.SampleLevel(linearClamp, float2(mid.x, high.y), 0.0).rgb, 1.0) * both.x * w3.y;
-  return float4(sum.rgb / sum.a, 1.0);
+  let sum = float4(tex.SampleLevel(linearClamp, mid, 0.0).rgb, 1.0) * both.x * both.y
+    + float4(tex.SampleLevel(linearClamp, float2(low.x, mid.y), 0.0).rgb, 1.0) * w0.x * both.y
+    + float4(tex.SampleLevel(linearClamp, float2(high.x, mid.y), 0.0).rgb, 1.0) * w3.x * both.y
+    + float4(tex.SampleLevel(linearClamp, float2(mid.x, low.y), 0.0).rgb, 1.0) * both.x * w0.y
+    + float4(tex.SampleLevel(linearClamp, float2(mid.x, high.y), 0.0).rgb, 1.0) * both.x * w3.y;
+  return max(sum.rgb / sum.a, float3(0.0));
+}
+
+float3 rgbToYCoCg(float3 c) {
+  return float3(
+    0.25 * c.r + 0.5 * c.g + 0.25 * c.b,
+    0.5 * c.r - 0.5 * c.b,
+    -0.25 * c.r + 0.5 * c.g - 0.25 * c.b
+  );
+}
+
+float3 yCoCgToRgb(float3 c) {
+  return float3(
+    c.x + c.y - c.z,
+    c.x + c.z,
+    c.x - c.y - c.z
+  );
+}
+
+// entry: finalFragment fragment
+[shader("fragment")]
+float4 finalFragment(float4 position : SV_Position) : SV_Target {
+  // 1:1 path: exact Catmull-Rom shift, no extra history overhead.
+  if (all(view.outputSize == view.renderSize)) {
+    let place = position.xy + EDGE + view.shift * float2(1.0, -1.0);
+    return float4(catmullRom(image, place), 1.0);
+  }
+
+  let scale = view.renderSize / view.outputSize;
+  let internalXY = position.xy * scale;
+  let place = internalXY + EDGE + view.shift * float2(1.0, -1.0);
+  let curr = saturate(catmullRom(image, place));
+  if (view.taauReset != 0u) { return float4(curr, 1.0); }
+
+  // Exact orthographic reprojection in output pixel space.
+  let flip = float2(1.0, -1.0);
+  let worldPx = (view.origin + view.shift) + (internalXY - view.renderSize * 0.5) * flip;
+  let ratio = view.previousPixelsPerMetre / view.pixelsPerMetre;
+  let prevInternalXY = (worldPx * ratio - (view.previousOrigin + view.previousShift)) * flip + view.renderSize * 0.5;
+  let prevOutXY = prevInternalXY / scale;
+  if (any(prevOutXY < float2(0.5)) || any(prevOutXY >= view.outputSize - 0.5)) {
+    return float4(curr, 1.0);
+  }
+
+  // 5-tap cross YCoCg variance clamp prevents ghosting while smoothing edges across motion.
+  let center = int2(floor(place));
+  int2 imgSize;
+  image.GetDimensions(imgSize.x, imgSize.y);
+  let hiIdx = imgSize - 1;
+  let c0 = rgbToYCoCg(image[clamp(center, int2(0), hiIdx)].rgb);
+  let c1 = rgbToYCoCg(image[clamp(center + int2(1, 0), int2(0), hiIdx)].rgb);
+  let c2 = rgbToYCoCg(image[clamp(center + int2(-1, 0), int2(0), hiIdx)].rgb);
+  let c3 = rgbToYCoCg(image[clamp(center + int2(0, 1), int2(0), hiIdx)].rgb);
+  let c4 = rgbToYCoCg(image[clamp(center + int2(0, -1), int2(0), hiIdx)].rgb);
+  let m1 = (c0 + c1 + c2 + c3 + c4) * 0.2;
+  let m2 = (c0 * c0 + c1 * c1 + c2 * c2 + c3 * c3 + c4 * c4) * 0.2;
+  let sigma = sqrt(max(m2 - m1 * m1, float3(0.0)));
+  let moved = any(view.origin != view.previousOrigin) || any(view.shift != view.previousShift) || isZooming();
+  let gamma = select(isZooming(), 1.0, select(moved, 1.35, 1.5));
+  let lo = m1 - gamma * sigma;
+  let hi = m1 + gamma * sigma;
+
+  // Panning shifts by exact integer output pixels on 2x displays so bilinear is lossless;
+  // use Catmull-Rom during zooming to keep scaled history sharp.
+  let prev = select(
+    isZooming(),
+    saturate(catmullRom(history, prevOutXY)),
+    saturate(history.SampleLevel(linearClamp, prevOutXY / view.outputSize, 0.0).rgb)
+  );
+  let prevClipped = saturate(yCoCgToRgb(clamp(rgbToYCoCg(prev), lo, hi)));
+  let alpha = select(isZooming(), 0.30, select(moved, 0.16, 0.22));
+  return float4(lerp(prevClipped, curr, alpha), 1.0);
 }

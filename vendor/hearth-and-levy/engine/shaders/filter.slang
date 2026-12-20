@@ -16,7 +16,7 @@ void filterMain(uint3 id : SV_DispatchThreadID) {
   let pixel = int2(id.xy);
   if (!onScreen(pixel)) { return; }
   let centre = irradianceIn[pixel];
-  if (centre.a >= ENOUGH_SAMPLES) {
+  if (centre.a <= 0.0 || centre.a >= ENOUGH_SAMPLES) {
     irradianceOut[pixel] = centre;
     return;
   }
@@ -25,11 +25,12 @@ void filterMain(uint3 id : SV_DispatchThreadID) {
   let tolerance = 4.0 / sqrt(centre.a + 1.0) * (brightness + 0.3);
   let slope = 0.15 + 2.0 * float(SPACING) / view.pixelsPerMetre;
 
-  let kernel = float3(0.375, 0.25, 0.0625);
+  // 3x3 A-Trous kernel (9 taps instead of 25) keeps edge-aware smoothing while cutting bandwidth ~2.7x.
+  let kernel = float2(0.5, 0.25);
   var sum = float3(0.0);
   var total = 0.0;
-  for (var y = -2; y <= 2; y++) {
-    for (var x = -2; x <= 2; x++) {
+  for (var y = -1; y <= 1; y++) {
+    for (var x = -1; x <= 1; x++) {
       let q = pixel + int2(x, y) * SPACING;
       if (!onScreen(q)) { continue; }
       let other = irradianceIn[q];

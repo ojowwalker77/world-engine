@@ -37,7 +37,7 @@ int reachOf(uint bits, uint shift, bool isBlock) {
 }
 
 // Walks one brick between two distances. Empty voxels know how much open space lies ahead.
-Hit traceBrick(uint index, BrickPart part, float3 origin, float3 direction, float near, float far) {
+Hit traceBrick(uint index, BrickPart part, float3 origin, float3 direction, float near, float far, bool anyHit) {
   let c = part.cosine;
   let s = part.sine;
   let offset = origin - part.corner;
@@ -70,7 +70,7 @@ Hit traceBrick(uint index, BrickPart part, float3 origin, float3 direction, floa
   var transmittance = 1.0;
   var voxel = clamp(int3(floor(start + ray * t)), low, high - 1);
   var axis = float3(0.0); // the faces crossed last, pointing along the ray
-  for (var i = 0; i < 200 && t < end; i++) {
+  for (var i = 0; i < 200; i++) {
     let block = voxel >> uint3(3u);
     let entry = directories[directory + uint(block.x + size.x * (block.y + size.y * block.z))];
     var corner = (block + cornerNear) * BLOCK;
@@ -81,16 +81,22 @@ Hit traceBrick(uint index, BrickPart part, float3 origin, float3 direction, floa
       let texel = voxels[blockPlace(entry) + (voxel & int3(BLOCK - 1))].x;
       let opacity = texel >> 24u;
       corner = voxel + cornerNear;
-      reach = select(opacity > 0u, 1, reachOf(texel, shift, false));
-      transmittance *= 1.0 - float(opacity) / 255.0;
-      if (transmittance < luck) {
-        let faces = dot(uint3(axis + 1.0), uint3(1u, 4u, 16u));
-        return Hit(t, texel, (index << 6u) | faces);
+      if (opacity > 0u) {
+        reach = 1;
+        transmittance *= 1.0 - float(opacity) / 255.0;
+        if (transmittance < luck) {
+          if (anyHit) { return Hit(t, 0u, 0u); }
+          let faces = dot(uint3(axis + 1.0), uint3(1u, 4u, 16u));
+          return Hit(t, texel, (index << 6u) | faces);
+        }
+      } else {
+        reach = reachOf(texel, shift, false);
       }
     }
     let edge = float3(corner + towards * reach);
     let exits = (edge - start) * inverse;
     t = max(t, min(exits.x, min(exits.y, exits.z)));
+    if (t >= end) { break; }
     axis = select(exits <= float3(t), forward, float3(0.0));
     voxel = clamp(int3(floor(start + ray * t + axis * 1e-3)), low, high - 1);
   }
@@ -161,7 +167,7 @@ Hit traceRay(float3 origin, float3 along, float limit, bool anyHit) {
         let part = brickParts[index];
         // The tallest come first. Once the ray passes over one, it passes over the rest.
         if (STOP_ABOVE && lowest > part.corner.y + float(unpackBlocks(part.high).y) * part.voxelMetres) { break; }
-        let found = traceBrick(index, part, origin, direction, t, nearest);
+        let found = traceBrick(index, part, origin, direction, t, nearest, anyHit);
         if (found.distance >= 0.0) {
           if (anyHit) { return found; }
           hit = found;

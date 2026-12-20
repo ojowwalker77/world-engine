@@ -12,7 +12,7 @@ class Engine {
   explicit Engine(const iso_engine_desc& desc);
   ~Engine();
 
-  void resize(uint32_t width, uint32_t height);
+  void resize(uint32_t width, uint32_t height, uint32_t render_width, uint32_t render_height);
   void createWorld(const iso_world_desc& desc);
 
   uint32_t addSpecies(const iso_species_desc& desc);  // the only one that other threads may call
@@ -24,7 +24,8 @@ class Engine {
   std::vector<uint8_t> pixels();
 
   Vec3 pick(const iso_camera& camera, double x, double y);
-  Vec3 snap(const iso_camera& camera) const { return iso::snap(camera, height_); }
+  // Snap camera in internal render pixels so history survives panning.
+  Vec3 snap(const iso_camera& camera) const { return iso::snap(camera, render_height_); }
   bool isHidden(const iso_camera& camera, Vec3 feet);
   void describe(iso_engine_info& info) const;
   void measure(iso_stats& stats) const;
@@ -52,6 +53,7 @@ class Engine {
   Frames frames_;
   std::unique_ptr<Screen> screen_;
   uint32_t width_, height_;
+  uint32_t render_width_, render_height_;
   std::unique_ptr<Land> land_;
   std::unique_ptr<Renderer> renderer_;
   std::unique_ptr<Baker> baker_;

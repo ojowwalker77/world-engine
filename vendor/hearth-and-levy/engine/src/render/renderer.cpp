@@ -10,12 +10,16 @@ using namespace gpu;
 
 namespace {
 
-constexpr uint32_t guard = 48;       // pixels lit beyond each edge, so panning reveals finished light
+// Reduced from 48 to 18 (16 px beyond t.shown, matching the 4-pass filter's max radius)
+// to cut per-pixel ray tracing, rasterisation and VRAM without border artefacts.
+constexpr uint32_t guard = 18;       // pixels lit beyond each edge, so panning reveals finished light
 constexpr uint32_t edge = 2;         // pixels around the image that is shown, for the curve in final.slang
 constexpr double zoom_history = 10;  // frames a pixel may lean on while the image changes its scale
 constexpr double overhang = 12;      // metres a plant may reach beyond its chunk
 constexpr double fire_reach = 5.5;   // metres
 constexpr uint32_t ground_corners = CHUNK_TEXELS * CHUNK_TEXELS * 6;
+constexpr uint32_t ground_half_corners = (CHUNK_TEXELS / 2) * (CHUNK_TEXELS / 2) * 6;
+constexpr double terrain_half_ppm = 8.0;  // below this pixels/m, half-density terrain is < 2.7 px/quad
 constexpr uint32_t slots = WINDOW_CHUNKS * WINDOW_CHUNKS;
 
 constexpr VkFormat byte_format = VK_FORMAT_R8G8B8A8_UNORM;
@@ -58,6 +62,8 @@ Renderer::Renderer(Device& device, Frames& frames, Land& land)
       land_(land),
       cull_(device, cullMain_spirv),
       terrain_(device, terrainVertex_spirv, terrainFragment_spirv, surfaces(VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST)),
+      terrain_half_(device, terrainVertex_spirv, terrainFragment_spirv, surfaces(VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST),
+                    {{0, 2u}}),
       cards_(device, cardVertex_spirv, cardFragment_spirv, surfaces(VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP)),
       bridge_(device, bridgeMain_spirv),
       cache_(device, device.has_rays ? cacheMainHardware_spirv : Code(cacheMain_spirv), {{0, VK_TRUE}}),
@@ -86,9 +92,15 @@ Renderer::Renderer(Device& device, Frames& frames, Land& land)
 }
 
 // Screen-sized textures. History comes in pairs: one to read, one to write.
-void Renderer::resize(uint32_t width, uint32_t height) {
-  width_ = width + 2 * guard;
-  height_ = height + 2 * guard;
+void Renderer::resize(uint32_t render_width, uint32_t render_height, uint32_t output_width, uint32_t output_height) {
+  render_width_ = render_width;
+  render_height_ = render_height;
+  output_width_ = output_width;
+  output_height_ = output_height;
+  width_ = render_width + 2 * guard;
+  height_ = render_height + 2 * guard;
+  picture_idx_ = 0;
+  taau_reset_ = true;
   previous_.reset();
   constexpr auto drawn = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, written = VK_IMAGE_USAGE_STORAGE_BIT;
   const auto image = [&](VkFormat format, VkImageUsageFlags usage, uint32_t w, uint32_t h) {
@@ -101,6 +113,7 @@ void Renderer::resize(uint32_t width, uint32_t height) {
     const uint32_t w = land_.has_water ? width_ : 1, h = land_.has_water ? height_ : 1;
     return std::array{image(half_format, written, w, h), image(half_format, written, w, h)};
   };
+  const bool scaled = output_width != render_width || output_height != render_height;
   targets_ = {};
   Targets& t = targets_;
   t.albedo = image(byte_format, drawn, width_, height_);
@@ -108,8 +121,9 @@ void Renderer::resize(uint32_t width, uint32_t height) {
   t.depth = image(VK_FORMAT_D32_SFLOAT, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, width_, height_);
   t.sunlight = image(VK_FORMAT_R32G32_SFLOAT, written, width_, height_);
   t.soft = image(half_format, drawn, width_ / 2, height_ / 2);
-  t.shown = image(shown_format, drawn, width + 2 * edge, height + 2 * edge);
-  t.picture = image(byte_format, drawn, width, height);
+  t.shown = image(shown_format, drawn, render_width + 2 * edge, render_height + 2 * edge);
+  t.picture = {image(byte_format, drawn, output_width, output_height),
+               image(byte_format, drawn, scaled ? output_width : 1, scaled ? output_height : 1)};
   t.irradiance = pair(half_format);
   t.light = pair(VK_FORMAT_R32G32B32A32_SFLOAT);
   t.mean_albedo = pair(half_format);
@@ -119,8 +133,8 @@ void Renderer::resize(uint32_t width, uint32_t height) {
   t.water = waterPair();
   t.queue = device_.buffer((QUEUE_PIXELS + VkDeviceSize(width_) * height_) * 4);
 
-  std::vector<const Image*> all{&t.albedo, &t.normal, &t.depth, &t.sunlight, &t.soft, &t.shown, &t.picture};
-  for (const auto* both : {&t.irradiance, &t.light, &t.mean_albedo, &t.carried, &t.bed, &t.mirror, &t.water})
+  std::vector<const Image*> all{&t.albedo, &t.normal, &t.depth, &t.sunlight, &t.soft, &t.shown};
+  for (const auto* both : {&t.picture, &t.irradiance, &t.light, &t.mean_albedo, &t.carried, &t.bed, &t.mirror, &t.water})
     for (const Image& one : *both) all.push_back(&one);
   frames_.commands().ready(all);
 }
@@ -159,9 +173,10 @@ void Renderer::render(const Projection& camera, const Scene& scene,
   if (!scene.is_finished) {
     cull(commands);
     frames_.mark("cull");
-    rasterise(commands);
+    rasterise(commands, camera.pixels_per_metre);
     frames_.mark("rasterise");
-    trace(commands);
+    const bool run_filter = scene.cut_moved || scene.min_samples < 97.0;
+    trace(commands, run_filter);
     previous_ = camera;
     frame_++;
   }
@@ -183,6 +198,7 @@ void Renderer::render(const Projection& camera, const Scene& scene,
     frames_.mark("crowd");
   }
   present(commands, scene);
+  taau_reset_ = false;
   frames_.mark("present");
 }
 
@@ -206,6 +222,10 @@ View Renderer::viewOf(const Projection& camera, const Projection& past, const Sc
   view.origin = narrow(camera.origin);
   view.previousOrigin = narrow(past.origin);
   view.shift = narrow(camera.shift);
+  view.previousShift = narrow(past.shift);
+  view.renderSize = {float(render_width_), float(render_height_)};
+  view.outputSize = {float(output_width_), float(output_height_)};
+  view.taauReset = (taau_reset_ || starts_over) ? 1u : 0u;
   view.size = {float(width_), float(height_)};
   view.jitter = {float(halton(turn, 2) - 0.5), float(halton(turn, 3) - 0.5)};
   view.sunDirection = narrow(scene.sky.direction);
@@ -308,7 +328,7 @@ void Renderer::cull(Commands& commands) {
   commands.copy(draw_, 0, seen_[frames_.turn()], 0, sizeof nothing);
 }
 
-void Renderer::rasterise(Commands& commands) {
+void Renderer::rasterise(Commands& commands, double pixels_per_metre) {
   const Bounds bounds{view(),
                       land_.info,
                       land_.heights,
@@ -323,18 +343,20 @@ void Renderer::rasterise(Commands& commands) {
   commands.use(cards_, bounds);
   vkCmdDrawIndirect(commands.handle, draw_.handle, 0, 1, 0);
   land_.props.draw(commands, view());
-  commands.use(terrain_, bounds);
+  const bool half_grid = pixels_per_metre < terrain_half_ppm;
+  commands.use(half_grid ? terrain_half_ : terrain_, bounds);
+  const uint32_t corners = half_grid ? ground_half_corners : ground_corners;
   const auto [left, back] = land_.origin();
   for (const uint32_t slot : ground_) {
     const Chunk& chunk = *land_.chunks()[slot];
     const int place = (chunk.j - back) * int(WINDOW_CHUNKS) + chunk.i - left;
-    vkCmdDraw(commands.handle, ground_corners, 1, 0, uint32_t(place));
+    vkCmdDraw(commands.handle, corners, 1, 0, uint32_t(place));
   }
   commands.endDrawing();
   commands.sync();
 }
 
-void Renderer::trace(Commands& commands) {
+void Renderer::trace(Commands& commands, bool run_filter) {
   const Targets& t = targets_;
   const uint32_t now = frame_ % 2, before = 1 - now;
   const uint32_t across = (width_ + 7) / 8, down = (height_ + 7) / 8;
@@ -350,7 +372,7 @@ void Renderer::trace(Commands& commands) {
   commands.use(sun_, rays, Bounds{t.albedo, t.normal, t.depth, t.queue, t.sunlight});
   commands.dispatch(t.queue);
   commands.use(cache_, rays);
-  commands.dispatch(CACHE_SIDE / 4, (CACHE_LAYERS / CACHE_SLICES + 3) / 4, CACHE_SIDE / 4);
+  commands.dispatch(CACHE_SIDE / 8, CACHE_LAYERS / CACHE_SLICES, CACHE_SIDE / 8);
   commands.sync();
   frames_.mark("sun and cache");
   commands.use(light_, rays,
@@ -366,10 +388,12 @@ void Renderer::trace(Commands& commands) {
     commands.dispatch(across, down);
     frames_.mark("water");
   }
-  for (uint32_t i = 0; i < filters_.size(); i++) {
-    commands.use(filters_[i], {view(), t.irradiance[i % 2], t.normal, t.irradiance[1 - i % 2]});
-    commands.dispatch(across, down);
-    commands.sync();
+  if (run_filter) {
+    for (uint32_t i = 0; i < filters_.size(); i++) {
+      commands.use(filters_[i], {view(), t.irradiance[i % 2], t.normal, t.irradiance[1 - i % 2]});
+      commands.dispatch(across, down);
+      commands.sync();
+    }
   }
   frames_.mark("filter");
 }
@@ -385,8 +409,12 @@ void Renderer::perspective(Commands& commands, const Scene& scene, View view) {
   view.up = {-rise * x, run, -rise * z};
   view.toEye = {-run * x, -rise, -run * z};
   view.focus = {float(lens.eye[0]), float(lens.eye[1]), float(lens.eye[2])};
-  view.pixelsPerMetre = .5f * t.picture.desc.height / std::tan(.5f * lens.vertical_fov);
+  view.pixelsPerMetre = .5f * output_height_ / std::tan(.5f * lens.vertical_fov);
   view.shift = {};
+  view.previousShift = {};
+  view.renderSize = {float(render_width_), float(render_height_)};
+  view.outputSize = {float(output_width_), float(output_height_)};
+  view.taauReset = 1u;
   view.jitter = {};
   view_[frames_.turn()].map<View>()[0] = view;
   previous_.reset();
@@ -426,12 +454,17 @@ void Renderer::present(Commands& commands, const Scene& scene) {
 
 void Renderer::display(Commands& commands, const Scene& scene) {
   const Targets& t = targets_;
+  const bool scaled = output_width_ != render_width_ || output_height_ != render_height_;
+  const uint32_t dst = scaled ? (taau_reset_ ? 0u : 1u - picture_idx_) : 0u;
+  const uint32_t src = 1u - dst;
   commands.endDrawing();
   commands.sync();
-  fill(commands, t.picture, final_, Bounds{view(), t.shown, device_.samplers.clamp});
-  if (scene.overlay && scene.overlay->count) crowd_->overlay(*scene.overlay, t.picture.desc.width, t.picture.desc.height);
+  fill(commands, t.picture[dst], final_, Bounds{view(), t.shown, device_.samplers.clamp, t.picture[src]});
+  if (scene.overlay && scene.overlay->count)
+    crowd_->overlay(*scene.overlay, t.picture[dst].desc.width, t.picture[dst].desc.height);
   commands.endDrawing();
   commands.sync();
+  picture_idx_ = dst;
 }
 
 void Renderer::fill(Commands& commands, const Image& image, const Program& program, std::span<const Bound> bounds) {

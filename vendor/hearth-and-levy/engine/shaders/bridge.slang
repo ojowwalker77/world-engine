@@ -19,6 +19,7 @@
 static const float AWAY = -2.0;
 static const float CARRY = -1.0;
 static const uint SETTLED_INTERVAL = 4u; // frames between rays where the answer is settled
+static const uint SETTLED_INTERVAL_LATE = 8u; // after 32 samples, settled interiors need fewer rays
 static const float MIN_SAMPLES = 8.0; // before the carried visibility can be trusted
 static const float DISAGREEMENT = 0.08; // between neighbours, as a share of full sunlight
 static const uint SUN_GROUP = 256u; // threads per group in sun.slang
@@ -32,10 +33,15 @@ bool facesSun(int2 pixel) {
 
 bool onEdge(int2 pixel, int2 source, float samples) {
   if (samples < MIN_SAMPLES) { return true; }
-  let facing = facesSun(pixel);
   let visible = carried[source].x;
-  for (var i = 0; i < 9; i++) {
-    let offset = int2(i % 3, i / 3) - 1;
+  // A pixel firmly in full sun or deep shadow after >= 12 samples is not in a penumbra,
+  // even when an adjacent branch has different visibility.
+  if (samples >= 12.0 && (visible <= 0.02 || visible >= 0.98)) { return false; }
+  let facing = facesSun(pixel);
+  // 4-connected cross catches all shadow boundaries and silhouettes with half the texture reads.
+  const int2 cross[4] = { int2(1, 0), int2(-1, 0), int2(0, 1), int2(0, -1) };
+  for (var i = 0; i < 4; i++) {
+    let offset = cross[i];
     if (onScreen(pixel + offset) && facesSun(pixel + offset) != facing) { return true; }
     if (onScreen(source + offset) && abs(carried[source + offset].x - visible) > DISAGREEMENT) { return true; }
   }
@@ -59,8 +65,13 @@ void bridgeMain(uint3 id : SV_DispatchThreadID, uint thread : SV_GroupIndex) {
       let previous = select(onScreen(source), previousLight[source].a, 0.0);
       let samples = min(previous, historyLimitAt(pixel));
       if (samples < FINISHED) {
-        let due = (scramble(id.x + scramble(id.y)) + view.frame) % SETTLED_INTERVAL == 0u;
-        interval = select(onEdge(pixel, source, samples), 1u, select(due, SETTLED_INTERVAL, 0u));
+        let moved = any(view.origin != view.previousOrigin) || isZooming();
+        let edge = onEdge(pixel, source, samples);
+        let edgeStep = select((moved && samples >= 4.0) || samples >= 48.0, 2u, 1u);
+        let settledStep = select(samples >= 24.0 || moved, SETTLED_INTERVAL_LATE, SETTLED_INTERVAL);
+        let step = select(edge, edgeStep, settledStep);
+        let due = step == 1u || (scramble(id.x + scramble(id.y)) + view.frame) % step == 0u;
+        interval = select(due, step, 0u);
       }
       sunlightOut[pixel] = float2(CARRY, 1.0);
     } else {

@@ -19,7 +19,7 @@ for module in "$src"/*.slang; do
     for variant in "${variants[@]}"; do
       defines=()
       [[ "$variant" != "$function" ]] && defines=(-D HARDWARE_RAYS)
-      "$slangc" "$module" -entry "$function" -stage "$stage" "${defines[@]}" -target spirv -profile spirv_1_6 \
+      "$slangc" "$module" -entry "$function" -stage "$stage" ${defines[@]+"${defines[@]}"} -target spirv -profile spirv_1_6 \
         -fvk-use-entrypoint-name -matrix-layout-row-major -O3 -warnings-disable 41012 -I "$src" \
         -o "$out/$variant.spv" </dev/null &
     done

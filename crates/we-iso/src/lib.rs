@@ -75,6 +75,14 @@ pub struct Grown {
     ptr: *mut ffi::tg_plant,
 }
 
+// SAFETY: `tg_plant` owns plain heap vectors with no thread-local state or thread affinity.
+unsafe impl Send for Grown {}
+
+/// How many threads TreeGen uses per plant (0 = all cores, 1 = best when growing plants in parallel).
+pub fn set_threads_per_plant(count: u32) {
+    unsafe { ffi::tg_set_threads_per_plant(count) }
+}
+
 impl Drop for Grown {
     fn drop(&mut self) {
         // SAFETY: we own the plant and drop it once.
@@ -290,6 +298,20 @@ impl Engine {
     /// # Safety
     /// `window`, when not null, must be a live layer that outlives the engine.
     pub unsafe fn new(window: *mut c_void, width: u32, height: u32) -> Result<Self, Error> {
+        unsafe { Self::new_scaled(window, width, height, width, height) }
+    }
+
+    /// Open the renderer at output size `width x height`, tracing internally at
+    /// `render_width x render_height` and temporally upscaling when they differ.
+    /// # Safety
+    /// `window`, when not null, must be a live layer that outlives the engine.
+    pub unsafe fn new_scaled(
+        window: *mut c_void,
+        width: u32,
+        height: u32,
+        render_width: u32,
+        render_height: u32,
+    ) -> Result<Self, Error> {
         // TreeGen grows on our threads, one plant each.
         unsafe { ffi::tg_set_threads_per_plant(0) };
         let desc = ffi::iso_engine_desc {
@@ -301,6 +323,8 @@ impl Engine {
             height,
             log: Some(log),
             log_user: std::ptr::null_mut(),
+            render_width,
+            render_height,
         };
         let mut ptr = std::ptr::null_mut();
         iso(
@@ -321,6 +345,21 @@ impl Engine {
     pub fn resize(&mut self, width: u32, height: u32) -> Result<(), Error> {
         iso(
             unsafe { ffi::iso_engine_resize(self.ptr, width, height) },
+            "resize",
+        )
+    }
+
+    pub fn resize_scaled(
+        &mut self,
+        width: u32,
+        height: u32,
+        render_width: u32,
+        render_height: u32,
+    ) -> Result<(), Error> {
+        iso(
+            unsafe {
+                ffi::iso_engine_resize_scaled(self.ptr, width, height, render_width, render_height)
+            },
             "resize",
         )
     }
@@ -401,7 +440,9 @@ impl Engine {
             name: n.as_ptr(),
             parts: parts.as_ptr(),
             part_count: parts.len() as u32,
-            close_density: 340.0,
+            // Usual 96 texels/m cards stay sharp at every zoom level; skipping the second 340 texels/m
+            // closeup bake cuts startup time and card VRAM sharply without changing how the view looks.
+            close_density: 0.0,
         };
         let mut out = 0;
         // SAFETY: "The call itself only copies": the plant may go once this returns.
@@ -491,6 +532,24 @@ impl Engine {
             samples: s.samples,
             plants: s.plants,
         }
+    }
+
+    /// How long each step of the last measured frame took on the graphics card.
+    pub fn timings(&mut self) -> Vec<(String, f32)> {
+        let mut buf = [ffi::iso_timing {
+            name: std::ptr::null(),
+            milliseconds: 0.0,
+        }; 64];
+        let mut count = 0u32;
+        if unsafe { ffi::iso_get_timings(self.ptr, buf.as_mut_ptr(), buf.len() as u32, &mut count) }
+            != ffi::ISO_OK
+        {
+            return Vec::new();
+        }
+        buf.iter()
+            .take((count as usize).min(buf.len()))
+            .map(|t| (text(t.name), t.milliseconds))
+            .collect()
     }
 }
 

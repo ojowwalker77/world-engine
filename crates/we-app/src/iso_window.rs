@@ -33,10 +33,21 @@ struct App {
     error: Option<String>,
     dragging: bool,
     last_cursor: Option<(f64, f64)>,
+    drag_target: [f64; 3],
     started: Instant,
     frames: u32,
     since: Instant,
     gpu_ms: f32,
+}
+
+/// Internal render size for a window of physical size `phys` at `scale_factor`.
+/// On Retina/HiDPI displays, tracing at logical points (0.5x on 2x Retina) and temporally
+/// upscaling to the full physical drawable keeps frame times fast without losing sharpness.
+fn internal_size(phys_w: u32, phys_h: u32, scale_factor: f64) -> (u32, u32) {
+    let scale = scale_factor.max(1.0);
+    let rw = ((phys_w as f64 / scale).round() as u32).max(2) & !1;
+    let rh = ((phys_h as f64 / scale).round() as u32).max(2) & !1;
+    (rw.max(2).min(phys_w.max(2)), rh.max(2).min(phys_h.max(2)))
 }
 
 impl App {
@@ -49,9 +60,13 @@ impl App {
             ));
         let window = el.create_window(attrs).map_err(|e| e.to_string())?;
         let size = window.inner_size();
+        let (pw, ph) = (size.width.max(2), size.height.max(2));
+        let (rw, rh) = internal_size(pw, ph, window.scale_factor());
         let shot = Shot {
-            width: size.width.max(1),
-            height: size.height.max(1),
+            width: pw,
+            height: ph,
+            render_width: rw,
+            render_height: rh,
             ..self.shot
         };
         let handle = window.window_handle().map_err(|e| e.to_string())?.as_raw();
@@ -157,12 +172,14 @@ impl ApplicationHandler for App {
                 self.moved();
             }
             WindowEvent::Resized(size) => {
-                if let Some(o) = &mut self.open
-                    && let Err(e) = o.scene.engine.resize(size.width.max(1), size.height.max(1))
-                {
-                    self.error = Some(e.to_string());
-                    el.exit();
-                    return;
+                if let Some(o) = &mut self.open {
+                    let (pw, ph) = (size.width.max(2), size.height.max(2));
+                    let (rw, rh) = internal_size(pw, ph, o.window.scale_factor());
+                    if let Err(e) = o.scene.engine.resize_scaled(pw, ph, rw, rh) {
+                        self.error = Some(e.to_string());
+                        el.exit();
+                        return;
+                    }
                 }
                 self.moved();
             }
@@ -173,6 +190,11 @@ impl ApplicationHandler for App {
             } => {
                 self.dragging = state == ElementState::Pressed;
                 self.last_cursor = None;
+                if self.dragging
+                    && let Some(o) = &self.open
+                {
+                    self.drag_target = o.scene.frame.camera.target;
+                }
             }
             WindowEvent::CursorMoved { position, .. } => {
                 if !self.dragging {
@@ -190,8 +212,10 @@ impl ApplicationHandler for App {
                     let (s, co) = turn.sin_cos();
                     let rise = (std::f64::consts::SQRT_2 / 2.0).atan().sin();
                     let away = dy / rise;
-                    c.target[0] += -dx * co - away * s;
-                    c.target[2] += dx * s - away * co;
+                    // Accumulate unsnapped drag so slow sub-pixel moves don't get swallowed by snap().
+                    self.drag_target[0] += -dx * co - away * s;
+                    self.drag_target[2] += dx * s - away * co;
+                    c.target = self.drag_target;
                 }
                 self.last_cursor = Some((position.x, position.y));
                 self.moved();
@@ -223,6 +247,7 @@ pub fn run(grown: Grown, shot: Shot) -> Result<(), String> {
         error: None,
         dragging: false,
         last_cursor: None,
+        drag_target: [0.0; 3],
         started: Instant::now(),
         frames: 0,
         since: Instant::now(),
@@ -232,5 +257,18 @@ pub fn run(grown: Grown, shot: Shot) -> Result<(), String> {
     match app.error {
         Some(e) => Err(e),
         None => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::internal_size;
+
+    #[test]
+    fn internal_size_uses_logical_points_on_retina_and_full_size_at_1x() {
+        assert_eq!(internal_size(2880, 1800, 2.0), (1440, 900));
+        assert_eq!(internal_size(1440, 900, 1.0), (1440, 900));
+        assert_eq!(internal_size(2560, 1440, 2.0), (1280, 720));
+        assert_eq!(internal_size(1921, 1081, 1.5), (1280, 720));
     }
 }
