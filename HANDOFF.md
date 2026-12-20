@@ -58,8 +58,15 @@ People, camp and animals are placed by the existing `people_figures::place_peopl
 `people_figures::place_camp` and `figures::place`, so the soft view draws exactly what the sim
 recorded.
 
-Not built yet: the window in the soft look (the window still uses the path tracer), cards,
-cutscenes, the map, fire light at night.
+**Status of the graphics: a rough first try, not the look.** The director judged these stills
+not good enough and will redo the graphics himself. Treat `soft/` as a disposable starting point:
+keep what helps (the sim-data plumbing in `ground.rs`, the placement calls, the offscreen
+`still()` path for checking pictures in CI) and throw away the rest freely. Nothing else in the
+engine depends on it; it only runs behind `--soft` and `--soft-lineup`.
+
+Not built: the window in the soft look (the window still uses the path tracer), cards,
+cutscenes, the map, fire light at night. Work stopped here on 2026-12-20; nothing is half-done
+on the branch.
 
 ## Run it
 
@@ -83,6 +90,9 @@ CI's clippy is newer than most local ones (it flags `for i in 0..n` loops that o
 iterate with `enumerate()`.
 
 ## Next steps, in order
+
+The graphics steps below (1, 5, 6, 7) assume a new look; redo the soft view first if needed.
+Steps 2 to 4 (bubbles, deed cards in the sim, card feel) don't depend on how the world is drawn.
 
 1. **The soft window.** A winit + wgpu window that reuses `soft::render::Renderer` (it already
    draws into any target view). Run the world with `world::Growing` and the band with
