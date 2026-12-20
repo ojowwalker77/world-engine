@@ -52,6 +52,7 @@ mod people_fixture;
 mod pick;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod play;
+mod print;
 mod window;
 mod world;
 
@@ -63,6 +64,7 @@ use we_scene::people::AskKind;
 use world::WorldSpec;
 
 struct Args {
+    look: Option<print::Look>,
     world: WorldSpec,
     shot: Option<PathBuf>,
     width: u32,
@@ -89,6 +91,7 @@ struct Args {
 
 fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
     let mut a = Args {
+        look: None,
         world: WorldSpec::default(),
         shot: None,
         width: 1280,
@@ -175,6 +178,13 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
                 a.asks.push(parse_ask(&kind, &day, &hour)?);
             }
             "--panel" => a.panel = Some(PathBuf::from(value("--panel")?)),
+            "--look" => {
+                a.look = Some(match value("--look")?.as_str() {
+                    "diorama" => print::Look::Diorama,
+                    "atlas" => print::Look::Atlas,
+                    _ => return Err("choose diorama or atlas".into()),
+                })
+            }
             "--shot" => a.shot = Some(PathBuf::from(value("--shot")?)),
             "--sandbox" => a.world.sandbox = true,
             "--no-animals" => a.world.animals = false,
@@ -186,12 +196,15 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
             }
             "-h" | "--help" => {
                 return Err(
-                    "world [--seed N] [--land CELLS] [--sandbox] [--no-animals] [--days N] [--size WxH] [--zoom X] [--hour H] [--heading 0-7] [--frames N] [--plain] [--follow] [--people-fixture] [--people-lineup] [--brain people.bin [--ask wood|food|roof|sow DAY HOUR]] [--panel state.txt] [--shot out.png] [--clip DIR [--every HOURS] [--hours HOURS] [--speed 1|4|16]]"
+                    "world [--seed N] [--land CELLS] [--sandbox] [--no-animals] [--days N] [--size WxH] [--zoom X] [--hour H] [--heading 0-7] [--frames N] [--plain] [--follow] [--people-fixture] [--people-lineup] [--brain people.bin [--ask wood|food|roof|sow DAY HOUR]] [--panel state.txt] [--shot out.png [--look diorama|atlas]] [--clip DIR [--every HOURS] [--hours HOURS] [--speed 1|4|16]]"
                         .into(),
                 );
             }
             other => return Err(format!("unknown argument {other}")),
         }
+    }
+    if a.look.is_some() && (a.shot.is_none() || a.plain || a.clip.is_some()) {
+        return Err("--look needs an iso still with --shot".into());
     }
     Ok(a)
 }
@@ -384,12 +397,16 @@ fn run(args: Args) -> Result<(), String> {
         eprintln!("stems per hectare: {}", per_ha.join(", "));
         let shot = shot(&args);
         let path = args.shot.as_ref().expect("the window is handled above");
-        let mut rgba = iso::still(&grown, &shot)?;
+        let mut rgba = iso::still(&grown, &shot, args.look)?;
         if let Some(state) = panel_state(&args, grown.day.day)? {
             lay_panel(&args, &state, &mut rgba);
         }
         write_png(path, args.width, args.height, &rgba)?;
-        eprintln!("wrote {}", path.display());
+        eprintln!(
+            "wrote {} in {:.2} s",
+            path.display(),
+            t.elapsed().as_secs_f32()
+        );
         return Ok(());
     }
 
@@ -424,5 +441,29 @@ fn main() -> ExitCode {
             eprintln!("{e}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod still_tests {
+    use super::*;
+
+    #[test]
+    fn looks_are_opt_in_and_only_for_iso_stills() {
+        let args = |line: &str| parse(line.split_whitespace().map(str::to_owned));
+        assert!(args("--shot view.png").unwrap().look.is_none());
+        for name in ["diorama", "atlas"] {
+            let flag = format!("--look {name}");
+            assert!(
+                args(&format!("--shot view.png {flag}"))
+                    .unwrap()
+                    .look
+                    .is_some()
+            );
+            assert!(args(&flag).is_err());
+            assert!(args(&format!("--plain --shot view.png {flag}")).is_err());
+            assert!(args(&format!("--clip frames {flag}")).is_err());
+        }
+        assert!(args("--shot view.png --look unknown").is_err());
     }
 }

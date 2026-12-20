@@ -9,6 +9,7 @@ use we_world::life::plants::Layer;
 use crate::figures;
 use crate::look::{self, SoilPaint, TURF_DRYNESS};
 use crate::people_figures;
+use crate::print::Look;
 use crate::world::Grown;
 
 /// How to look at the land.
@@ -313,6 +314,7 @@ fn timed<T>(what: &str, start: Instant, r: T) -> T {
 /// # Safety
 /// `window`, when not null, must be a live CAMetalLayer that outlives the returned scene.
 pub unsafe fn open(
+    style: Option<Look>,
     grown: &Grown,
     shot: &Shot,
     window: *mut std::ffi::c_void,
@@ -324,8 +326,12 @@ pub unsafe fn open(
     // Build the view and paint its 8 soils (TreeGen ground, snow or ice) in parallel.
     we_iso::set_threads_per_plant(1);
     let mut view = look::build(&grown.scene, &grown.day, grown.hash);
-    let soils = paint_soils(&view.soils)?;
-    engine.world(&soils, &Water::default()).map_err(err)?;
+    let mut soils = paint_soils(&view.soils)?;
+    let mut water = Water::default();
+    if style.is_some() {
+        crate::print::prepare(&mut view, &mut soils, &mut water);
+    }
+    engine.world(&soils, &water).map_err(err)?;
     drop(soils);
     timed("soils painted", start, ());
 
@@ -394,7 +400,11 @@ pub unsafe fn open(
         sun_azimuth.to_degrees()
     );
     let busiest = busiest(&spots(&land.folk.people, &land.animals));
-    let camera = camera_at(view.centre, view.span, shot, busiest);
+    let mut camera = camera_at(view.centre, view.span, shot, busiest);
+    if style.is_some() && shot.zoom <= 1.0 {
+        camera.view_height *= 1.56;
+        camera.target[1] = crate::print::foot(&grown.scene) + view.span * 0.06;
+    }
     let camera = engine.snap(&camera);
     Ok(Scene {
         engine,
@@ -415,9 +425,9 @@ pub unsafe fn open(
 
 /// Render until the picture settles (or `shot.frames` run out) and return it as RGBA rows,
 /// reporting frame times.
-pub fn still(grown: &Grown, shot: &Shot) -> Result<Vec<u8>, String> {
+pub fn still(grown: &Grown, shot: &Shot, style: Option<Look>) -> Result<Vec<u8>, String> {
     // SAFETY: off screen, no window.
-    let mut s = unsafe { open(grown, shot, std::ptr::null_mut()) }?;
+    let mut s = unsafe { open(style, grown, shot, std::ptr::null_mut()) }?;
     let start = Instant::now();
     let mut gpu = Vec::new();
     let mut frames = 0;
@@ -451,6 +461,10 @@ pub fn still(grown: &Grown, shot: &Shot) -> Result<Vec<u8>, String> {
         .collect();
     if !steps.is_empty() {
         eprintln!("last frame: {}", steps.join(", "));
+    }
+    let mut rgba = rgba;
+    if let Some(style) = style {
+        crate::print::finish(style, &mut rgba, shot, &s, &grown.scene);
     }
     Ok(rgba)
 }

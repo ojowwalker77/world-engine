@@ -56,9 +56,9 @@ const EDGE_CLEAR_M: f64 = 8.0;
 /// Metres from the land's edge to the edge of the window: the cut side and its foot.
 const SIDE_M: f64 = 4.0;
 /// Metres the cut side reaches out while it falls to the foot; the rest is flat foot.
-const SIDE_SLOPE_M: f64 = 3.67;
+pub const SIDE_SLOPE_M: f64 = 3.67;
 /// The foot lies this far below the land's lowest ground, metres.
-const FOOT_BELOW_M: f64 = 4.0;
+pub const FOOT_BELOW_M: f64 = 4.0;
 /// Ice that reads as a frozen surface rather than open water, cm.
 const ICE_SHOWS_CM: f64 = 3.0;
 
