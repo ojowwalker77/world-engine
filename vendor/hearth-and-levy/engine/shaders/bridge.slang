@@ -20,7 +20,7 @@ static const float AWAY = -2.0;
 static const float CARRY = -1.0;
 static const uint SETTLED_INTERVAL = 4u; // frames between rays where the answer is settled
 static const uint SETTLED_INTERVAL_LATE = 8u; // after 32 samples, settled interiors need fewer rays
-static const float MIN_SAMPLES = 8.0; // before the carried visibility can be trusted
+static const float MIN_SAMPLES = 4.0; // before the carried visibility can be trusted
 static const float DISAGREEMENT = 0.08; // between neighbours, as a share of full sunlight
 static const uint SUN_GROUP = 256u; // threads per group in sun.slang
 
@@ -71,9 +71,12 @@ void bridgeMain(uint3 id : SV_DispatchThreadID, uint thread : SV_GroupIndex) {
         // so every frame stays fast while penumbrae still converge cleanly.
         let edgeStep = select(
           samples < 2.0, 1u,
-          select(moved, 4u, select(samples >= 64.0, 3u, 2u))
+          select(moved, 4u, select(samples >= 64.0, 6u, select(samples >= 24.0, 4u, 2u)))
         );
-        let settledStep = select(moved, 12u, select(samples >= 24.0, SETTLED_INTERVAL_LATE, SETTLED_INTERVAL));
+        let settledStep = select(
+          moved, 12u,
+          select(samples >= 64.0, 12u, select(samples >= 24.0, SETTLED_INTERVAL_LATE, SETTLED_INTERVAL))
+        );
         let step = select(edge, edgeStep, settledStep);
         let due = step == 1u || (scramble(id.x + scramble(id.y)) + view.frame) % step == 0u;
         interval = select(due, step, 0u);

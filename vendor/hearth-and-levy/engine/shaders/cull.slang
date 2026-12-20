@@ -13,8 +13,9 @@ static const float SPARE = 1.0; // metres, for cards that bend along the slope
 
 bool isInView(Instance item) {
   let rect = speciesTable[item.kind & 0xffff].rect * item.scale;
-  // Skip sub-pixel plants when zoomed far out to cut card rasterisation overdraw.
-  let extentPx = (rect.zw - rect.xy) * view.pixelsPerMetre;
+  // Skip sub-pixel plants (measured in output pixels so TSR keeps the same plants as native).
+  let outputPpm = view.pixelsPerMetre * (view.outputSize.y / max(view.renderSize.y, 1.0));
+  let extentPx = (rect.zw - rect.xy) * outputPpm;
   if (max(extentPx.x, extentPx.y) < 1.5) { return false; }
   let offset = item.position - view.focus;
   let place = float2(dot(offset, view.right), dot(offset, view.up));
