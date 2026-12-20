@@ -33,15 +33,17 @@
 
 use we_core::prelude::*;
 use we_core::rng::Rng as WorldRng;
-use we_genes::band::Band;
+use we_genes::band::{BABY, Band, ELDER};
 use we_genes::traits::{BODY, MIND};
+
+use crate::kin::{Census, Counted, Families, KEPT_YEARS, Kin, PAIR_EVERY, Pass, WEAN_YEARS};
 use we_world::land::{Land, LandConfig, LandPlugin};
 use we_world::life::animals::{self, Animals, AnimalsPlugin, Sex, drinkable};
 use we_world::life::people::born::build_of;
 use we_world::life::people::mind::{
     self, Choice, Go, INPUTS, Mind, PLACES, TASK_LIST, TASKS, Task,
 };
-use we_world::life::people::{Act, Body, Build, Exposure, LifeEvent, Newborn};
+use we_world::life::people::{Act, Body, Build, Death, Exposure, LifeEvent, Newborn};
 use we_world::life::plants::{FULL, Kind, Plants, PlantsConfig, PlantsPlugin};
 use we_world::weather::{Calendar, DAYS_PER_MONTH, Weather, WeatherPlugin};
 
@@ -195,7 +197,18 @@ pub struct Setup {
     pub asks: Asks,
     /// How strong people's whims are (see [`mind::WHIM`]).
     pub whim: f32,
+    /// A generation pass during the run, if any (see [`crate::kin`]).
+    pub pass: Option<Pass>,
+    /// Each autumn the camp is laid in for the winter (see [`STOCK_DAY`]): a stand-in for
+    /// what the player will do, until the player's cards do it.
+    pub autumn_stock: bool,
 }
+
+/// Day of the year the autumn stock is laid in, and what it holds: a whole roof at the camp,
+/// and wood and food for each person alive, about a winter's worth.
+pub const STOCK_DAY: u32 = 280;
+pub const STOCK_WOOD_KG: f32 = 3000.0;
+pub const STOCK_FOOD_KCAL: f32 = 600_000.0;
 
 impl Default for Setup {
     fn default() -> Self {
@@ -207,6 +220,8 @@ impl Default for Setup {
             start: Start::default(),
             asks: Asks::None,
             whim: mind::WHIM,
+            pass: None,
+            autumn_stock: false,
         }
     }
 }
@@ -703,6 +718,8 @@ pub struct Settler {
     pub carried: f64,
     /// Food stored in its body when the run began, kcal.
     pub stored0: f32,
+    /// Genes and family.
+    pub kin: Kin,
 }
 
 /// Food a body holds, kcal: fat, the part of lean tissue it can burn, sugar, food in the gut.
@@ -753,6 +770,10 @@ pub struct Outcome {
     pub asked_days: f64,
     /// Person-hours spent answering the ask (walking to it not counted).
     pub answering_h: f64,
+    /// Children born alive in the valley who were still alive at the end.
+    pub children_alive: u32,
+    /// The band when a generation pass began and when it ended (or the run did).
+    pub pass: Option<(Census, Census)>,
 }
 
 impl Outcome {
@@ -777,13 +798,15 @@ pub enum Driver<'a> {
 }
 
 /// The band: `people` founders drawn from the wider people by the genes engine, women and men
-/// in turn, 18 to 45.
-fn band(setup: &Setup, valley: &Valley, d: Driver, seed: u64) -> Vec<Settler> {
+/// in turn, 18 to 45, and the families' chances from here on.
+fn band(setup: &Setup, valley: &Valley, d: Driver, seed: u64) -> (Vec<Settler>, Families) {
     let b = Band::founders(setup.people, seed);
-    b.people
+    let people = b
+        .people
         .iter()
         .map(|p| {
-            let build = build_of(&p.traits);
+            let kin = Kin::founder(p.id, p.genome.clone(), p.grown.clone());
+            let build = build_of(&kin.traits);
             let sex = if p.female { Sex::Female } else { Sex::Male };
             let mut body = Body::adult(sex, p.age as f32, &build);
             if setup.start.worn {
@@ -794,31 +817,116 @@ fn band(setup: &Setup, valley: &Valley, d: Driver, seed: u64) -> Vec<Settler> {
                 body.dry_l = 0.03 * kg * r.unit_f32();
                 body.sleep = 0.8 * r.unit_f32();
             }
-            let temperament: [f32; MIND] = std::array::from_fn(|k| p.traits.temperament[k]);
-            let weights = match d {
-                Driver::Brain(w) => w.to_vec(),
-                Driver::Still | Driver::Routine => vec![0.0; mind::WEIGHTS],
-            };
-            let stored0 = stored_kcal(&body);
-            Settler {
-                body,
-                build,
-                temperament,
-                mind: Mind::from_core(&weights),
-                cell: valley.landing,
-                food_kcal: setup.start.provisions_kcal,
-                wood_kg: setup.start.wood_kg,
-                born: 0,
-                died_day: None,
-                ease: 0.0,
-                answered: 0.0,
-                answered_today: 0.0,
-                in_hand: None,
-                carried: 0.0,
-                stored0,
-            }
+            let mut s = settler(body, kin, d, valley.landing, 0);
+            s.food_kcal = setup.start.provisions_kcal;
+            s.wood_kg = setup.start.wood_kg;
+            s
         })
-        .collect()
+        .collect();
+    let next = b.people.iter().map(|p| p.id + 1).max().unwrap_or(0);
+    (people, Families::new(b.ids.clone(), next, seed))
+}
+
+/// A settler with this body and these genes, on `cell`, born on day `born` of the run.
+fn settler(body: Body, kin: Kin, d: Driver, cell: usize, born: u32) -> Settler {
+    let build = build_of(&kin.traits);
+    let temperament: [f32; MIND] = std::array::from_fn(|k| kin.traits.temperament[k]);
+    let weights = match d {
+        Driver::Brain(w) => w.to_vec(),
+        Driver::Still | Driver::Routine => vec![0.0; mind::WEIGHTS],
+    };
+    let stored0 = stored_kcal(&body);
+    Settler {
+        body,
+        build,
+        temperament,
+        mind: Mind::from_core(&weights),
+        cell,
+        food_kcal: 0.0,
+        wood_kg: 0.0,
+        born,
+        died_day: None,
+        ease: 0.0,
+        answered: 0.0,
+        answered_today: 0.0,
+        in_hand: None,
+        carried: 0.0,
+        stored0,
+        kin,
+    }
+}
+
+impl Settler {
+    /// Rebuild what genes and raising make of this person after raising changed.
+    fn raise(&mut self, picks: &[we_genes::traits::Trait]) {
+        self.kin.raise(picks);
+        self.build = build_of(&self.kin.traits);
+        self.temperament = std::array::from_fn(|k| self.kin.traits.temperament[k]);
+    }
+
+    /// Still kept by a carer: too young to live by the brain.
+    pub fn kept(&self) -> bool {
+        self.body.age_years() < KEPT_YEARS
+    }
+}
+
+/// Pairs the free grown people: each free woman still young enough for children takes the
+/// first free man in a shuffled line who is not close kin.
+fn pair(people: &mut [Settler], rng: &mut WorldRng) {
+    let alive_ids: Vec<u32> = people
+        .iter()
+        .filter(|p| p.body.dead.is_none())
+        .map(|p| p.kin.id)
+        .collect();
+    for p in people.iter_mut() {
+        if p.kin.partner.is_some_and(|q| !alive_ids.contains(&q)) {
+            p.kin.partner = None;
+        }
+    }
+    let free = |p: &Settler, female: bool| {
+        let y = p.body.age_years();
+        p.body.dead.is_none()
+            && p.kin.partner.is_none()
+            && matches!(p.body.sex, Sex::Female) == female
+            && y >= we_genes::band::GROWN as f32
+            && (!female || y <= we_genes::band::LAST_CHILD as f32)
+    };
+    let women: Vec<usize> = (0..people.len())
+        .filter(|&i| free(&people[i], true))
+        .collect();
+    let mut men: Vec<usize> = (0..people.len())
+        .filter(|&i| free(&people[i], false))
+        .collect();
+    if women.is_empty() || men.is_empty() {
+        return;
+    }
+    for i in (1..men.len()).rev() {
+        let j = rng.below(i as u32 + 1) as usize;
+        men.swap(i, j);
+    }
+    for w in women {
+        if let Some(k) = men
+            .iter()
+            .position(|&m| !people[w].kin.close_kin(&people[m].kin))
+        {
+            let m = men.remove(k);
+            people[w].kin.partner = Some(people[m].kin.id);
+            people[m].kin.partner = Some(people[w].kin.id);
+        }
+    }
+}
+
+/// The band as the census sees it now.
+fn census(people: &[Settler], day: u32) -> Census {
+    let counted: Vec<Counted> = people
+        .iter()
+        .filter(|p| p.body.dead.is_none())
+        .map(|p| Counted {
+            kin: &p.kin,
+            years: p.body.age_years(),
+        })
+        .collect();
+    Census::of(day, &counted)
 }
 
 const _GENES: () = assert!(BODY > 0 && MIND == mind::TEMPERAMENT);
@@ -956,7 +1064,8 @@ pub fn live_watched(
 ) -> Outcome {
     let cells = valley.cells();
     let n = valley.n;
-    let mut people = band(setup, valley, driver, seed);
+    let (mut people, mut fam) = band(setup, valley, driver, seed);
+    let founders = people.len();
     let mut rng = WorldRng::from_seed(seed ^ 0x5E77_1E25);
     if setup.start.spread > 0 {
         let m = valley.days[setup.landing_day as usize % YEAR_DAYS as usize].month;
@@ -1014,6 +1123,7 @@ pub fn live_watched(
     let mut deaths: Vec<(&'static str, u32)> = Vec::new();
     let mut did: Vec<Option<Did>> = Vec::new();
 
+    let mut last_day = 0;
     'days: for d in 0..setup.days {
         let day_of_year = (setup.landing_day + d) % YEAR_DAYS;
         let today = &valley.days[day_of_year as usize];
@@ -1070,14 +1180,65 @@ pub fn live_watched(
             asked_paths.find(n, walk, |i| i == at);
             out.asked_days += people.iter().filter(|p| p.body.dead.is_none()).count() as f64;
         }
+        // A generation pass begins: the elders pick, the small children are raised; it ends
+        // [`PASS_YEARS`] years on.
+        if let Some(pass) = setup.pass.as_ref() {
+            if pass.day == d {
+                out.pass = Some((census(&people, d), Census::default()));
+                let elders = people
+                    .iter()
+                    .filter(|p| p.body.dead.is_none() && p.body.age_years() >= ELDER as f32)
+                    .count();
+                let picks = pass.picks[..pass.picks.len().min(elders)].to_vec();
+                for p in people.iter_mut() {
+                    if p.body.dead.is_none() && p.body.age_years() < BABY as f32 {
+                        p.raise(&picks);
+                    }
+                }
+                fam.raising = picks;
+            }
+            if pass.end_day() == d {
+                if let Some((_, after)) = out.pass.as_mut() {
+                    *after = census(&people, d);
+                }
+                fam.raising.clear();
+            }
+        }
+        if setup.autumn_stock && day_of_year == STOCK_DAY {
+            let alive = people.iter().filter(|p| p.body.dead.is_none()).count() as f32;
+            camp.roof_wood[camp_at] = ROOF_WOOD_KG;
+            camp.roof_work[camp_at] = ROOF_WORK_H;
+            camp.pile_kg[camp_at] += STOCK_WOOD_KG * alive;
+            camp.store[camp_at] += STOCK_FOOD_KCAL * alive;
+            camp_dirty = true;
+        }
+        // Grown people without a partner look for one.
+        if d % PAIR_EVERY == 0 {
+            pair(&mut people, &mut fam.rng);
+        }
         // A day of a life: illness, pregnancy, growing older; couples lie together.
+        let alive_ids: Vec<u32> = people
+            .iter()
+            .filter(|p| p.body.dead.is_none())
+            .map(|p| p.kin.id)
+            .collect();
+        let mut born: Vec<(usize, Newborn)> = Vec::new();
         for (k, p) in people.iter_mut().enumerate() {
             if p.body.dead.is_some() {
                 continue;
             }
+            if p.kin.weak_day == Some(d) {
+                // Matched hidden weaknesses: the baby sickens and dies.
+                p.body.dead = Some(Death::Sick);
+                continue;
+            }
             p.body.day(&p.build, &mut rng, &mut events, &mut newborns);
-            if matches!(p.body.sex, Sex::Female) {
-                p.body.conceive(&p.build, &mut rng);
+            born.extend(newborns.drain(..).map(|b| (k, b)));
+            let partner = p.kin.partner.filter(|q| alive_ids.contains(q));
+            if matches!(p.body.sex, Sex::Female) && partner.is_some() {
+                if p.body.conceive(&p.build, &mut rng).is_some() {
+                    p.kin.expecting_by = partner;
+                }
             }
             for e in events.drain(..) {
                 watch.life(d, k, &e);
@@ -1086,7 +1247,35 @@ pub fn live_watched(
                 }
             }
         }
-        newborns.clear();
+        // Children born alive join the band, with the body their parents' genes build.
+        for (k, b) in born {
+            if !b.alive {
+                continue;
+            }
+            let mother = &people[k];
+            let father = mother
+                .kin
+                .expecting_by
+                .and_then(|f| people.iter().find(|p| p.kin.id == f))
+                .unwrap_or(mother);
+            let kin = fam.child(&mother.kin, &father.kin, d);
+            let body = Body::born(b.sex, &build_of(&kin.traits));
+            let child = settler(body, kin, driver, mother.cell, d);
+            people.push(child);
+        }
+        // A mother nurses while she has a living child under [`WEAN_YEARS`].
+        for k in 0..people.len() {
+            if people[k].body.nursing_days.is_none() || people[k].body.dead.is_some() {
+                continue;
+            }
+            let id = people[k].kin.id;
+            let suckling = people.iter().any(|c| {
+                c.kin.mother == Some(id) && c.body.dead.is_none() && c.body.age_years() < WEAN_YEARS
+            });
+            if !suckling {
+                people[k].body.nursing_days = None;
+            }
+        }
         // Food spoils.
         for i in 0..cells {
             if camp.store[i] > 0.0 {
@@ -1150,6 +1339,20 @@ pub fn live_watched(
             did.resize(people.len(), None);
             for k in 0..people.len() {
                 if people[k].body.dead.is_some() {
+                    continue;
+                }
+                if people[k].kept() {
+                    did[k] = Some(keep_child(
+                        valley,
+                        &mut people,
+                        &mut camp,
+                        &did,
+                        k,
+                        today,
+                        hour,
+                        light,
+                        setup.step_h,
+                    ));
                     continue;
                 }
                 let here = people[k].cell;
@@ -1415,16 +1618,36 @@ pub fn live_watched(
             p.answered += p.answered_today.min(ASK_H_DAY);
             p.answered_today = 0.0;
         }
-        if day_of_year == 350 {
-            out.alive_midwinter =
-                Some(people.iter().filter(|p| p.body.dead.is_none()).count() as u32);
+        if day_of_year == 350 && out.alive_midwinter.is_none() {
+            out.alive_midwinter = Some(
+                people[..founders]
+                    .iter()
+                    .filter(|p| p.body.dead.is_none())
+                    .count() as u32,
+            );
         }
-        out.alive_days += people.iter().filter(|p| p.body.dead.is_none()).count() as f64;
+        out.alive_days += people[..founders]
+            .iter()
+            .filter(|p| p.body.dead.is_none())
+            .count() as f64;
+        last_day = d;
         if people.iter().all(|p| p.body.dead.is_some()) {
             break;
         }
     }
-    out.alive_end = people.iter().filter(|p| p.body.dead.is_none()).count() as u32;
+    out.alive_end = people[..founders]
+        .iter()
+        .filter(|p| p.body.dead.is_none())
+        .count() as u32;
+    out.children_alive = people[founders..]
+        .iter()
+        .filter(|p| p.body.dead.is_none())
+        .count() as u32;
+    if let Some((_, after)) = out.pass.as_mut() {
+        if after.day == 0 {
+            *after = census(&people, last_day + 1);
+        }
+    }
     out.roof = (0..cells)
         .map(|i| (camp.roof_wood[i] / ROOF_WOOD_KG).min(camp.roof_work[i] / ROOF_WORK_H))
         .fold(0.0, f32::max);
@@ -1432,7 +1655,7 @@ pub fn live_watched(
     out.deaths = deaths;
     let mut score = 0.0;
     let mut cond = 0.0;
-    for p in &people {
+    for p in &people[..founders] {
         let lived = p.died_day.unwrap_or(setup.days) as f64 / setup.days.max(1) as f64;
         score += lived;
         // A fading nudge toward a body kept well (hunger, thirst, cold and sleep relieved):
@@ -1458,9 +1681,97 @@ pub fn live_watched(
         }
     }
     score += out.births as f64;
-    out.score = score / people.len().max(1) as f64;
+    out.score = score / founders.max(1) as f64;
     out.condition = cond / out.alive_end.max(1) as f64;
     out
+}
+
+/// Air a small child held against its carer feels at least, °C.
+pub const HELD_C: f32 = 33.0;
+
+/// A step for a small child: it stays with its carer (its mother while she lives, else the
+/// nearest grown person), sleeps when the carer lies down or the night is dark, is nursed
+/// while small and its mother lives, and otherwise eats from what the carer holds or the store
+/// where they are. Carers give it water.
+#[allow(clippy::too_many_arguments)]
+fn keep_child(
+    v: &Valley,
+    people: &mut [Settler],
+    camp: &mut Camp,
+    did: &[Option<Did>],
+    k: usize,
+    today: &Day,
+    hour: f32,
+    light: f32,
+    h: f32,
+) -> Did {
+    let here = people[k].cell;
+    let mother = people[k].kin.mother.and_then(|m| {
+        people
+            .iter()
+            .position(|p| p.kin.id == m && p.body.dead.is_none())
+    });
+    let carer = mother.filter(|&m| !people[m].kept()).or_else(|| {
+        (0..people.len())
+            .filter(|&j| j != k && people[j].body.dead.is_none() && !people[j].kept())
+            .min_by(|&a, &b| {
+                cell_dist(v.n, here, people[a].cell)
+                    .total_cmp(&cell_dist(v.n, here, people[b].cell))
+                    .then(a.cmp(&b))
+            })
+    });
+    let (cell, lying) = match carer {
+        Some(c) => (
+            people[c].cell,
+            did[c].map_or(light <= 0.0, |x| x.act.lying()),
+        ),
+        None => (here, light <= 0.0),
+    };
+    people[k].cell = cell;
+    let nursed = mother.is_some() && people[k].body.age_years() < WEAN_YEARS;
+    // Fed whenever it has room, until it carries a little more than a healthy child's fat.
+    let c = &people[k].body;
+    if c.fat_kg < 1.3 * c.fat_full_kg() || c.lean_kg < 0.97 * c.lean_full_kg {
+        let want = MEAL_KCAL * h / 0.25;
+        if nursed {
+            people[k].body.eat(want, want * FOOD_WATER_L_KCAL);
+        } else if let Some(c) = carer {
+            let from_hand = want.min(people[c].food_kcal);
+            let took = people[k].body.eat(from_hand, from_hand * FOOD_WATER_L_KCAL);
+            people[c].food_kcal -= took;
+            let more = (want - took).min(camp.store[cell]);
+            if more > 0.0 {
+                camp.store[cell] -= people[k].body.eat(more, more * FOOD_WATER_L_KCAL);
+            }
+        }
+    }
+    if carer.is_some() {
+        people[k].body.drink(1.0 * h / 0.25);
+    }
+    let act = if lying { Act::Sleep } else { Act::Sit };
+    let mut ex = exposure(v, camp, today, cell, hour, act.lying());
+    // A child too warm is moved back from the fire; a small one is held against its carer
+    // under the furs, warm whatever the night.
+    if carer.is_some() && people[k].body.age_years() < WEAN_YEARS {
+        ex.air_c = ex.air_c.max(HELD_C);
+        ex.wind_ms = 0.0;
+        ex.radiant_w = 0.0;
+    } else if people[k].body.core_c > 37.3 {
+        ex.radiant_w = 0.0;
+    }
+    let p = &mut people[k];
+    p.body
+        .live(&p.build, &dress(&ex, act, p.body.core_c), act, h);
+    Did {
+        from: here,
+        choice: Choice {
+            go: Go::Person,
+            task: if lying { Task::Sleep } else { Task::Rest },
+            hurry: false,
+        },
+        walk_h: 0.0,
+        act,
+    }
 }
 
 /// Where a task is done, for a person who chose to stay put: here if it can be done here,
