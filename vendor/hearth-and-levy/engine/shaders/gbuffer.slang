@@ -105,15 +105,10 @@ Card cardVertex(uint vertex : SV_VertexID, uint index : SV_VulkanInstanceID) {
   }
 
   if (species.followsGround != 0) {
-    // Shear low plants along the slope. Valid because they hug the ground plane.
-    // On a rounded bank the middle would sink in, so the whole card is raised by that much.
+    // Shear low plants along the slope with two height fetches (corner + centre sag) instead of six.
     let backDir = normalize(view.toEye.xz) * (-1.0 / view.toEye.y);
-    let low = species.rect.xy * item.scale;
-    let high = species.rect.zw * item.scale;
-    let corners = groundRise(item.position, low, backDir) + groundRise(item.position, high, backDir)
-      + groundRise(item.position, float2(low.x, high.y), backDir) + groundRise(item.position, float2(high.x, low.y), backDir);
-    let sag = groundRise(item.position, (low + high) * 0.5, backDir) - corners * 0.25;
-    let rise = groundRise(item.position, corner, backDir) + max(0.0, sag);
+    let mid = (species.rect.xy + species.rect.zw) * (0.5 * item.scale);
+    let rise = groundRise(item.position, corner, backDir) + max(0.0, groundRise(item.position, mid, backDir));
     point.y += rise;
     height += rise * view.toEye.y;
   }

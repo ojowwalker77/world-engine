@@ -31,6 +31,7 @@ float4 presentVertex(uint index : SV_VertexID) : SV_Position {
 // Light leaving the surface under a pixel, smoothed while it is still young.
 float3 finishedColour(int2 pixel) {
   let light = lightBuffer[pixel];
+  if (light.a >= 96.0) { return light.rgb; }
   let albedo = max(albedoMean[pixel].rgb, float3(0.01));
   return lerp(irradiance[pixel].rgb * albedo, light.rgb, smoothstep(24.0, 96.0, light.a));
 }
@@ -76,6 +77,11 @@ float3 blurredWorld(int2 pixel) {
 [shader("fragment")]
 float4 presentFragment(float4 position : SV_Position) : SV_Target {
   let pixel = int2(position.xy + GUARD);
+  // Fast exit for empty sky when no actors, marker, blur or debug view are active.
+  if (view.debugView == 0u && view.softness == 0.0 && view.actorCount == 0u && view.marker.w == 0.0
+      && lightBuffer[pixel].a == 0.0) {
+    return float4(0.0, 0.0, 0.0, 1.0);
+  }
   var colour = float3(0.0);
   if (view.softness < 1.0) { colour = worldAt(pixel); }
   // The first pixel of blur fades in, because half size alone is already a little soft.

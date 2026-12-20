@@ -55,7 +55,7 @@ class Renderer {
   void lookAround(const Projection& camera);
   void cull(Commands& commands);
   void rasterise(Commands& commands, double pixels_per_metre);
-  void trace(Commands& commands, bool run_filter);
+  void trace(Commands& commands, uint32_t filter_passes);
   void perspective(Commands& commands, const Scene& scene, gpu::View view);
   void display(Commands& commands, const Scene& scene);
   void present(Commands& commands, const Scene& scene);
@@ -92,6 +92,8 @@ class Renderer {
   bool water_in_view_ = false;
 
   uint32_t frame_ = 0;
+  uint32_t jitter_frame_ = 0;
+  bool gbuffer_valid_ = false;
   std::optional<Projection> previous_;
   std::optional<double> time_;
 };
