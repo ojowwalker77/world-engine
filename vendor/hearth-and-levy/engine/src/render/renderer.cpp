@@ -101,6 +101,7 @@ void Renderer::resize(uint32_t render_width, uint32_t render_height, uint32_t ou
   height_ = render_height + 2 * guard;
   picture_idx_ = 0;
   taau_reset_ = true;
+  gbuffer_valid_ = false;
   previous_.reset();
   constexpr auto drawn = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, written = VK_IMAGE_USAGE_STORAGE_BIT;
   const auto image = [&](VkFormat format, VkImageUsageFlags usage, uint32_t w, uint32_t h) {
@@ -158,6 +159,14 @@ void Renderer::render(const Projection& camera, const Scene& scene,
   land_.placeBodies();
   lookAround(camera);
 
+  const bool camera_moved = starts_over || past.origin[0] != camera.origin[0] || past.origin[1] != camera.origin[1] ||
+                            past.pixels_per_metre != camera.pixels_per_metre;
+  // When still, rasterise a fresh jittered G-buffer every 2nd frame (128 jitters over 256 frames)
+  // and reuse the G-buffer on in-between frames while continuing to trace new shadow/bounce rays.
+  const bool need_gbuffer = !gbuffer_valid_ || camera_moved || !land_.changes.empty() || scene.cut_moved ||
+                            frame_ < 4 || (frame_ % 2 == 0);
+  if (!scene.is_finished && need_gbuffer) jitter_frame_++;
+
   View view = viewOf(camera, past, scene, starts_over);
   view.water = !water_in_view_ ? WATER_NONE : was_wet && !starts_over ? WATER_FOLLOWED : WATER_NEW;
   view.changed = changedPixels(camera);
@@ -171,12 +180,18 @@ void Renderer::render(const Projection& camera, const Scene& scene,
   view_[frames_.turn()].map<View>()[0] = view;
 
   if (!scene.is_finished) {
-    cull(commands);
-    frames_.mark("cull");
-    rasterise(commands, camera.pixels_per_metre);
-    frames_.mark("rasterise");
-    const bool run_filter = scene.cut_moved || scene.min_samples < 97.0;
-    trace(commands, run_filter);
+    if (need_gbuffer) {
+      cull(commands);
+      frames_.mark("cull");
+      rasterise(commands, camera.pixels_per_metre);
+      frames_.mark("rasterise");
+      gbuffer_valid_ = true;
+    }
+    // 0 passes once all pixels pass 96 samples; 2 passes (spacing 1, 4) while moving or past 24 samples;
+    // full 4 passes only on early still frames.
+    const uint32_t filter_passes =
+        (!scene.cut_moved && scene.min_samples >= 97.0) ? 0u : (camera_moved || scene.min_samples >= 24.0) ? 2u : 4u;
+    trace(commands, filter_passes);
     previous_ = camera;
     frame_++;
   }
@@ -205,7 +220,7 @@ void Renderer::render(const Projection& camera, const Scene& scene,
 View Renderer::viewOf(const Projection& camera, const Projection& past, const Scene& scene, bool starts_over) const {
   const bool zooms = past.pixels_per_metre != camera.pixels_per_metre;
   const double history = starts_over ? 0 : zooms ? std::min(scene.history_limit, zoom_history) : scene.history_limit;
-  const uint32_t turn = frame_ % 64 + 1;
+  const uint32_t turn = jitter_frame_ % 64 + 1;
   const auto cut = toScreen(camera, scene.cut_position);
   const auto cornerOf = [](double metres) { return float(std::floor(metres / CACHE_CELL) - CACHE_SIDE / 2); };
   const auto& [position, radius, colour] = scene.lantern;
@@ -356,7 +371,7 @@ void Renderer::rasterise(Commands& commands, double pixels_per_metre) {
   commands.sync();
 }
 
-void Renderer::trace(Commands& commands, bool run_filter) {
+void Renderer::trace(Commands& commands, uint32_t filter_passes) {
   const Targets& t = targets_;
   const uint32_t now = frame_ % 2, before = 1 - now;
   const uint32_t across = (width_ + 7) / 8, down = (height_ + 7) / 8;
@@ -388,9 +403,17 @@ void Renderer::trace(Commands& commands, bool run_filter) {
     commands.dispatch(across, down);
     frames_.mark("water");
   }
-  if (run_filter) {
+  if (filter_passes == 4u) {
     for (uint32_t i = 0; i < filters_.size(); i++) {
       commands.use(filters_[i], {view(), t.irradiance[i % 2], t.normal, t.irradiance[1 - i % 2]});
+      commands.dispatch(across, down);
+      commands.sync();
+    }
+  } else if (filter_passes == 2u) {
+    // Two passes (spacing 1 and 4) leave the result in irradiance[0] at half the memory bandwidth.
+    constexpr uint32_t pair[2] = {0u, 2u};
+    for (uint32_t i = 0; i < 2u; i++) {
+      commands.use(filters_[pair[i]], {view(), t.irradiance[i % 2], t.normal, t.irradiance[1 - i % 2]});
       commands.dispatch(across, down);
       commands.sync();
     }
@@ -418,6 +441,7 @@ void Renderer::perspective(Commands& commands, const Scene& scene, View view) {
   view.jitter = {};
   view_[frames_.turn()].map<View>()[0] = view;
   previous_.reset();
+  gbuffer_valid_ = false;
   time_.reset();
   water_in_view_ = false;
   land_.changes.clear();

@@ -8,7 +8,7 @@
 #include "terrain.slang"
 
 static const float2 WIND = float2(0.8, 0.6);
-static const int MIRROR_TAPS = 12;
+static const int MIRROR_TAPS = 6; // 6 golden-angle taps keep ripple reflections smooth at half the cost
 static const float MOSTLY_WATER = 0.3; // share of samples from which a pixel may be looked up
 static const float USUAL_DISTANCE = 6.0; // metres to whatever is mirrored, where the sky hides the answer
 static const float EYE_DISTANCE = 70.0; // metres, for glints only
@@ -147,7 +147,7 @@ float sparks(float2 p) {
 // The pixel that shows a point, or the nearest one toward `pixel` that looks into water.
 int2 waterPixel(int2 pixel, float3 point) {
   var shift = screenPosition(point) - float2(pixel) - 0.5;
-  for (var i = 0; i < 4; i++) {
+  for (var i = 0; i < 2; i++) {
     let q = int2(floor(float2(pixel) + 0.5 + shift));
     if (onScreen(q) && bedBuffer[q].a > MOSTLY_WATER) { return q; }
     shift *= 0.5;

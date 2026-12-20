@@ -68,6 +68,19 @@ float4 finalFragment(float4 position : SV_Position) : SV_Target {
   let scale = view.renderSize / view.outputSize;
   let internalXY = position.xy * scale;
   let place = internalXY + EDGE + view.shift * float2(1.0, -1.0);
+  // Load 5-tap cross first so pure-sky regions skip Catmull-Rom and history fetches.
+  let center = int2(floor(place));
+  int2 imgSize;
+  image.GetDimensions(imgSize.x, imgSize.y);
+  let hiIdx = imgSize - 1;
+  let r0 = image[clamp(center, int2(0), hiIdx)].rgb;
+  let r1 = image[clamp(center + int2(1, 0), int2(0), hiIdx)].rgb;
+  let r2 = image[clamp(center + int2(-1, 0), int2(0), hiIdx)].rgb;
+  let r3 = image[clamp(center + int2(0, 1), int2(0), hiIdx)].rgb;
+  let r4 = image[clamp(center + int2(0, -1), int2(0), hiIdx)].rgb;
+  if (all(max(max(r0, max(r1, r2)), max(r3, r4)) == float3(0.0))) {
+    return float4(0.0, 0.0, 0.0, 1.0);
+  }
   let curr = saturate(catmullRom(image, place));
   if (view.taauReset != 0u) { return float4(curr, 1.0); }
 
@@ -82,15 +95,11 @@ float4 finalFragment(float4 position : SV_Position) : SV_Target {
   }
 
   // 5-tap cross YCoCg variance clamp prevents ghosting while smoothing edges across motion.
-  let center = int2(floor(place));
-  int2 imgSize;
-  image.GetDimensions(imgSize.x, imgSize.y);
-  let hiIdx = imgSize - 1;
-  let c0 = rgbToYCoCg(image[clamp(center, int2(0), hiIdx)].rgb);
-  let c1 = rgbToYCoCg(image[clamp(center + int2(1, 0), int2(0), hiIdx)].rgb);
-  let c2 = rgbToYCoCg(image[clamp(center + int2(-1, 0), int2(0), hiIdx)].rgb);
-  let c3 = rgbToYCoCg(image[clamp(center + int2(0, 1), int2(0), hiIdx)].rgb);
-  let c4 = rgbToYCoCg(image[clamp(center + int2(0, -1), int2(0), hiIdx)].rgb);
+  let c0 = rgbToYCoCg(r0);
+  let c1 = rgbToYCoCg(r1);
+  let c2 = rgbToYCoCg(r2);
+  let c3 = rgbToYCoCg(r3);
+  let c4 = rgbToYCoCg(r4);
   let m1 = (c0 + c1 + c2 + c3 + c4) * 0.2;
   let m2 = (c0 * c0 + c1 * c1 + c2 * c2 + c3 * c3 + c4 * c4) * 0.2;
   let sigma = sqrt(max(m2 - m1 * m1, float3(0.0)));

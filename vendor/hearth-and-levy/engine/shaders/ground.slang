@@ -14,12 +14,18 @@ void terrainMaterial(float2 point, float pixelsPerMetre, out float3 baseColour, 
   var detail = float3(0.0, 0.0, 1e-4);
   var total = 0.0;
   for (var layer = 0u; layer < GROUND_LAYERS; layer++) {
-    if (blend[layer] < 0.01) { continue; }
+    // Weight is cubed below, so layers under 0.08 contribute < 0.2%.
+    if (blend[layer] < 0.08) { continue; }
     let colour = groundLayer(groundAlbedo, point, layer, lod);
     // Raised parts of a layer cover the edge first.
     let weight = pow(blend[layer] * (0.3 + colour.a), 3.0);
     albedo += colour.rgb * weight;
-    detail += (groundLayer(groundDetail, point, layer, lod).xyz * 2.0 - 1.0) * weight;
+    let dSample = select(
+      lod > 4.0,
+      groundDetail.SampleLevel(linearRepeat, float3(point / GROUND_METRES, layer), lod).xyz,
+      groundLayer(groundDetail, point, layer, lod).xyz
+    );
+    detail += (dSample * 2.0 - 1.0) * weight;
     total += weight;
   }
   detail = normalize(detail);
