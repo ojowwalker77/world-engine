@@ -2766,6 +2766,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "we-know"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "we-core",
+ "we-genes",
+]
+
+[[package]]
 name = "we-play"
 version = "0.1.0"
 dependencies = [
