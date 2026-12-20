@@ -1195,6 +1195,13 @@ fn arrive(a: &mut Animals, h: &Hour, s: Species, x: f32, y: f32, count: u16, rng
     let gid = a.next_group;
     a.next_group += 1;
     let stay = (t.stay_days * 24.0 * (0.5 + rng.unit_f32() as f64)).round() as u32;
+    // It walked in over the edge, so it faces on into the land, toward the middle.
+    let inward = {
+        let mid = h.land.size() as f32 * h.cell_m / 2.0;
+        let (dx, dy) = (mid - x, mid - y);
+        let d = (dx * dx + dy * dy).sqrt();
+        if d > 1e-3 { (dx / d, dy / d) } else { (1.0, 0.0) }
+    };
     a.groups.push(Group {
         id: gid,
         species: s,
@@ -1274,7 +1281,7 @@ fn arrive(a: &mut Animals, h: &Hour, s: Species, x: f32, y: f32, count: u16, rng
             mother,
             x,
             y,
-            dir: (1.0, 0.0),
+            dir: inward,
             speed: 0.0,
             spent_m: 0.0,
             energy: t.store_days as f32 * (0.55 + 0.35 * rng.unit_f32()),
