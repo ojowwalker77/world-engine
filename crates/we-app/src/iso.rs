@@ -6,7 +6,7 @@ use std::time::Instant;
 use we_iso::{Camera, Engine, Frame, Grown as Model, Soil, Water};
 use we_world::life::plants::Layer;
 
-use crate::look::{self, SOIL_RECIPES, TURF_DRYNESS};
+use crate::look::{self, SoilPaint, TURF_DRYNESS};
 use crate::world::Grown;
 
 /// How to look at the land.
@@ -21,6 +21,95 @@ pub struct Shot {
     pub zoom: f32,
     /// Most frames to spend settling one picture.
     pub frames: u32,
+}
+
+/// A number in 0..1 that repeats every `n` texels, smooth over `cell` texels.
+fn noise(x: u32, y: u32, n: u32, cell: u32, seed: u32) -> f32 {
+    let h = |i: u32, j: u32| {
+        let mut v = (i % (n / cell)).wrapping_mul(0x9e37_79b9)
+            ^ (j % (n / cell)).wrapping_mul(0x85eb_ca6b)
+            ^ seed.wrapping_mul(0xc2b2_ae35);
+        v ^= v >> 15;
+        v = v.wrapping_mul(0x2c1b_3c6d);
+        v ^= v >> 12;
+        (v & 0xffff) as f32 / 65535.0
+    };
+    let (u, v) = (x as f32 / cell as f32, y as f32 / cell as f32);
+    let (i, j) = (u.floor() as u32, v.floor() as u32);
+    let (fu, fv) = (u.fract(), v.fract());
+    let (su, sv) = (fu * fu * (3.0 - 2.0 * fu), fv * fv * (3.0 - 2.0 * fv));
+    let a = h(i, j) + (h(i + 1, j) - h(i, j)) * su;
+    let b = h(i, j + 1) + (h(i + 1, j + 1) - h(i, j + 1)) * su;
+    a + (b - a) * sv
+}
+
+/// A soil painted in code: colour from `paint(x, y)` as (rgb, raised 0..1), and a gently
+/// rippled surface whose bumps follow how raised each texel is.
+fn painted(texels: u32, bump: f32, paint: impl Fn(u32, u32) -> ([f32; 3], f32)) -> Soil {
+    let n = texels as usize;
+    let mut albedo = vec![0u8; n * n * 4];
+    let mut raised = vec![0f32; n * n];
+    for y in 0..texels {
+        for x in 0..texels {
+            let (rgb, r) = paint(x, y);
+            let k = (y as usize * n + x as usize) * 4;
+            for c in 0..3 {
+                albedo[k + c] = (rgb[c].clamp(0.0, 1.0) * 255.0).round() as u8;
+            }
+            albedo[k + 3] = (r.clamp(0.0, 1.0) * 255.0).round() as u8;
+            raised[y as usize * n + x as usize] = r;
+        }
+    }
+    let mut normal = vec![0u8; n * n * 4];
+    for y in 0..n {
+        for x in 0..n {
+            let at = |dx: usize, dy: usize| raised[((y + dy) % n) * n + (x + dx) % n];
+            let (sx, sy) = (
+                (at(1, 0) - at(n - 1, 0)) * bump,
+                (at(0, 1) - at(0, n - 1)) * bump,
+            );
+            let len = (sx * sx + sy * sy + 1.0).sqrt();
+            let k = (y * n + x) * 4;
+            normal[k] = ((-sx / len * 0.5 + 0.5) * 255.0) as u8;
+            normal[k + 1] = ((-sy / len * 0.5 + 0.5) * 255.0) as u8;
+            normal[k + 2] = ((1.0 / len * 0.5 + 0.5) * 255.0) as u8;
+            normal[k + 3] = 255;
+        }
+    }
+    Soil {
+        texels,
+        albedo,
+        normal,
+    }
+}
+
+/// Lying snow: near white with a cold blue in its hollows, softly drifted. Raised, so it
+/// covers the edges of the soils it lies over.
+fn snow(texels: u32) -> Soil {
+    painted(texels, 6.0, |x, y| {
+        let drift =
+            0.6 * noise(x, y, texels, texels / 4, 1) + 0.4 * noise(x, y, texels, texels / 16, 2);
+        let grain = noise(x, y, texels, 2, 3);
+        let v = 0.86 + 0.08 * drift + 0.03 * grain;
+        (
+            [v - 0.03 * (1.0 - drift), v - 0.01 * (1.0 - drift), v + 0.02],
+            0.75 + 0.25 * drift,
+        )
+    })
+}
+
+/// Ice on a lake: dark and glassy grey-green with pale cracks and frost patches. Low, so
+/// snow and shore soils cover its edges.
+fn ice(texels: u32) -> Soil {
+    painted(texels, 1.5, |x, y| {
+        let frost = noise(x, y, texels, texels / 8, 4);
+        let crack = 1.0 - (noise(x, y, texels, texels / 4, 5) - 0.5).abs() * 2.0;
+        let line = ((crack - 0.97) / 0.03).clamp(0.0, 1.0);
+        let pale = (frost - 0.55).max(0.0) * 1.6 + line * 0.5;
+        let base = [0.20, 0.27, 0.29];
+        let rgb = [0, 1, 2].map(|c| base[c] + (0.80 - base[c]) * pale.min(1.0));
+        (rgb, 0.15 + 0.2 * frost)
+    })
 }
 
 /// Texels per side of each painted soil.
@@ -54,15 +143,20 @@ pub unsafe fn open(
         engine.device, engine.hardware_rays
     );
 
-    let soils = SOIL_RECIPES
+    let mut view = look::build(&grown.scene, &grown.day, grown.hash);
+    let soils = view
+        .soils
         .iter()
-        .map(|(preset, earth)| Soil::paint(preset, *earth, SOIL_TEXELS))
+        .map(|p| match *p {
+            SoilPaint::Ground(preset, earth) => Soil::paint(preset, earth, SOIL_TEXELS),
+            SoilPaint::Snow => Ok(snow(SOIL_TEXELS)),
+            SoilPaint::Ice => Ok(ice(SOIL_TEXELS)),
+        })
         .collect::<Result<Vec<_>, _>>()
         .map_err(err)?;
     engine.world(&soils, &Water::default()).map_err(err)?;
     timed("soils painted", start, ());
 
-    let mut view = look::build(&grown.scene, &grown.day, grown.hash);
     let mut models = Vec::new();
     let mut look_species = Vec::new();
     for &l in &view.looks {
