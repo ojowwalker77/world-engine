@@ -2802,6 +2802,7 @@ dependencies = [
  "bevy_ecs",
  "rayon",
  "we-core",
+ "we-genes",
 ]
 
 [[package]]

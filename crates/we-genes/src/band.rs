@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use we_core::rng::Rng;
 
 use crate::genome::{Genome, Ids, odds};
-use crate::traits::{Grown, Trait, Traits};
+use crate::traits::{BODY, Grown, MIND, Trait, Traits};
 
 /// Share of children who live to grow up, before any hidden weakness: in societies before
 /// modern medicine about half died before 15 (Volk and Atkinson 2013: 48.8% in historical
@@ -206,9 +206,9 @@ impl Band {
     }
 
     /// Mean of each body trait and temperament across the adults, in trait order.
-    pub fn means(&self) -> [f32; 15] {
+    pub fn means(&self) -> [f32; BODY + MIND] {
         let n = self.adults.len().max(1) as f32;
-        let mut m = [0.0; 15];
+        let mut m = [0.0; BODY + MIND];
         for p in &self.adults {
             for (i, v) in p
                 .traits

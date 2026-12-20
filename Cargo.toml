@@ -14,6 +14,7 @@ publish = false
 
 [workspace.dependencies]
 we-core = { path = "crates/we-core" }
+we-genes = { path = "crates/we-genes" }
 we-world = { path = "crates/we-world" }
 we-scene = { path = "crates/we-scene" }
 we-sound = { path = "crates/we-sound" }
