@@ -1474,10 +1474,10 @@ fn towards_water(
     best.map(|(dx, dz, _)| (dx, dz))
 }
 
-/// Metres an hour's walk is drawn at: people at work and foraging stop and start, so a walk is
-/// spread over the hour at this pace rather than done in a minute at full stride.
-const WALK_M_PER_HOUR: f32 = 300.0;
-const RUN_M_PER_HOUR: f32 = 900.0;
+/// Metres an hour's walk is drawn at: the same steady pace on screen as the animals, about
+/// 1.5 m a second at speed 1; a longer way is spread over the whole hour.
+const WALK_M_PER_HOUR: f32 = crate::live::PACE;
+const RUN_M_PER_HOUR: f32 = 3.0 * crate::live::PACE;
 /// A stride, metres, for which foot is forward.
 const STRIDE_M: f32 = 0.7;
 

@@ -11,8 +11,13 @@
 //! main thread:    clock ─ hand new models to the renderer ─ swap days ─ sun, figures ┘
 //! ```
 //!
-//! At speed 1 one game day takes [`SECONDS_PER_DAY`] real seconds. The clock never runs past a
-//! day that is not ready to show: then it waits at the end of the day it is on.
+//! At speed 1 one game day takes [`SECONDS_PER_DAY`] real seconds, and the dark hours of a night
+//! pass [`NIGHT_HURRY`] times quicker. The clock never runs past a day that is not ready to show:
+//! then it waits at the end of the day it is on.
+//!
+//! The light is kept calm however fast time runs: the sun never moves faster than
+//! [`LIGHT_RATE`] across the sky, and when a day goes by quicker than [`STEADY_BELOW`] the light
+//! stops following the hours and holds the day's afternoon sun.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
@@ -33,7 +38,23 @@ use crate::people_figures::{self, Folk, Parts};
 use crate::world::{Growing, WorldSpec};
 
 /// Real seconds one game day takes at speed 1.
-pub const SECONDS_PER_DAY: f64 = 10.0;
+pub const SECONDS_PER_DAY: f64 = 240.0;
+/// How much quicker the clock runs while the sun is well under the horizon.
+pub const NIGHT_HURRY: f64 = 4.0;
+/// The sun counts as well under the horizon below this, radians (the end of dusk, 6 degrees).
+const DARK: f32 = -6.0 * std::f32::consts::PI / 180.0;
+/// Most the sun may move across the sky in one real second, radians (2 degrees): a dawn takes
+/// the better part of a minute, never a flash.
+pub const LIGHT_RATE: f32 = 2.0 * std::f32::consts::PI / 180.0;
+/// When a day goes by in fewer real seconds than this, the light holds still at
+/// [`STEADY_HOUR`] instead of racing round.
+pub const STEADY_BELOW: f64 = 90.0;
+/// The hour whose sun the light holds when time runs fast: just past noon, so even a northern
+/// winter keeps what little daylight it has.
+pub const STEADY_HOUR: f64 = 13.0;
+/// How far an animal walks in one game hour, metres, before it stops and does what it came to
+/// do: about 1.5 m a second on screen at speed 1. A longer way is walked over the whole hour.
+pub const PACE: f32 = 1.5 * (SECONDS_PER_DAY / 24.0) as f32;
 /// The speeds keys 1, 2 and 3 choose.
 pub const SPEEDS: [u32; 3] = [1, 4, 16];
 /// Days each thread may run ahead of the next one down the line.
@@ -89,15 +110,21 @@ impl Clock {
         true
     }
 
-    /// Move on by `seconds` of real time, but not past the end of day `last`, the last day
-    /// ready to show. True if the clock moved.
-    pub fn advance(&mut self, seconds: f64, last: u32) -> bool {
+    /// Real seconds a whole day takes at this speed, with the night hurried by `hurry`.
+    pub fn day_seconds(&self, hurry: f64) -> f64 {
+        SECONDS_PER_DAY / self.speed.max(1) as f64 / hurry.max(1.0)
+    }
+
+    /// Move on by `seconds` of real time, `hurry` times quicker than the speed alone (the dark
+    /// of the night), but not past the end of day `last`, the last day ready to show. True if
+    /// the clock moved.
+    pub fn advance(&mut self, seconds: f64, hurry: f64, last: u32) -> bool {
         if self.paused || seconds <= 0.0 {
             return false;
         }
         let now = self.hours();
         let end = (last as f64 + 1.0) * 24.0 - 1e-6;
-        let to = (now + seconds * self.speed as f64 * 24.0 / SECONDS_PER_DAY).min(end);
+        let to = (now + seconds * 24.0 / self.day_seconds(hurry)).min(end);
         if to <= now {
             return false;
         }
@@ -156,6 +183,11 @@ impl DayFigures {
     fn at_sim(&self, scene: &Scene, day: &Day, hour: f64) -> Vec<Placed> {
         let h = (hour.floor().max(0.0) as usize).min(23);
         let f = (hour - h as f64).clamp(0.0, 1.0) as f32;
+        // It walks at the pace, then stands where it came; a long way takes the whole hour.
+        let walked = |d: f32| {
+            let takes = (d / PACE).clamp(1e-6, 1.0);
+            (f / takes).min(1.0)
+        };
         let (now, then) = (&self.hours[h], &self.hours[h + 1]);
         now.iter()
             .map(|a| {
@@ -163,6 +195,7 @@ impl DayFigures {
                 if let Ok(k) = then.binary_search_by_key(&a.id, |b| b.id) {
                     let b = &then[k];
                     let (dx, dz) = (b.x - a.x, b.z - a.z);
+                    let f = walked(dx.hypot(dz));
                     p.x = a.x + dx * f;
                     p.z = a.z + dz * f;
                     if dx.hypot(dz) > 0.3 {
@@ -440,6 +473,9 @@ pub struct Live {
     ground: look::Ground,
     /// The first day shown: the landing day.
     start: u32,
+    /// Where the light's sun stands now (elevation, azimuth), moving towards the clock's sun no
+    /// faster than [`LIGHT_RATE`]; none until the first frame.
+    light: Option<(f32, f32)>,
     /// Time spent setting the figures down each frame, ms, and frames counted.
     pub figure_ms: (f64, u32),
     /// Time spent making the people's mesh parts anew, ms, and how often.
@@ -494,6 +530,7 @@ impl Live {
                 shift: 0.0,
             },
             start: spec.days,
+            light: None,
             figure_ms: (0.0, 0),
             people_ms: (0.0, 0),
             band: None,
@@ -610,7 +647,7 @@ impl Live {
                 opening: None,
             },
         };
-        self.place(&mut s)?;
+        self.place(&mut s, None)?;
         Ok(s)
     }
 
@@ -792,6 +829,37 @@ impl Live {
         self.apply(engine, w.p)
     }
 
+    /// Where the sun truly stands at the clock's hour.
+    fn true_sun(&self) -> Option<(f32, f32)> {
+        let shown = self.shown.as_ref()?;
+        let of_year = shown.day.day + self.clock.day.saturating_sub(shown.index);
+        Some(look::sun(
+            self.scene.latitude as f64,
+            of_year,
+            self.clock.hour,
+        ))
+    }
+
+    /// How much quicker than its speed the clock runs now: in the dark of the night, quicker.
+    fn hurry(&self) -> f64 {
+        match self.true_sun() {
+            Some((elevation, _)) if elevation < DARK => NIGHT_HURRY,
+            _ => 1.0,
+        }
+    }
+
+    /// The sun the light heads for: the clock's, or when days go by too fast to follow, the
+    /// afternoon's.
+    fn sun_wanted(&self) -> Option<(f32, f32)> {
+        let shown = self.shown.as_ref()?;
+        if self.clock.day_seconds(1.0) < STEADY_BELOW {
+            let of_year = shown.day.day + self.clock.day.saturating_sub(shown.index);
+            Some(look::sun(self.scene.latitude as f64, of_year, STEADY_HOUR))
+        } else {
+            self.true_sun()
+        }
+    }
+
     /// The people and camp of the day shown at this hour, in window metres.
     fn folk(&self, hour: f64) -> Result<Folk, String> {
         let shown = self.shown.as_ref().ok_or("no day shown")?;
@@ -812,18 +880,25 @@ impl Live {
         Ok(iso::spots(&self.folk(hour)?.people, &animals))
     }
 
-    /// The sun at the clock's hour; the animals, the people and their camp where they are at
-    /// it, and the camp's fires. The mesh goes to the renderer again only when the day or the
-    /// hour turns (with people on the land); between, only the pieces move.
-    fn place(&mut self, s: &mut iso::Scene) -> Result<(), String> {
+    /// The light's sun; the animals, the people and their camp where they are at the clock's
+    /// hour, and the camp's fires. `seconds` is the real time since the last frame: the light
+    /// moves towards the sun it wants by no more than [`LIGHT_RATE`] a second; with none it
+    /// goes straight there. The mesh goes to the renderer again only when the day or the hour
+    /// turns (with people on the land); between, only the pieces move.
+    fn place(&mut self, s: &mut iso::Scene, seconds: Option<f64>) -> Result<(), String> {
+        let want = self.sun_wanted().ok_or("no day shown")?;
+        let light = match (self.light, seconds) {
+            (Some(now), Some(dt)) => calm(now, want, LIGHT_RATE * dt as f32),
+            _ => want,
+        };
+        self.light = Some(light);
         self.follow_band(false);
         let hour = self.clock.hour;
         let h = (hour.floor().max(0.0) as u8).min(23);
         let folk = self.folk(hour)?;
         let shown = self.shown.as_mut().ok_or("no day shown")?;
-        let (elevation, azimuth) = look::sun(self.scene.latitude as f64, shown.day.day, hour);
-        s.frame.sun_elevation = elevation;
-        s.frame.sun_azimuth = azimuth;
+        s.frame.sun_elevation = light.0;
+        s.frame.sun_azimuth = light.1;
         s.ground = self.ground;
         let err = |e: we_iso::Error| e.to_string();
         let t = Instant::now();
@@ -886,13 +961,17 @@ impl Live {
         } else {
             shown
         };
-        if !self.clock.advance(seconds, last) {
-            return Ok(false);
-        }
+        let hurry = self.hurry();
+        let ticked = self.clock.advance(seconds, hurry, last);
         while self.clock.day > self.day_shown().unwrap_or(u32::MAX) {
             self.swap(&mut s.engine)?;
         }
-        self.place(s)?;
+        // The light may still be on its way when the clock stands.
+        let settled = self.light == self.sun_wanted();
+        if !ticked && settled {
+            return Ok(false);
+        }
+        self.place(s, Some(seconds))?;
         Ok(true)
     }
 
@@ -912,8 +991,30 @@ impl Live {
         }
         self.clock.set_hours(hours);
         self.follow_band(true);
-        self.place(s)
+        self.place(s, None)
     }
+}
+
+/// Move the light's sun from `now` towards `want` by at most `step` radians in each of its
+/// elevation and azimuth, the azimuth the short way round.
+fn calm(now: (f32, f32), want: (f32, f32), step: f32) -> (f32, f32) {
+    use std::f32::consts::{PI, TAU};
+    // Close enough is there, exactly, so the light settles.
+    let toward = |a: f32, d: f32, to: f32| {
+        if d.abs() <= step {
+            to
+        } else {
+            a + d.signum() * step
+        }
+    };
+    let turn = (want.1 - now.1 + PI).rem_euclid(TAU) - PI;
+    let az = toward(now.1, turn, want.1);
+    let az = if az == want.1 {
+        az
+    } else {
+        (az + PI).rem_euclid(TAU) - PI
+    };
+    (toward(now.0, want.0 - now.0, want.0), az)
 }
 
 /// A sequence of stills across time, as the window would show it running: for each still the
@@ -1002,18 +1103,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_day_takes_ten_seconds_at_speed_one() {
+    fn a_day_takes_four_minutes_at_speed_one() {
         let mut c = Clock::new(140, 6.0);
-        assert!(c.advance(SECONDS_PER_DAY / 4.0, 200));
+        assert!(c.advance(SECONDS_PER_DAY / 4.0, 1.0, 200));
         assert_eq!(c.day, 140);
         assert!((c.hour - 12.0).abs() < 1e-9);
         c.key("2");
         assert_eq!(c.speed, 4);
-        c.advance(SECONDS_PER_DAY / 4.0, 200);
+        c.advance(SECONDS_PER_DAY / 4.0, 1.0, 200);
         assert_eq!(c.day, 141);
         assert!((c.hour - 12.0).abs() < 1e-9);
         c.key("3");
-        c.advance(SECONDS_PER_DAY, 200);
+        c.advance(SECONDS_PER_DAY, 1.0, 200);
         assert_eq!((c.day, c.hour.round() as u32), (157, 12));
     }
 
@@ -1022,7 +1123,7 @@ mod tests {
         let mut c = Clock::new(3, 10.0);
         assert!(c.key(" "));
         assert!(c.paused);
-        assert!(!c.advance(5.0, 10));
+        assert!(!c.advance(5.0, 1.0, 10));
         assert_eq!(
             c,
             Clock {
@@ -1031,7 +1132,7 @@ mod tests {
             }
         );
         c.key(" ");
-        assert!(c.advance(1.0, 10));
+        assert!(c.advance(1.0, 1.0, 10));
         assert!(!c.key("x"));
     }
 
@@ -1039,13 +1140,53 @@ mod tests {
     fn the_clock_waits_at_the_end_of_the_last_day_ready() {
         let mut c = Clock::new(5, 20.0);
         c.key("3");
-        assert!(c.advance(30.0, 5));
+        assert!(c.advance(30.0, 1.0, 5));
         assert_eq!(c.day, 5);
         assert!(c.hour > 23.99 && c.hour < 24.0);
         // Nothing more to move until the next day is ready.
-        assert!(!c.advance(1.0, 5));
-        assert!(c.advance(0.01, 6));
+        assert!(!c.advance(1.0, 1.0, 5));
+        assert!(c.advance(0.01, 1.0, 6));
         assert_eq!(c.day, 6);
+    }
+
+    #[test]
+    fn the_night_hurries_and_fast_time_runs_the_days_by() {
+        let mut c = Clock::new(10, 0.0);
+        c.advance(SECONDS_PER_DAY / 24.0, NIGHT_HURRY, 20);
+        assert!(
+            (c.hour - NIGHT_HURRY).abs() < 1e-9,
+            "four night hours in one day hour"
+        );
+        assert!(
+            c.day_seconds(1.0) >= STEADY_BELOW,
+            "the light follows the hours at speed 1"
+        );
+        c.key("3");
+        assert!(
+            c.day_seconds(1.0) < STEADY_BELOW,
+            "and holds still at the top speed"
+        );
+    }
+
+    #[test]
+    fn the_light_never_jumps() {
+        use std::f32::consts::PI;
+        let step = LIGHT_RATE / 60.0;
+        // From deep night to noon, frame by frame.
+        let mut now = (-0.5, -2.5);
+        let want = (0.6, 3.0);
+        let mut frames = 0;
+        while now != want {
+            let next = calm(now, want, step);
+            assert!((next.0 - now.0).abs() <= step + 1e-6);
+            let turn = ((next.1 - now.1 + PI).rem_euclid(2.0 * PI) - PI).abs();
+            assert!(turn <= step + 1e-6, "the short way round, {turn}");
+            now = next;
+            frames += 1;
+            assert!(frames < 100_000);
+        }
+        // Over a minute of frames for that swing: a slow dawn, not a flash.
+        assert!(frames as f32 / 60.0 > 30.0, "{frames}");
     }
 
     fn spec(days: u32) -> WorldSpec {
@@ -1119,9 +1260,16 @@ mod tests {
             for (a, m) in at.iter().zip(&half) {
                 assert_eq!(a.id, m.id);
                 if let Some(b) = later.iter().find(|b| b.id == a.id) {
-                    assert!((m.x - (a.x + b.x) / 2.0).abs() < 1e-3);
-                    assert!((m.z - (a.z + b.z) / 2.0).abs() < 1e-3);
-                    if (b.x - a.x).hypot(b.z - a.z) > 1.0 {
+                    // Half an hour in, a short way is walked to its end; a long one at least
+                    // half, never past its end.
+                    let way = (b.x - a.x).hypot(b.z - a.z);
+                    let gone = (m.x - a.x).hypot(m.z - a.z);
+                    if way <= PACE / 2.0 {
+                        assert!((gone - way).abs() < 1e-3, "{gone} of {way}");
+                    } else {
+                        assert!(gone >= way / 2.0 - 1e-3 && gone <= way + 1e-3);
+                    }
+                    if way > 1.0 {
                         moved += 1;
                     }
                 }

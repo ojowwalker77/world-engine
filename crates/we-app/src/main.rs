@@ -21,8 +21,9 @@
 //!                                    the same as stills, asking for wood at the camp on day 1, 8:00
 //! ```
 //!
-//! The window keeps the world running: one game day takes 10 seconds. Space stops and starts
-//! time, 1 / 2 / 3 run it at 1x, 4x and 16x.
+//! The window keeps the world running: one game day takes 4 minutes, its dark hours four times
+//! quicker, and the light changes no faster than a slow dawn. Space stops and starts time,
+//! 1 / 2 / 3 run it at 1x, 4x and 16x; at 4x and 16x the light holds still at early afternoon.
 //!
 //! The window (on macOS and Windows) and the stills are path traced by the iso renderer
 //! (`we-iso`): soft sun shadows, sky and bounce light. `--plain`, and the window on Linux, use
