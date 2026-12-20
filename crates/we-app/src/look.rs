@@ -28,7 +28,7 @@ pub const SOIL_RECIPES: [(&str, Option<&str>); SOILS] = [
 pub fn treegen_species(kind: Kind) -> Option<&'static str> {
     use Kind::*;
     Some(match kind {
-        Grass | StarGrass | GuineaGrass | WireGrass | SaltGrass | Moss => return None,
+        Grass | StarGrass | GuineaGrass | WireGrass | SaltGrass | Moss | PeatMoss => return None,
         Reed => "Common Reed",
         RedOatGrass => "Kangaroo Grass",
         Sedge | Papyrus => "Common Bulrush",
@@ -47,6 +47,7 @@ pub fn treegen_species(kind: Kind) -> Option<&'static str> {
         Birch => "Silver Birch",
         Heather => "Common Heather",
         Bilberry => "Bilberry",
+        BogSedge => "Cotton Grass",
     })
 }
 
