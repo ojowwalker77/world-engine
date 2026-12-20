@@ -8,6 +8,7 @@
 
 use we_iso::{CHUNK_METRES, CHUNK_TEXELS, Chunk, MAX_PLANTS, Plant, SOILS};
 use we_scene::{Day, Scene, water_class};
+use we_world::land::Rock;
 use we_world::life::plants::{ALL, Kind, Layer};
 use we_world::weather::DAYS_PER_YEAR;
 
@@ -52,6 +53,12 @@ const SNOW_COVERS_MM: f64 = 25.0;
 const SNOW_MM_PER_M: f64 = 300.0;
 /// Metres along the edge of the renderer's window kept clear of plants.
 const EDGE_CLEAR_M: f64 = 8.0;
+/// Metres from the land's edge to the edge of the window: the cut side and its foot.
+const SIDE_M: f64 = 4.0;
+/// Metres the cut side reaches out while it falls to the foot; the rest is flat foot.
+const SIDE_SLOPE_M: f64 = 3.67;
+/// The foot lies this far below the land's lowest ground, metres.
+const FOOT_BELOW_M: f64 = 4.0;
 /// Ice that reads as a frozen surface rather than open water, cm.
 const ICE_SHOWS_CM: f64 = 3.0;
 
@@ -177,11 +184,48 @@ pub fn sun(latitude: f64, day: u32, hour: f64) -> (f32, f32) {
     (up.clamp(-1.0, 1.0).asin() as f32, east.atan2(-north) as f32)
 }
 
+/// The rock at height `h` (metres) under cell `i`: the first bed whose base lies below `h`,
+/// else the basement.
+pub fn rock_at(scene: &Scene, i: usize, h: f64) -> Rock {
+    scene.beds[i]
+        .iter()
+        .find(|&&(base, _)| h >= base as f64)
+        .map_or(scene.basement, |&(_, r)| r)
+}
+
+/// How a rock bed shows on the land's cut sides, from the soils every season paints: hard
+/// crystalline rock as gravel, the sandy and ashy rocks as sand, clay and shale as bare earth.
+pub fn side_paint(rock: Rock) -> SoilPaint {
+    match rock {
+        Rock::Granite | Rock::Basalt | Rock::Limestone => SoilPaint::Ground("dirt", Some("gravel")),
+        Rock::Sandstone | Rock::Alluvium | Rock::Tuff | Rock::Evaporite => {
+            SoilPaint::Ground("dirt", Some("sand"))
+        }
+        Rock::Shale => SoilPaint::Ground("dirt", None),
+    }
+}
+
+/// Set one texel's soil shares from weights: scaled to add up to 255, rounding leftovers to
+/// the strongest soil.
+fn put_shares(soil: &mut [u8], t: usize, tx: usize, ty: usize, weights: [f64; SOILS]) {
+    let sum: f64 = weights.iter().map(|v| v.max(0.0)).sum::<f64>().max(1e-9);
+    let top = (0..SOILS)
+        .max_by(|&a, &b| weights[a].total_cmp(&weights[b]))
+        .unwrap_or(0);
+    let mut shares = [0i32; SOILS];
+    for (l, v) in weights.iter().enumerate() {
+        shares[l] = (v.max(0.0) / sum * 255.0).floor() as i32;
+    }
+    shares[top] += 255 - shares.iter().sum::<i32>();
+    for (l, &share) in shares.iter().enumerate() {
+        soil[((l / 4) * t * t + ty * t + tx) * 4 + l % 4] = share as u8;
+    }
+}
+
 /// Build the view of one recorded day. `seed` fixes where in each cell the plants stand.
 pub fn build(scene: &Scene, day: &Day, seed: u64) -> View {
     let n = scene.size;
     let cell = scene.cell_m as f64;
-    let span = (n - 1) as f64 * cell;
     let field = Field { scene };
     let month = day.month as usize % 12;
     let frame = scene.frame(day);
@@ -252,25 +296,39 @@ pub fn build(scene: &Scene, day: &Day, seed: u64) -> View {
     let soils = if winter { WINTER_SOILS } else { SUMMER_SOILS };
 
     let cm = CHUNK_METRES as f64;
-    let chunks_per_side = (span / cm).ceil().max(1.0) as i32;
-    // The renderer always holds a full window of chunks. The land sits in its middle; the rest
-    // is a bare plinth a little below the land's lowest point, so the land reads as one block.
+    // The renderer always holds a full window of chunks. The land sits in its middle as a block
+    // cut out of the ground: its sides slope steeply down to a flat foot a little below the
+    // land's lowest point, and show the sim's rock beds at each height. Where the land and its
+    // sides would not fit the window, rings of edge cells are left out.
     let win = we_iso::WINDOW_CHUNKS as i32;
+    let win_m = win as f64 * cm;
+    let ring = (((n as f64 * cell + 2.0 * SIDE_M - win_m) / (2.0 * cell))
+        .ceil()
+        .max(0.0) as usize)
+        .min(n.saturating_sub(2) / 2);
+    // The land shown, in the sim's metres (cell centres sit at c * cell): whole cells.
+    let (a, b) = (
+        (ring as f64 - 0.5) * cell,
+        ((n - 1 - ring) as f64 + 0.5) * cell,
+    );
+    let chunks_per_side = ((b - a + 2.0 * SIDE_M) / cm).ceil().max(1.0) as i32;
     let o = -(win - chunks_per_side).max(0) / 2;
-    let plinth = scene.height.iter().copied().fold(f32::MAX, f32::min) - 4.0;
+    // Window metres = sim metres + shift, with the land in the middle of the window.
+    let shift = o as f64 * cm + (win_m - (b - a)) / 2.0 - a;
+    let plinth = scene.height.iter().copied().fold(f32::MAX, f32::min) as f64 - FOOT_BELOW_M;
     let t = CHUNK_TEXELS as usize;
 
     // Plants first: each chunk also needs its neighbours'.
     let mut placed: Vec<Vec<Placed>> = vec![Vec::new(); (win * win) as usize];
     let mut looks: Vec<Look> = Vec::new();
     let mut turfs: Vec<u8> = Vec::new();
+    // Which chunk of the window a spot (window metres) lies in.
     let chunk_of = |x: f32, z: f32| -> Option<usize> {
         let (i, j) = (
-            (x as f64 / cm).floor() as i32,
-            (z as f64 / cm).floor() as i32,
+            (x as f64 / cm).floor() as i32 - o,
+            (z as f64 / cm).floor() as i32 - o,
         );
-        (i >= 0 && j >= 0 && i < chunks_per_side && j < chunks_per_side)
-            .then(|| ((j - o) * win + (i - o)) as usize)
+        (i >= 0 && j >= 0 && i < win && j < win).then(|| (j * win + i) as usize)
     };
     let cell_area = cell * cell;
     // Light near the edge of the renderer's window has too few neighbours to settle, and
@@ -279,8 +337,16 @@ pub fn build(scene: &Scene, day: &Day, seed: u64) -> View {
         (o as f64 * cm + EDGE_CLEAR_M) as f32,
         ((o + win) as f64 * cm - EDGE_CLEAR_M) as f32,
     );
+    // A plant's crown also stays on the land shown, clear of its cut sides (sim metres).
     let inside = |x: f32, z: f32, reach: f32| {
-        x - reach >= lo && z - reach >= lo && x + reach <= hi && z + reach <= hi
+        let (wx, wz) = ((x as f64 + shift) as f32, (z as f64 + shift) as f32);
+        let on_land = |v: f32| v as f64 - reach as f64 >= a && v as f64 + reach as f64 <= b;
+        wx - reach >= lo
+            && wz - reach >= lo
+            && wx + reach <= hi
+            && wz + reach <= hi
+            && on_land(x)
+            && on_land(z)
     };
     for r in 0..n {
         for c in 0..n {
@@ -332,7 +398,10 @@ pub fn build(scene: &Scene, day: &Day, seed: u64) -> View {
                     if !inside(x, z, reach) {
                         continue;
                     }
-                    let Some(ch) = chunk_of(x, z) else { continue };
+                    let Some(ch) = chunk_of((x as f64 + shift) as f32, (z as f64 + shift) as f32)
+                    else {
+                        continue;
+                    };
                     if !looks.contains(&look) {
                         looks.push(look);
                     }
@@ -340,9 +409,9 @@ pub fn build(scene: &Scene, day: &Day, seed: u64) -> View {
                     placed[ch].push(Placed {
                         look: Some(look),
                         turf: 0,
-                        x,
+                        x: (x as f64 + shift) as f32,
                         y: y as f32,
-                        z,
+                        z: (z as f64 + shift) as f32,
                         scale: (grown * clump * vary as f64) as f32,
                         heading: (hash(seed ^ (i as u64) << 8 ^ k << 20 ^ m) % 8) as u32,
                         tint: unit(seed, i as u64, k, 5000 + m),
@@ -377,16 +446,19 @@ pub fn build(scene: &Scene, day: &Day, seed: u64) -> View {
                 if !inside(x, z, 2.5) {
                     continue;
                 }
-                let Some(ch) = chunk_of(x, z) else { continue };
+                let Some(ch) = chunk_of((x as f64 + shift) as f32, (z as f64 + shift) as f32)
+                else {
+                    continue;
+                };
                 if !turfs.contains(&turf) {
                     turfs.push(turf);
                 }
                 placed[ch].push(Placed {
                     look: None,
                     turf,
-                    x,
+                    x: (x as f64 + shift) as f32,
                     y: y as f32,
-                    z,
+                    z: (z as f64 + shift) as f32,
                     scale: 1.0,
                     heading: (hash(seed ^ (i as u64) << 8 ^ m) % 8) as u32,
                     tint: unit(seed, i as u64, 77, 5000 + m),
@@ -412,14 +484,26 @@ pub fn build(scene: &Scene, day: &Day, seed: u64) -> View {
             let mut soil = vec![0u8; 2 * t * t * 4];
             for ty in 0..t {
                 for tx in 0..t {
-                    let x = ci as f64 * cm + (tx as f64 + 0.5) * cm / t as f64;
-                    let z = cj as f64 * cm + (ty as f64 + 0.5) * cm / t as f64;
-                    let edge = cell / 2.0;
-                    if x < -edge || z < -edge || x > span + edge || z > span + edge {
-                        heights[(ty * t + tx) * 2] = plinth;
-                        heights[(ty * t + tx) * 2 + 1] = plinth - 20.0;
-                        // All bare earth.
-                        soil[(t * t + ty * t + tx) * 4] = 255;
+                    // This texel in sim metres.
+                    let x = ci as f64 * cm + (tx as f64 + 0.5) * cm / t as f64 - shift;
+                    let z = cj as f64 * cm + (ty as f64 + 0.5) * cm / t as f64 - shift;
+                    let out = (a - x).max(x - b).max(a - z).max(z - b);
+                    if out > 0.0 {
+                        // The cut side: steeply down from the land's edge to the foot.
+                        let (ex, ez) = (x.clamp(a, b), z.clamp(a, b));
+                        let top = ground_at(ex, ez);
+                        let h = top + (plinth - top) * (out / SIDE_SLOPE_M).min(1.0);
+                        heights[(ty * t + tx) * 2] = h as f32;
+                        heights[(ty * t + tx) * 2 + 1] = (h - 20.0) as f32;
+                        // Each rock's share, blended between the nearest cells so a bed's
+                        // edge runs smoothly along the side.
+                        let mut shares = [0f64; SOILS];
+                        for (l, &paint) in soils.iter().enumerate() {
+                            shares[l] = field.sample(ex, ez, |i| {
+                                (side_paint(rock_at(scene, i, h)) == paint) as u8 as f64
+                            });
+                        }
+                        put_shares(&mut soil, t, tx, ty, shares);
                         continue;
                     }
                     let g = ground_at(x, z);
@@ -478,19 +562,7 @@ pub fn build(scene: &Scene, day: &Day, seed: u64) -> View {
                             weights[7] = snow * sum;
                         }
                     }
-                    let sum: f64 = weights.iter().map(|v| v.max(0.0)).sum::<f64>().max(1e-9);
-                    // Rounding leftovers go to the strongest soil.
-                    let top = (0..SOILS)
-                        .max_by(|&a, &b| weights[a].total_cmp(&weights[b]))
-                        .unwrap_or(0);
-                    let mut shares = [0i32; SOILS];
-                    for (l, v) in weights.iter().enumerate() {
-                        shares[l] = (v.max(0.0) / sum * 255.0).floor() as i32;
-                    }
-                    shares[top] += 255 - shares.iter().sum::<i32>();
-                    for (l, &share) in shares.iter().enumerate() {
-                        soil[((l / 4) * t * t + ty * t + tx) * 4 + l % 4] = share as u8;
-                    }
+                    put_shares(&mut soil, t, tx, ty, weights);
                 }
             }
             chunks.push(Chunk {
@@ -503,7 +575,7 @@ pub fn build(scene: &Scene, day: &Day, seed: u64) -> View {
             });
         }
     }
-    let mid = span / 2.0;
+    let mid = (a + b) / 2.0;
     View {
         origin: (o, o),
         chunks,
@@ -511,8 +583,8 @@ pub fn build(scene: &Scene, day: &Day, seed: u64) -> View {
         looks,
         turfs,
         soils,
-        centre: [mid, ground_at(mid, mid), mid],
-        span,
+        centre: [mid + shift, ground_at(mid, mid), mid + shift],
+        span: b - a,
     }
 }
 
@@ -635,6 +707,62 @@ mod tests {
                     .sum();
                 assert_eq!(sum, 255);
             }
+        }
+    }
+
+    #[test]
+    fn the_land_is_cut_down_to_a_foot_showing_its_rock() {
+        let g = grow(WorldSpec {
+            seed: 5,
+            days: 1,
+            sandbox: true,
+            ..WorldSpec::default()
+        });
+        let v = build(&g.scene, &g.day, 1);
+        let t = CHUNK_TEXELS as usize;
+        let win = we_iso::WINDOW_CHUNKS as usize;
+        let foot = g.scene.height.iter().copied().fold(f32::MAX, f32::min) - FOOT_BELOW_M as f32;
+        let mut rock: Vec<usize> = Rock::ALL
+            .iter()
+            .map(|&r| v.soils.iter().position(|&q| q == side_paint(r)).unwrap())
+            .collect();
+        rock.sort();
+        rock.dedup();
+        // The sandbox fills the window, so its edge cells are left out to make room for the sides.
+        assert!(v.span + 2.0 * SIDE_M <= win as f64 * CHUNK_METRES as f64 + 1e-9);
+        let row = |j: usize| -> Vec<(f32, [u8; SOILS])> {
+            // One row of texels across the whole window, at texel row j of the window.
+            (0..win * t)
+                .map(|x| {
+                    let c = &v.chunks[(j / t) * win + x / t];
+                    let p = (j % t) * t + x % t;
+                    let mut s = [0u8; SOILS];
+                    for (l, v) in s.iter_mut().enumerate() {
+                        *v = c.soil[((l / 4) * t * t + p) * 4 + l % 4];
+                    }
+                    (c.heights[p * 2], s)
+                })
+                .collect()
+        };
+        let mid = row(win * t / 2);
+        // The window's rim is foot on every side, so the renderer's wrap meets foot.
+        assert!((mid[0].0 - foot).abs() < 1e-3 && (mid[mid.len() - 1].0 - foot).abs() < 1e-3);
+        assert!(row(0).iter().all(|(h, _)| (h - foot).abs() < 1e-3));
+        // From the window's edge in to the land, the side only climbs and shows only rock.
+        let side = (SIDE_M * t as f64 / CHUNK_METRES as f64) as usize;
+        for w in mid[..side].windows(2) {
+            assert!(w[1].0 >= w[0].0);
+        }
+        for (_, s) in &mid[..side] {
+            let on_rock: u32 = rock.iter().map(|&l| s[l] as u32).sum::<u32>();
+            assert_eq!(on_rock, 255);
+        }
+        assert!(mid[side].0 > foot + 1.0);
+        // No plant stands on the sides.
+        let lo = v.origin.0 as f64 * CHUNK_METRES as f64 + SIDE_M;
+        let hi = lo + v.span;
+        for p in v.placed.iter().flatten() {
+            assert!((lo..=hi).contains(&(p.x as f64)) && (lo..=hi).contains(&(p.z as f64)));
         }
     }
 
