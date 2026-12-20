@@ -10,6 +10,7 @@ the engine never imports it.
 crates/
   we-core/      time and ticks, stable ids, seeded random streams, commands, log, replay, hashes
   we-world/     shared world plugins: `land` (rock, relief, streams, climate), `weather`, `life` (plants, animals, people's bodies), and `drift`, placeholder walkers
+  we-know/      know-how held only in people's heads: learned by doing, watching and being taught, lost with its last holder
   we-headless/  zero-player runner: no game, no graphics; replay tests live here
   we-scene/     what a view draws: per-cell heights and colours, a day-by-day history to scrub
   we-sound/     which recordings play and how, mixed from the ground under them (rules in data/sounds.json)
@@ -301,6 +302,21 @@ year of the land's own weather by a fixed lab routine (fed, dressed for each hou
 of doors, sleeping in an unheated shelter), plus the coldest night out and a fall into the lake,
 and follows 10,000 births to death a day at a time, kept fed and warm, against forager and
 pre-industrial life tables (`people.rs`).
+
+## Know-how
+
+`we-know` keeps what people know how to do (fire, wood, fishing, planting) in their heads and
+nowhere else. Each person has a level in each craft. It grows by doing (a grown person keeps a
+fire and works one trade; how good they can get depends on a gift for it and diligence), by
+watching the best hand (only the gist), and by being taught as a child by a parent who knows,
+or a little by the band's best if neither does. Crafts a grown person stops doing fade. When the
+last person who knows a craft dies, the band has lost it; someone may work it out again alone,
+rarely. A craft held well for 45 years without a break is a tradition, and a master of a trade
+whose family has mastered it three generations in a row can be put forward to lead.
+
+For now it rides on the stand-in band from `we-genes`; wiring it into living bodies comes next.
+`cargo run -p we-know --release -- --report DIR` lives 11 founders for 150 years on 400 seeds,
+with know-how passed on three ways (not at all, by watching, by watching and teaching).
 
 ## Determinism rules
 
