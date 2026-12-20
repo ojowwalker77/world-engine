@@ -16,6 +16,7 @@ we-core.workspace = true
 we-world.workspace = true
 we-scene.workspace = true
 we-iso.workspace = true
+we-play.workspace = true
 wgpu = "31"
 winit = "0.30"
 pollster = "1"
@@ -28,3 +29,6 @@ objc2 = "0.6"
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFCGTypes", "CFData", "CFString"] }
 objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGColorSpace", "CGDataProvider", "CGImage"] }
 objc2-quartz-core = { version = "0.3", default-features = false, features = ["std", "CALayer", "CATransaction", "objc2-core-foundation"] }
+
+[dev-dependencies]
+we-train.workspace = true

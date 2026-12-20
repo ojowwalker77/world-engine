@@ -134,11 +134,26 @@ pub struct iso_camera {
 }
 
 #[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct iso_lantern {
     pub position: [f32; 3],
     pub radius: f32,
     pub colour: [f32; 3],
 }
+
+/// A fire burning on the ground: the renderer draws its flames, smoke and sparks, lights the
+/// ground around it and treads the grass down. Strength 0 draws no flame but still clears the
+/// grass of its bed.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct iso_fire {
+    pub position: [f32; 3],
+    /// 0 to 1.
+    pub strength: f32,
+}
+
+pub const ISO_MAX_FIRES: usize = 8;
+pub const ISO_MAX_LAMPS: usize = 16;
 
 /// `iso_finish`: how a figure's surface is made, for the hardware-traced crowd.
 pub const ISO_HIDE: u32 = 6;
@@ -195,7 +210,7 @@ pub struct iso_frame {
     pub sun_elevation: f32,
     pub sun_azimuth: f32,
     pub lantern: *const iso_lantern,
-    pub fires: *const c_void,
+    pub fires: *const iso_fire,
     pub fire_count: u32,
     pub cut_position: [f32; 3],
     pub cut_radius: f32,

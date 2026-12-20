@@ -9,8 +9,10 @@
 //! for 1x, 4x, 16x, Esc to quit. W, F, R or S and then a click on the land asks the band for
 //! something there (`play.rs`); Esc stops choosing.
 
+use std::cell::RefCell;
 #[cfg(not(target_os = "macos"))]
 use std::ffi::c_void;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use winit::application::ApplicationHandler;
@@ -48,6 +50,8 @@ struct App {
     since: Instant,
     gpu_ms: f32,
     play: Play,
+    /// Asks placed with a click, waiting to go to the band.
+    asks: Rc<RefCell<Vec<we_scene::people::AskSpot>>>,
 }
 
 /// Output (TSR) and internal (path-traced) sizes for a window of physical size `phys` at
@@ -120,6 +124,9 @@ impl App {
         // A long rest (paused, nothing moving) counts as no time.
         let seconds = self.last.elapsed().as_secs_f64().min(0.1);
         self.last = Instant::now();
+        for ask in self.asks.borrow_mut().drain(..) {
+            self.live.ask(Some(ask));
+        }
         if let Err(e) = self.live.update(&mut o.scene, seconds) {
             self.error = Some(e);
             el.exit();
@@ -127,6 +134,12 @@ impl App {
         }
         // The panel draws again only when its words change.
         self.play.state.clock = self.live.panel_clock();
+        if let Some((lines, standing)) = self.live.band_panel() {
+            if self.play.state.chronicle != lines {
+                self.play.state.chronicle = lines.to_vec();
+            }
+            self.play.state.standing = standing.map(|a| a.kind);
+        }
         self.play.show(&o.window);
         o.scene.frame.time = self.started.elapsed().as_secs_f64();
         o.window.pre_present_notify();
@@ -310,7 +323,12 @@ pub fn run(live: Live, shot: Shot) -> Result<(), String> {
         since: Instant::now(),
         gpu_ms: 0.0,
         play: Play::new(PanelState::default()),
+        asks: Rc::new(RefCell::new(Vec::new())),
     };
+    if app.live.band_panel().is_some() {
+        let asks = app.asks.clone();
+        app.play.on_ask(move |a| asks.borrow_mut().push(a));
+    }
     el.run_app(&mut app).map_err(|e| e.to_string())?;
     match app.error {
         Some(e) => Err(e),

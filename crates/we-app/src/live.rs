@@ -1,7 +1,8 @@
 //! The world kept running: the sim goes on day after day on its own thread a few days ahead of
 //! what is shown, each new day is made ready for the renderer on a second thread, and a clock
 //! moves the picture through the hours: the sun follows the hour, the animals walk from one
-//! hour's spot to the next, and when the day turns the new day's land, water, snow, plants and
+//! hour's spot to the next, the settlers go about their tasks and their fires burn and go out,
+//! and when the day turns the new day's land, water, snow, plants and
 //! animals take the old one's place.
 //!
 //! ```text
@@ -25,12 +26,15 @@ use std::time::{Duration, Instant};
 
 use we_core::prelude::*;
 use we_iso::{Engine, Figures, Opening, Piece, SOILS, Soil, Water};
-use we_scene::people::PeopleDay;
+use we_play::Session;
+use we_scene::people::{AskSpot, PeopleDay};
 use we_scene::{Day, Scene};
 
 use crate::figures::{self, Form, Placed};
+use crate::game::Game;
 use crate::iso::{self, Model, Shot};
 use crate::look::{self, SoilPaint};
+use crate::people_figures::{self, Folk, Parts};
 use crate::world::{Growing, WorldSpec};
 
 /// Real seconds one game day takes at speed 1.
@@ -134,6 +138,10 @@ impl Clock {
 /// returns becomes that day's `people`.
 pub type People = Box<dyn FnMut(u32, &Sim<NoGame>) -> Option<Arc<PeopleDay>> + Send>;
 
+/// Makes up a day of people for a day that has none of its own: only to review how people are
+/// drawn (`--people-fixture`, `--people-lineup`).
+pub type Fill = fn(&Scene, &Day) -> PeopleDay;
+
 /// The animals of one day: where each was at every hour, as figures, so they can be set down
 /// between one hour's spot and the next at any moment of the day.
 pub struct DayFigures {
@@ -198,6 +206,16 @@ impl DayFigures {
                 p
             })
             .collect()
+    }
+
+    /// Mesh parts the animals take; the people's come after them.
+    pub fn parts(&self) -> u32 {
+        self.forms.len() as u32
+    }
+
+    /// `scene.frame(day)` of this day.
+    pub fn frame(&self) -> &[u8] {
+        &self.frame
     }
 
     /// The pieces that set these animals down, for the mesh of this day.
@@ -363,19 +381,24 @@ fn prepare(
 fn run_sim(
     spec: WorldSpec,
     mut people: Option<People>,
+    fill: Option<Fill>,
     first: SyncSender<(Arc<Scene>, u64)>,
     days: SyncSender<(u32, Day)>,
 ) {
     let (scene, mut g) = Growing::new(spec);
+    let scene = Arc::new(scene);
     g.skip_to(spec.days);
     let hash = g.sim.state_hash();
-    if first.send((Arc::new(scene), hash)).is_err() {
+    if first.send((scene.clone(), hash)).is_err() {
         return;
     }
     loop {
         let (index, mut day) = g.next_day();
         if let Some(p) = people.as_mut() {
             day.people = p(index, &g.sim);
+        }
+        if let (None, Some(fill)) = (&day.people, fill) {
+            day.people = Some(Arc::new(fill(&scene, &day)));
         }
         if days.send((index, day)).is_err() {
             return;
@@ -414,7 +437,25 @@ struct Shown {
     index: u32,
     day: Day,
     figures: DayFigures,
+    /// The mesh parts of the people and camp for the hour they were made for, once the
+    /// renderer has them.
+    people: Option<(u8, Parts)>,
 }
+
+/// Moments of an hour the people's mesh parts are made for: every five minutes, so a walker's
+/// strides and whatever anyone does in the hour are all there.
+const MOMENTS: u32 = 12;
+
+/// The settlers living on the land as the clock runs: their session, and the last world days
+/// shown, for the chronicle.
+struct Band {
+    game: Game<Session>,
+    /// Run day and the world's day for it, the last two shown.
+    worlds: VecDeque<(u32, Day)>,
+}
+
+/// Longest wait for the band to live up to the clock in a still (the valley grows first).
+const BAND_WAIT: Duration = Duration::from_secs(120);
 
 /// The running world as the main thread sees it: the clock, the day on screen and the days
 /// waiting to be shown.
@@ -437,19 +478,28 @@ pub struct Live {
     light: Option<(f32, f32)>,
     /// Time spent setting the figures down each frame, ms, and frames counted.
     pub figure_ms: (f64, u32),
+    /// Time spent making the people's mesh parts anew, ms, and how often.
+    pub people_ms: (f64, u32),
+    band: Option<Band>,
 }
 
 impl Live {
     /// Grow the world to its first day (`spec.days`) and start it running. Blocks while the
     /// world grows.
-    pub fn start(spec: WorldSpec, hour: f64, people: Option<People>) -> Result<Self, String> {
+    /// `fill` makes up people for days the sim has none for, only to review how they are drawn.
+    pub fn start(
+        spec: WorldSpec,
+        hour: f64,
+        people: Option<People>,
+        fill: Option<Fill>,
+    ) -> Result<Self, String> {
         let t = Instant::now();
         let (first_tx, first_rx) = sync_channel(1);
         let (days_tx, days_rx) = sync_channel(AHEAD);
         let (out_tx, out_rx) = sync_channel(AHEAD);
         std::thread::Builder::new()
             .name("sim".into())
-            .spawn(move || run_sim(spec, people, first_tx, days_tx))
+            .spawn(move || run_sim(spec, people, fill, first_tx, days_tx))
             .map_err(|e| e.to_string())?;
         let (scene, seed) = first_rx
             .recv()
@@ -482,7 +532,90 @@ impl Live {
             start: spec.days,
             light: None,
             figure_ms: (0.0, 0),
+            people_ms: (0.0, 0),
+            band: None,
         })
+    }
+
+    /// Let the settlers land and live, run by their brains, from the first day shown. The world
+    /// must be the one the band's valley is grown from: the sandbox, the same seed, its first
+    /// day the band's landing day.
+    pub fn with_band(&mut self, config: we_play::Config) -> Result<(), String> {
+        if config.world_day(0) != self.start {
+            return Err(format!(
+                "the band lands on world day {}, the world starts on day {}",
+                config.world_day(0),
+                self.start
+            ));
+        }
+        let seed = config.seed;
+        self.band = Some(Band {
+            game: Game::new(Session::start(config), seed),
+            worlds: VecDeque::new(),
+        });
+        Ok(())
+    }
+
+    /// Ask the band for something at a spot, or take the ask back.
+    pub fn ask(&mut self, ask: Option<AskSpot>) {
+        if let Some(b) = &mut self.band {
+            b.game.ask(ask);
+        }
+    }
+
+    /// The chronicle lines the panel shows, oldest first, and the ask standing, if the band is
+    /// on the land.
+    pub fn band_panel(&self) -> Option<(&[String], Option<AskSpot>)> {
+        let b = self.band.as_ref()?;
+        Some((&b.game.lines, b.game.standing()))
+    }
+
+    /// Where the camp is on the day shown, decimetres (before there is one, where the band is).
+    pub fn camp(&self) -> Option<(u16, u16)> {
+        let p = self.shown.as_ref()?.day.people.as_ref()?;
+        match p.camp.first() {
+            Some(c) => Some((c.x_dm, c.y_dm)),
+            // No camp yet: where the first of them stands.
+            None => p.spots.first().map(|s| (s.x_dm, s.y_dm)),
+        }
+    }
+
+    /// Take in what the band has lived up to the clock and give the day shown its people.
+    /// With `wait`, wait for the band to live that far (for stills).
+    fn follow_band(&mut self, wait: bool) {
+        let Some(b) = &mut self.band else { return };
+        let Some(shown) = &mut self.shown else { return };
+        let d = self.clock.day.saturating_sub(self.start);
+        if shown.index == self.start + d && !b.worlds.iter().any(|(i, _)| *i == d) {
+            b.worlds.push_back((d, shown.day.clone()));
+            while b.worlds.len() > 2 {
+                b.worlds.pop_front();
+            }
+        }
+        let worlds = &b.worlds;
+        let world = |i: u32| worlds.iter().find(|(k, _)| *k == i).map(|(_, w)| w.clone());
+        let t = Instant::now();
+        loop {
+            b.game.advance(d, self.clock.hour, world);
+            if !wait || b.game.caught_up(d, self.clock.hour) || t.elapsed() > BAND_WAIT {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        if shown.index != self.start + d {
+            return;
+        }
+        let people = b.game.people(d);
+        let same = match (&people, &shown.day.people) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        if !same {
+            shown.day.people = people;
+            // The mesh is made again for the people now on the land.
+            shown.people = None;
+        }
     }
 
     /// Open the renderer (into `window`, or off screen when null) and show the first day.
@@ -498,8 +631,9 @@ impl Live {
         self.follow = shot.follow;
         let first = self.rx.recv().map_err(|_| "the world stopped")??;
         self.apply(&mut engine, first)?;
-        let shown = self.shown.as_ref().expect("a day is shown");
-        let busiest = iso::busiest(&shown.figures.at(&self.scene, &shown.day, self.clock.hour));
+        // With a band, look for it on the land before choosing where to look.
+        self.follow_band(self.follow);
+        let busiest = iso::busiest(&self.spots(self.clock.hour)?);
         let camera = iso::camera_at(self.centre, self.span, shot, busiest);
         let camera = engine.snap(&camera);
         let mut s = iso::Scene {
@@ -657,9 +791,6 @@ impl Live {
                 .show(view.origin.0, view.origin.1, &chunks)
                 .map_err(err)?;
         }
-        engine
-            .set_figures(Some(figures.mesh.clone()))
-            .map_err(err)?;
         costs.show = ms(t);
         eprintln!(
             "day {index} (year day {}) on screen{}: view {:.0} ms, soils {:.0} ms, {} models grown in {:.0} ms, animals {:.0} ms; on the main thread: models in {:.0} ms, waited {:.0} ms, plants numbered in {:.0} ms, {} chunks in {:.0} ms",
@@ -679,10 +810,12 @@ impl Live {
         self.centre = view.centre;
         self.span = view.span;
         self.ground = view.ground;
+        // Their mesh, with the people's, goes to the renderer when the day is first placed.
         self.shown = Some(Shown {
             index,
             day,
             figures,
+            people: None,
         });
         Ok(())
     }
@@ -727,9 +860,31 @@ impl Live {
         }
     }
 
-    /// The light's sun, the animals where they are at the clock's hour. `seconds` is the real
-    /// time since the last frame: the light moves towards the sun it wants by no more than
-    /// [`LIGHT_RATE`] a second; with none it goes straight there.
+    /// The people and camp of the day shown at this hour, in window metres.
+    fn folk(&self, hour: f64) -> Result<Folk, String> {
+        let shown = self.shown.as_ref().ok_or("no day shown")?;
+        let frame = shown.figures.frame();
+        Ok(people_figures::folk_at(
+            &self.scene,
+            &shown.day,
+            frame,
+            hour,
+            &self.ground,
+        ))
+    }
+
+    /// Where to look for the busiest group at this hour: the people, or else the animals.
+    fn spots(&self, hour: f64) -> Result<Vec<[f32; 3]>, String> {
+        let shown = self.shown.as_ref().ok_or("no day shown")?;
+        let animals = shown.figures.at(&self.scene, &shown.day, hour);
+        Ok(iso::spots(&self.folk(hour)?.people, &animals))
+    }
+
+    /// The light's sun; the animals, the people and their camp where they are at the clock's
+    /// hour, and the camp's fires. `seconds` is the real time since the last frame: the light
+    /// moves towards the sun it wants by no more than [`LIGHT_RATE`] a second; with none it
+    /// goes straight there. The mesh goes to the renderer again only when the day or the hour
+    /// turns (with people on the land); between, only the pieces move.
     fn place(&mut self, s: &mut iso::Scene, seconds: Option<f64>) -> Result<(), String> {
         let want = self.sun_wanted().ok_or("no day shown")?;
         let light = match (self.light, seconds) {
@@ -737,21 +892,59 @@ impl Live {
             _ => want,
         };
         self.light = Some(light);
-        let shown = self.shown.as_ref().ok_or("no day shown")?;
+        self.follow_band(false);
+        let hour = self.clock.hour;
+        let h = (hour.floor().max(0.0) as u8).min(23);
+        let folk = self.folk(hour)?;
+        let shown = self.shown.as_mut().ok_or("no day shown")?;
         s.frame.sun_elevation = light.0;
         s.frame.sun_azimuth = light.1;
         s.ground = self.ground;
+        let err = |e: we_iso::Error| e.to_string();
         let t = Instant::now();
-        let placed = shown.figures.at(&self.scene, &shown.day, self.clock.hour);
+        // With nobody on the land before or now, the animals' mesh stands as it is.
+        let nobody = |p: &Parts| p.is_empty() && folk.people.is_empty() && folk.camp.is_empty();
+        let fresh = match &shown.people {
+            None => true,
+            Some((at, parts)) => *at != h && !nobody(parts),
+        };
+        if fresh {
+            // Every moment of the hour, so the strides and tasks of the whole hour are there.
+            let moments: Vec<Folk> = (0..=MOMENTS)
+                .map(|k| h as f64 + k as f64 / MOMENTS as f64)
+                .map(|at| {
+                    people_figures::folk_at(
+                        &self.scene,
+                        &shown.day,
+                        shown.figures.frame(),
+                        at.min(24.0 - 1e-6),
+                        &self.ground,
+                    )
+                })
+                .chain([folk.clone()])
+                .collect();
+            let parts = Parts::new(shown.figures.parts(), &moments);
+            let mut mesh = shown.figures.mesh.clone();
+            parts.add_mesh(&mut mesh);
+            s.engine.set_figures(Some(mesh)).map_err(err)?;
+            shown.people = Some((h, parts));
+            self.people_ms.0 += ms(t);
+            self.people_ms.1 += 1;
+        }
+        let t = Instant::now();
+        let placed = shown.figures.at(&self.scene, &shown.day, hour);
         if self.follow {
-            s.frame.opening = iso::busiest(&placed).map(|c| Opening {
+            s.frame.opening = iso::busiest(&iso::spots(&folk.people, &placed)).map(|c| Opening {
                 feet: [c[0] as f32, c[1] as f32, c[2] as f32],
                 radius: 9.0,
             });
         }
-        s.engine
-            .move_figures(shown.figures.pieces(&placed))
-            .map_err(|e| e.to_string())?;
+        let mut pieces = shown.figures.pieces(&placed);
+        if let Some((_, parts)) = &shown.people {
+            pieces.extend(parts.pieces(&folk));
+        }
+        s.engine.move_figures(pieces).map_err(err)?;
+        s.engine.set_lights(folk.fires, folk.lamps);
         self.figure_ms.0 += ms(t);
         self.figure_ms.1 += 1;
         Ok(())
@@ -797,6 +990,7 @@ impl Live {
             }
         }
         self.clock.set_hours(hours);
+        self.follow_band(true);
         self.place(s, None)
     }
 }
@@ -827,15 +1021,30 @@ fn calm(now: (f32, f32), want: (f32, f32), step: f32) -> (f32, f32) {
 /// clock runs `shot.frames` frames at 60 a second and `speed` up to its time, and the last frame
 /// is kept. `save` gets the still's number, the clock, the clock as the panel shows it and the
 /// picture.
+/// With `band`, the settlers live on the land, and each ask in `asks` (run day, hour, what) is
+/// given at their camp once the clock reaches it.
+#[allow(clippy::too_many_arguments)]
 pub fn clip(
     spec: WorldSpec,
+    fill: Option<Fill>,
+    band: Option<we_play::Config>,
+    mut asks: Vec<(u32, f64, we_scene::people::AskKind)>,
     shot: &Shot,
     every: f64,
     hours: f64,
     speed: u32,
-    mut save: impl FnMut(u32, &Clock, crate::panel::Clock, &mut [u8]) -> Result<(), String>,
+    mut save: impl FnMut(u32, &Clock, crate::panel::PanelState, &mut [u8]) -> Result<(), String>,
 ) -> Result<(), String> {
-    let mut live = Live::start(spec, shot.hour, None)?;
+    let mut live = Live::start(spec, shot.hour, None, fill)?;
+    if let Some(c) = band {
+        live.with_band(c)?;
+    }
+    asks.sort_by(|a, b| {
+        (a.0, a.1)
+            .partial_cmp(&(b.0, b.1))
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    let mut asks: VecDeque<_> = asks.into();
     // SAFETY: off screen, no window.
     let mut s = unsafe { live.open(shot, std::ptr::null_mut()) }?;
     let start = live.clock.hours();
@@ -849,6 +1058,13 @@ pub fn clip(
         for f in 0..frames {
             let h = at - (frames - 1 - f) as f64 * per_frame;
             live.seek(&mut s, h)?;
+            let now = (live.clock.day - live.start, live.clock.hour);
+            while asks.front().is_some_and(|a| (a.0, a.1) <= now) {
+                let (_, _, kind) = asks.pop_front().expect("an ask");
+                if let Some((x_dm, y_dm)) = live.camp() {
+                    live.ask(Some(AskSpot { kind, x_dm, y_dm }));
+                }
+            }
             // Water moves with real time.
             s.frame.time = (h - start) * SECONDS_PER_DAY / 24.0 / speed.max(1) as f64;
             s.engine.render(&s.frame).map_err(|e| e.to_string())?;
@@ -858,16 +1074,26 @@ pub fn clip(
             .engine
             .pixels(shot.width, shot.height)
             .map_err(|e| e.to_string())?;
-        save(k, &live.clock, live.panel_clock(), &mut rgba)?;
+        let mut state = crate::panel::PanelState {
+            clock: live.panel_clock(),
+            ..Default::default()
+        };
+        if let Some((lines, standing)) = live.band_panel() {
+            state.chronicle = lines.to_vec();
+            state.standing = standing.map(|a| a.kind);
+        }
+        save(k, &live.clock, state, &mut rgba)?;
     }
     gpu.sort_by(f32::total_cmp);
     eprintln!(
-        "{} frames in {:.1} s; gpu median {:.1} ms, worst {:.1} ms; animals set down in {:.2} ms a frame",
+        "{} frames in {:.1} s; gpu median {:.1} ms, worst {:.1} ms; figures set down in {:.2} ms a frame; people's mesh made {} times, {:.1} ms each",
         gpu.len(),
         t.elapsed().as_secs_f32(),
         gpu[gpu.len() / 2],
         gpu[gpu.len() - 1],
         live.figure_ms.0 / live.figure_ms.1.max(1) as f64,
+        live.people_ms.1,
+        live.people_ms.0 / live.people_ms.1.max(1) as f64,
     );
     Ok(())
 }
@@ -981,7 +1207,7 @@ mod tests {
             seen.lock().unwrap().push(i);
             None
         });
-        std::thread::spawn(move || run_sim(spec(6), Some(people), first_tx, days_tx));
+        std::thread::spawn(move || run_sim(spec(6), Some(people), None, first_tx, days_tx));
         let (_, hash) = first_rx.recv().unwrap();
         let days: Vec<(u32, Day)> = days_rx.iter().take(3).collect();
         // The first day out is the one `grow` would draw, with every animal hour in it.
