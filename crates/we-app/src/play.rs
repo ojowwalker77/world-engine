@@ -16,7 +16,7 @@ use crate::gesture::{self, CLICK_POINTS, Gesture};
 use crate::iso;
 #[cfg(target_os = "macos")]
 use crate::overlay_mac::Overlay;
-use crate::panel::{self, Panel, PanelState};
+use crate::panel::{Panel, PanelState};
 use crate::pick::View;
 
 pub struct Play {
@@ -127,7 +127,7 @@ impl Play {
         #[cfg(target_os = "macos")]
         if let Some(o) = &self.overlay {
             let size = window.inner_size();
-            let scale = panel::scale_for(size.height, window.scale_factor());
+            let scale = crate::panel::scale_for(size.height, window.scale_factor());
             if self
                 .panel
                 .update(&self.state, size.width, size.height, scale)

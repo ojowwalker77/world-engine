@@ -346,7 +346,12 @@ impl Panel {
 
     /// Lay the panel over an opaque picture of the same size (straight RGBA rows).
     pub fn over(&self, picture: &mut [u8]) {
-        for (dst, src) in picture.chunks_exact_mut(4).zip(self.rgba.chunks_exact(4)) {
+        for (dst, src) in picture
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(self.rgba.as_chunks::<4>().0)
+        {
             let a = src[3] as u32;
             if a == 0 {
                 continue;
@@ -503,7 +508,7 @@ mod tests {
     fn it_leaves_most_of_the_picture_clear_and_is_premultiplied() {
         let mut p = Panel::default();
         p.update(&state(), 1280, 720, 2);
-        let px: Vec<&[u8]> = p.rgba.chunks_exact(4).collect();
+        let px: Vec<&[u8; 4]> = p.rgba.as_chunks::<4>().0.iter().collect();
         let clear = px.iter().filter(|q| q[3] == 0).count();
         assert!(clear * 10 > px.len() * 6, "{clear} of {} clear", px.len());
         assert!(
@@ -518,7 +523,7 @@ mod tests {
         p.update(&state(), 320, 200, 1);
         let mut pic = vec![128u8; 320 * 200 * 4];
         p.over(&mut pic);
-        let lum: Vec<u8> = pic.chunks_exact(4).map(|q| q[1]).collect();
+        let lum: Vec<u8> = pic.as_chunks::<4>().0.iter().map(|q| q[1]).collect();
         assert!(lum.iter().any(|&v| v > 200));
         assert!(lum.iter().any(|&v| v < 100));
         // Far from any words the picture is untouched.
