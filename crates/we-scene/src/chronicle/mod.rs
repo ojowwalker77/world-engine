@@ -24,7 +24,9 @@ use we_world::life::people::mind::Task;
 use we_world::weather::WeatherEvent;
 
 use crate::Day;
-use crate::people::{AskKind, AskSpot, CampSpot, PeopleDay, PeopleWhat, PersonSpot};
+use crate::people::{
+    self, ASKS_MAX, AskKind, AskSpot, CampSpot, PeopleDay, PeopleWhat, PersonSpot, Standing,
+};
 
 pub use names::{MEN, Names, WOMEN};
 use words::{capital, day_of_year, list, pick, quarter};
@@ -98,7 +100,8 @@ pub struct Chronicle {
     all_dead: bool,
     fires: u32,
     roofs: u32,
-    ask: Option<Ask>,
+    /// The asks standing, in the same places as the band's own ([`people::give`]).
+    asks: [Option<Ask>; ASKS_MAX],
     /// The "winter" (1 July to 30 June) in which frost, snow and ice were first told.
     frost: Option<u32>,
     snow: Option<u32>,
@@ -123,7 +126,7 @@ impl Chronicle {
             all_dead: false,
             fires: 0,
             roofs: 0,
-            ask: None,
+            asks: [None; ASKS_MAX],
             frost: None,
             snow: None,
             ice: None,
@@ -720,18 +723,30 @@ impl Chronicle {
                             key: "asked",
                             text: t,
                         });
-                        self.ask = Some(Ask {
-                            spot,
-                            at: now,
-                            taken: false,
-                            let_lie: false,
+                        // The same places as the band's asks: see `people::give`.
+                        let mut spots: Standing = self.asks.map(|a| a.map(|a| a.spot));
+                        people::give(&mut spots, Some(spot));
+                        let was = self.asks;
+                        self.asks = spots.map(|s| {
+                            s.map(|s| {
+                                was.iter()
+                                    .flatten()
+                                    .find(|a| a.spot == s)
+                                    .copied()
+                                    .unwrap_or(Ask {
+                                        spot,
+                                        at: now,
+                                        taken: false,
+                                        let_lie: false,
+                                    })
+                            })
                         });
                     }
                     None => {
-                        if let Some(a) = self.ask.take()
-                            && !a.taken
-                            && !a.let_lie
-                        {
+                        let begun = self.asks.iter().flatten().any(|a| a.taken || a.let_lie);
+                        let any = self.asks.iter().any(|a| a.is_some());
+                        self.asks = [None; ASKS_MAX];
+                        if any && !begun {
                             out.push(Line {
                                 day: d,
                                 hour,
@@ -743,13 +758,33 @@ impl Chronicle {
                     }
                 }
             }
-            let Some(mut a) = self.ask else { continue };
-            if a.taken || now <= a.at {
-                continue;
+            for i in 0..ASKS_MAX {
+                self.ask_hour(d, hour, now, i, p, out);
             }
-            let (working, grown) = p
-                .at(hour)
-                .filter(|s| s.age >= WORKS)
+        }
+    }
+
+    /// How the band took ask `i` this hour: most of those called to it at work on it, or, a
+    /// day on, few.
+    fn ask_hour(
+        &mut self,
+        d: u32,
+        hour: u8,
+        now: u32,
+        i: usize,
+        p: &PeopleDay,
+        out: &mut Vec<Line>,
+    ) {
+        {
+            let Some(mut a) = self.asks[i] else { return };
+            if a.taken || now <= a.at {
+                return;
+            }
+            // Those called to it; a record that does not say who heard what counts everyone.
+            let grownups = || p.at(hour).filter(|s| s.age >= WORKS);
+            let told = grownups().any(|s| s.heard.is_some());
+            let (working, grown) = grownups()
+                .filter(|s| !told || s.heard == Some(i as u8))
                 .fold((0, 0), |(w, g), s| (w + works_on(s, &a.spot) as u32, g + 1));
             if grown > 0 && working * 2 > grown {
                 a.taken = true;
@@ -792,7 +827,7 @@ impl Chronicle {
                     text: t.to_string(),
                 });
             }
-            self.ask = Some(a);
+            self.asks[i] = Some(a);
         }
     }
 

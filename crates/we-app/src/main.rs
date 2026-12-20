@@ -66,7 +66,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use camera::Camera;
-use we_scene::people::AskKind;
+use we_scene::people::{ASKS_MAX, AskKind};
 use world::WorldSpec;
 
 struct Args {
@@ -272,10 +272,9 @@ fn band_hud(
         width: w,
         height: h,
     };
-    let asked_at = live
-        .band_panel()
-        .and_then(|(_, a)| a)
-        .and_then(|a| live.spot_point(a.x_dm, a.y_dm));
+    let asked_at = live.band_panel().map_or([None; ASKS_MAX], |(_, s)| {
+        s.map(|a| a.and_then(|a| live.spot_point(a.x_dm, a.y_dm)))
+    });
     let unit = hud::unit_for(args.height);
     let wheel = args.wheel.and_then(|(fx, fy, sel)| {
         let (x, y) = (fx * w, fy * h);

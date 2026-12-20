@@ -61,8 +61,46 @@ fn an_ask_lands_at_its_hour_and_is_replayed_the_same() {
         .collect();
     assert_eq!(asked.len(), 1);
     assert_eq!(asked[0].hour, 6);
-    assert_eq!(a[0].ask, Some(ask));
+    assert_eq!(a[0].asks, [Some(ask), None]);
     assert_eq!(run(&c, &valley, &asks), a);
+}
+
+#[test]
+fn two_asks_call_two_crews_and_the_rest_go_on() {
+    let c = config(1);
+    let valley = Valley::grow(c.seed, c.plant_years);
+    let (x, y) = (
+        ((valley.landing % valley.n) as f32 * valley.cell_m * 10.0) as u16,
+        ((valley.landing / valley.n) as f32 * valley.cell_m * 10.0) as u16,
+    );
+    let at = |kind| AskSpot {
+        kind,
+        x_dm: x,
+        y_dm: y,
+    };
+    let asks = [
+        Asked {
+            d: 0,
+            hour: 6,
+            ask: Some(at(AskKind::Wood)),
+        },
+        Asked {
+            d: 0,
+            hour: 7,
+            ask: Some(at(AskKind::Food)),
+        },
+    ];
+    let a = run(&c, &valley, &asks);
+    assert_eq!(
+        a[0].asks,
+        [Some(at(AskKind::Wood)), Some(at(AskKind::Food))]
+    );
+    let heard = |i| a[0].at(9).filter(|s| s.heard == Some(i)).count();
+    let free = a[0].at(9).filter(|s| s.heard.is_none()).count();
+    assert_eq!(heard(0), settlers::crew_size(settlers::Ask::Wood));
+    assert_eq!(heard(1), settlers::crew_size(settlers::Ask::Food));
+    assert_eq!(free, a[0].at(9).count() - heard(0) - heard(1));
+    assert!(free > 0);
 }
 
 #[test]

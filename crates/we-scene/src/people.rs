@@ -39,6 +39,8 @@ pub struct PersonSpot {
     pub cold: bool,
     /// Asleep or unconscious, lying down.
     pub lying: bool,
+    /// Which of the standing asks ([`Standing`]) they were called to, if any.
+    pub heard: Option<u8>,
 }
 
 /// What a player can ask the people to do at a spot.
@@ -74,6 +76,30 @@ pub struct AskSpot {
     pub kind: AskKind,
     pub x_dm: u16,
     pub y_dm: u16,
+}
+
+/// Asks that can stand at once.
+pub const ASKS_MAX: usize = 2;
+
+/// The asks standing, oldest first.
+pub type Standing = [Option<AskSpot>; ASKS_MAX];
+
+/// What a new word from the player does to the asks standing: an ask of a kind already standing
+/// moves it to the new spot; another fills a free place, or, with both taken, the oldest gives
+/// way to it. `None` calls everyone back.
+pub fn give(standing: &mut Standing, new: Option<AskSpot>) {
+    let Some(new) = new else {
+        *standing = [None; ASKS_MAX];
+        return;
+    };
+    if let Some(same) = standing.iter_mut().flatten().find(|a| a.kind == new.kind) {
+        *same = new;
+    } else if let Some(free) = standing.iter_mut().find(|a| a.is_none()) {
+        *free = Some(new);
+    } else {
+        standing.rotate_left(1);
+        standing[ASKS_MAX - 1] = Some(new);
+    }
 }
 
 /// One cell of the camp that holds something people made or laid down.
@@ -152,8 +178,8 @@ pub struct PeopleDay {
     pub spots: Vec<PersonSpot>,
     /// The camp's cells, as they stood at the end of the day.
     pub camp: Vec<CampSpot>,
-    /// The ask standing at the end of the day.
-    pub ask: Option<AskSpot>,
+    /// The asks standing at the end of the day.
+    pub asks: Standing,
     /// What happened, in order.
     pub events: Vec<PeopleEvent>,
     /// People alive at the end of the day.
@@ -190,6 +216,7 @@ mod tests {
             condition: 200,
             cold: false,
             lying: false,
+            heard: None,
         };
         let day = PeopleDay {
             spots: vec![s(0, 0), s(1, 0), s(0, 1)],
@@ -198,5 +225,27 @@ mod tests {
         assert_eq!(day.at(0).count(), 2);
         assert_eq!(day.at(1).count(), 1);
         assert_eq!(day.at(2).count(), 0);
+    }
+
+    #[test]
+    fn a_new_ask_moves_fills_or_gives_way() {
+        let a = |kind, x_dm| AskSpot {
+            kind,
+            x_dm,
+            y_dm: 0,
+        };
+        let mut s: Standing = [None; ASKS_MAX];
+        give(&mut s, Some(a(AskKind::Wood, 1)));
+        assert_eq!(s, [Some(a(AskKind::Wood, 1)), None]);
+        give(&mut s, Some(a(AskKind::Food, 2)));
+        assert_eq!(s, [Some(a(AskKind::Wood, 1)), Some(a(AskKind::Food, 2))]);
+        // The same kind moves.
+        give(&mut s, Some(a(AskKind::Wood, 3)));
+        assert_eq!(s, [Some(a(AskKind::Wood, 3)), Some(a(AskKind::Food, 2))]);
+        // A third kind: the oldest gives way.
+        give(&mut s, Some(a(AskKind::Sow, 4)));
+        assert_eq!(s, [Some(a(AskKind::Food, 2)), Some(a(AskKind::Sow, 4))]);
+        give(&mut s, None);
+        assert_eq!(s, [None, None]);
     }
 }

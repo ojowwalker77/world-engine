@@ -169,7 +169,7 @@ impl App {
             if self.play.state.chronicle != lines {
                 self.play.state.chronicle = lines.to_vec();
             }
-            self.play.state.standing = standing.map(|a| a.kind);
+            self.play.state.standing = standing.iter().rev().flatten().next().map(|a| a.kind);
         }
         self.play.show(&self.live, &o.scene, &o.window);
         o.scene.frame.time = self.started.elapsed().as_secs_f64();

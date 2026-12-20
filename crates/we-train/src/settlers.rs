@@ -34,7 +34,7 @@
 use we_core::prelude::*;
 use we_core::rng::Rng as WorldRng;
 use we_genes::band::Band;
-use we_genes::traits::{BODY, MIND};
+use we_genes::traits::{BODY, GIFTS, MIND, Trait};
 use we_world::land::{Land, LandConfig, LandPlugin};
 use we_world::life::animals::{self, Animals, AnimalsPlugin, Sex, drinkable};
 use we_world::life::people::born::build_of;
@@ -260,6 +260,80 @@ pub enum Ask {
 }
 
 pub const ASK_LIST: [Ask; mind::ASK_KINDS] = [Ask::Wood, Ask::Food, Ask::Build, Ask::Sow];
+
+/// Asks that can stand at once.
+pub const ASKS_MAX: usize = 2;
+/// The asks standing, each at a cell.
+pub type AskSet = [Option<(Ask, usize)>; ASKS_MAX];
+
+/// How many people an ask calls on: a crew, not the whole band (a game number).
+pub fn crew_size(a: Ask) -> usize {
+    match a {
+        Ask::Wood => 4,
+        Ask::Food => 3,
+        Ask::Build => 5,
+        Ask::Sow => 4,
+    }
+}
+
+/// Fit over the crew that was already on an ask, so crews hold from one morning to the next.
+const CREW_STAY: f32 = 0.3;
+
+/// How well a person fits an ask, higher first: their knack for its kind of work (strength and
+/// a gift for wood and iron for wood and roofs, a gift for the sea for food, for the hearth for
+/// sowing), less how far away they are (the width of the valley counts as one).
+fn fit(p: &Settler, a: Ask, at: usize, n: usize) -> f32 {
+    let knack = match a {
+        Ask::Wood => 0.5 * p.strength + 0.5 * p.gifts[2],
+        Ask::Build => 0.25 * p.strength + 0.75 * p.gifts[2],
+        Ask::Food => p.gifts[0],
+        Ask::Sow => p.gifts[1],
+    };
+    knack - cell_dist(n, p.cell, at) / n as f32
+}
+
+/// Who hears which ask (an index into `asks`), when the asks are the player's: each ask calls
+/// on a crew of the people who fit it best ([`crew_size`], [`fit`]), the asks choosing in turn
+/// so two asks split the band, and the rest hear nothing and go on with their lives. `before`
+/// is who heard what until now.
+pub fn crews(
+    people: &[Settler],
+    asks: &AskSet,
+    n: usize,
+    before: &[Option<u8>],
+) -> Vec<Option<u8>> {
+    let mut heard = vec![None; people.len()];
+    let mut left: [usize; ASKS_MAX] =
+        std::array::from_fn(|i| asks[i].map_or(0, |(a, _)| crew_size(a)));
+    loop {
+        let mut picked = false;
+        for (i, ask) in asks.iter().enumerate() {
+            let Some((a, at)) = *ask else { continue };
+            if left[i] == 0 {
+                continue;
+            }
+            let best = (0..people.len())
+                .filter(|&k| people[k].body.dead.is_none() && heard[k].is_none())
+                .map(|k| {
+                    let stay = if before.get(k).copied().flatten() == Some(i as u8) {
+                        CREW_STAY
+                    } else {
+                        0.0
+                    };
+                    (fit(&people[k], a, at, n) + stay, k)
+                })
+                .max_by(|x, y| x.0.total_cmp(&y.0).then(y.1.cmp(&x.1)));
+            if let Some((_, k)) = best {
+                heard[k] = Some(i as u8);
+                left[i] -= 1;
+                picked = true;
+            }
+        }
+        if !picked {
+            return heard;
+        }
+    }
+}
 
 impl Ask {
     pub fn name(self) -> &'static str {
@@ -684,6 +758,10 @@ pub struct Settler {
     pub body: Body,
     pub build: Build,
     pub temperament: [f32; MIND],
+    /// Muscle strength as a multiple of the usual.
+    pub strength: f32,
+    /// How much faster than usual they learn each kind of work, in [`GIFTS`] order.
+    pub gifts: [f32; 6],
     pub mind: Mind,
     pub cell: usize,
     pub food_kcal: f32,
@@ -795,6 +873,8 @@ fn band(setup: &Setup, valley: &Valley, d: Driver, seed: u64) -> Vec<Settler> {
                 body.sleep = 0.8 * r.unit_f32();
             }
             let temperament: [f32; MIND] = std::array::from_fn(|k| p.traits.temperament[k]);
+            let strength = p.traits.body(Trait::Strength);
+            let gifts = std::array::from_fn(|k| p.traits.gift(GIFTS[k]));
             let weights = match d {
                 Driver::Brain(w) => w.to_vec(),
                 Driver::Still | Driver::Routine => vec![0.0; mind::WEIGHTS],
@@ -804,6 +884,8 @@ fn band(setup: &Setup, valley: &Valley, d: Driver, seed: u64) -> Vec<Settler> {
                 body,
                 build,
                 temperament,
+                strength,
+                gifts,
                 mind: Mind::from_core(&weights),
                 cell: valley.landing,
                 food_kcal: setup.start.provisions_kcal,
@@ -904,6 +986,8 @@ pub struct Did {
     pub walk_h: f32,
     /// What their body did for the rest of it.
     pub act: Act,
+    /// They chose to answer the ask they heard ([`Choice::task`] is then the chore's task).
+    pub answering: bool,
 }
 
 /// One step of a run, as it stands once everyone has moved and worked.
@@ -918,16 +1002,18 @@ pub struct Step<'a> {
     /// What each person did, in the same order; `None` for the dead and those who did nothing.
     pub did: &'a [Option<Did>],
     pub camp: &'a Camp,
-    /// The ask standing in this step, at a cell.
-    pub ask: Option<(Ask, usize)>,
+    /// The asks standing in this step, each at a cell.
+    pub asks: AskSet,
+    /// Which of them each person heard, in the same order as `people`.
+    pub heard: &'a [Option<u8>],
 }
 
 /// Someone watching a run as it goes, and maybe asking: the game. Watching changes nothing
 /// unless the setup's asks are [`Asks::Watched`].
 pub trait Watch {
-    /// The ask standing for the step about to begin (only read for [`Asks::Watched`]).
-    fn ask(&mut self, _d: u32, _hour: f32) -> Option<(Ask, usize)> {
-        None
+    /// The asks standing for the step about to begin (only read for [`Asks::Watched`]).
+    fn asks(&mut self, _d: u32, _hour: f32) -> AskSet {
+        [None; ASKS_MAX]
     }
     /// A step has been lived.
     fn step(&mut self, _step: &Step) {}
@@ -987,7 +1073,10 @@ pub fn live_watched(
     camp.pile_kg[camp_at] = setup.start.pile_kg;
     camp.burning[camp_at] = setup.start.fire && setup.start.pile_kg >= FIRE_START_KG;
     camp.store[camp_at] = setup.start.store_kcal;
-    let mut asked_paths = Paths::new(cells);
+    // The asks standing, the ways to each one's spot, and who heard which.
+    let mut asks: AskSet = [None; ASKS_MAX];
+    let mut asked_paths: [Paths; ASKS_MAX] = std::array::from_fn(|_| Paths::new(cells));
+    let mut heard: Vec<Option<u8>> = vec![None; people.len()];
     let mut stock = Stock {
         picked: vec![0.0; cells],
         fished: vec![0.0; cells],
@@ -1065,11 +1154,21 @@ pub fn live_watched(
             }
             Asks::Watched => None,
         };
-        let mut ask = ask;
-        if let Some((_, at)) = ask {
-            asked_paths.find(n, walk, |i| i == at);
-            out.asked_days += people.iter().filter(|p| p.body.dead.is_none()).count() as f64;
+        if setup.asks == Asks::Watched {
+            // The player's asks stand from one day to the next; each morning the crews are
+            // called again, the dead replaced.
+            heard = crews(&people, &asks, n, &heard);
+        } else {
+            // Any other asker speaks to the whole band.
+            asks = [ask, None];
+            if let Some((_, at)) = ask {
+                asked_paths[0].find(n, walk, |i| i == at);
+            }
+            heard = people.iter().map(|_| ask.map(|_| 0)).collect();
         }
+        out.asked_days += (0..people.len())
+            .filter(|&k| people[k].body.dead.is_none() && heard[k].is_some())
+            .count() as f64;
         // A day of a life: illness, pregnancy, growing older; couples lie together.
         for (k, p) in people.iter_mut().enumerate() {
             if p.body.dead.is_some() {
@@ -1133,12 +1232,17 @@ pub fn live_watched(
                 }
             }
             if setup.asks == Asks::Watched {
-                let now = watch.ask(d, hour);
-                if now != ask {
-                    if let Some((_, at)) = now {
-                        asked_paths.find(n, walk, |i| i == at);
+                let now = watch.asks(d, hour);
+                if now != asks {
+                    for (i, a) in now.iter().enumerate() {
+                        if let Some((_, at)) = *a {
+                            if asks[i].map(|(_, was)| was) != Some(at) {
+                                asked_paths[i].find(n, walk, |c| c == at);
+                            }
+                        }
                     }
-                    ask = now;
+                    asks = now;
+                    heard = crews(&people, &asks, n, &heard);
                 }
             }
             let alive: Vec<(usize, f32)> = people
@@ -1153,6 +1257,10 @@ pub fn live_watched(
                     continue;
                 }
                 let here = people[k].cell;
+                // The ask this person heard, and the ways to its spot.
+                let mine = heard[k].and_then(|i| asks[i as usize].map(|a| (a, i as usize)));
+                let ask = mine.map(|(a, _)| a);
+                let ask_paths = &asked_paths[mine.map_or(0, |(_, i)| i)];
                 let input = senses(
                     valley,
                     &stock,
@@ -1164,7 +1272,7 @@ pub fn live_watched(
                     hour,
                     light,
                     day_h,
-                    ask.map(|(a, _)| (a, &asked_paths)),
+                    ask.map(|(a, _)| (a, ask_paths)),
                 );
                 let choice = match driver {
                     Driver::Brain(_) => {
@@ -1258,7 +1366,7 @@ pub fn live_watched(
                     Go::Store => Some(&src.store),
                     Go::Field => Some(&src.field),
                     Go::Person => None,
-                    Go::Asked => ask.map(|_| &asked_paths),
+                    Go::Asked => ask.map(|_| ask_paths),
                 };
                 let mut cell = here;
                 if let Some(to) = detour {
@@ -1315,6 +1423,7 @@ pub fn live_watched(
                     choice,
                     walk_h,
                     act: walk_act,
+                    answering,
                 });
                 if task_h <= 0.0 || p.body.dead.is_some() {
                     continue;
@@ -1347,7 +1456,7 @@ pub fn live_watched(
                     }
                 }
                 let worth =
-                    ask.map(|(a, at)| ((a, at), in_hand_worth(p, a, asked_paths.steps[cell], n)));
+                    ask.map(|(a, at)| ((a, at), in_hand_worth(p, a, ask_paths.steps[cell], n)));
                 if let (Some((now, w)), Some((then, w0))) = (worth, p.in_hand) {
                     if now == then {
                         p.carried += (w - w0) as f64;
@@ -1376,7 +1485,8 @@ pub fn live_watched(
                 people: &people,
                 did: &did,
                 camp: &camp,
-                ask,
+                asks,
+                heard: &heard,
             });
             // Deaths and the hourly sample.
             for p in people.iter_mut() {

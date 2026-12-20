@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 use we_core::prelude::*;
 use we_iso::{Engine, Figures, Opening, Piece, SOILS, Soil, Water};
 use we_play::Session;
-use we_scene::people::{AskSpot, PeopleDay};
+use we_scene::people::{AskSpot, PeopleDay, Standing};
 use we_scene::{Day, Scene};
 
 use crate::figures::{self, Form, Placed};
@@ -576,9 +576,9 @@ impl Live {
         }
     }
 
-    /// The chronicle lines the panel shows, oldest first, and the ask standing, if the band is
-    /// on the land.
-    pub fn band_panel(&self) -> Option<(&[String], Option<AskSpot>)> {
+    /// The chronicle lines the panel shows, oldest first, and the asks standing, if the band
+    /// is on the land.
+    pub fn band_panel(&self) -> Option<(&[String], Standing)> {
         let b = self.band.as_ref()?;
         Some((&b.game.lines, b.game.standing()))
     }
@@ -652,7 +652,7 @@ impl Live {
         let asked = self
             .band
             .as_ref()
-            .is_some_and(|b| b.game.standing().is_some());
+            .is_some_and(|b| b.game.standing().iter().any(|a| a.is_some()));
         Place {
             water,
             roof,
@@ -667,13 +667,11 @@ impl Live {
         use we_world::life::people::mind::Task;
         let shown = self.shown.as_ref()?;
         let h = (self.clock.hour.floor().max(0.0) as u8).min(23);
-        let p = shown
-            .day
-            .people
-            .as_ref()?
-            .at(h)
-            .find(|s| s.id == id)
-            .copied()?;
+        let day = shown.day.people.as_ref()?;
+        let p = day.at(h).find(|s| s.id == id).copied()?;
+        let called = p
+            .heard
+            .and_then(|i| day.asks.get(i as usize).copied().flatten());
         let doing = match p.task {
             Task::Sleep => "asleep",
             Task::Rest => "resting",
@@ -696,11 +694,14 @@ impl Live {
         if p.condition < 90 {
             feel.push("hungry");
         }
-        let how = if feel.is_empty() {
+        let mut how = if feel.is_empty() {
             doing.to_string()
         } else {
             format!("{doing}, {}", feel.join(" and "))
         };
+        if let Some(a) = called {
+            how = format!("{how} · called to {}", a.kind.words());
+        }
         let name = self.band.as_ref().and_then(|b| b.game.name(id));
         Some(match name {
             Some(n) => format!("{n}: {how}"),
@@ -1240,7 +1241,7 @@ pub fn clip(
         };
         if let Some((lines, standing)) = live.band_panel() {
             state.chronicle = lines.to_vec();
-            state.standing = standing.map(|a| a.kind);
+            state.standing = standing.iter().rev().flatten().next().map(|a| a.kind);
         }
         save(k, &live, &s, state, &mut rgba)?;
     }

@@ -342,6 +342,7 @@ pub fn band(scene: &Scene, day: &Day) -> PeopleDay {
                 condition: 200,
                 cold: sleep && i == 10,
                 lying,
+                heard: None,
             });
         }
     }
@@ -349,7 +350,7 @@ pub fn band(scene: &Scene, day: &Day) -> PeopleDay {
     PeopleDay {
         spots,
         camp,
-        ask: None,
+        asks: Default::default(),
         events: Vec::new(),
         alive: BAND.len() as u32,
     }
@@ -418,6 +419,7 @@ pub fn lineup(scene: &Scene, day: &Day) -> PeopleDay {
                     condition: 200,
                     cold,
                     lying,
+                    heard: None,
                 });
             }
         }
@@ -425,7 +427,7 @@ pub fn lineup(scene: &Scene, day: &Day) -> PeopleDay {
     PeopleDay {
         spots,
         camp: Vec::new(),
-        ask: None,
+        asks: Default::default(),
         events: Vec::new(),
         alive: (bodies.len() * columns) as u32,
     }

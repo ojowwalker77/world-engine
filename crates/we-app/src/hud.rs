@@ -6,6 +6,7 @@
 //! Without a serif on the computer the date and chronicle fall back to the old pixel panel.
 
 use tiny_skia::Pixmap;
+use we_scene::people::ASKS_MAX;
 
 use crate::orders::{self, AMBER, DIM, Hover, INK, Said, Wheel};
 use crate::panel::{self, Panel, PanelState};
@@ -19,7 +20,8 @@ pub struct HudState {
     /// The camera, when something is laid on the land (it moves with it).
     pub view: Option<View>,
     /// Where the band is asked to work, in the renderer's metres.
-    pub asked_at: Option<[f64; 3]>,
+    /// Where each standing ask is, on the ground.
+    pub asked_at: [Option<[f64; 3]>; ASKS_MAX],
     pub wheel: Option<Wheel>,
     pub hover: Option<Hover>,
     pub said: Option<Said>,
@@ -75,8 +77,10 @@ impl Hud {
         let unit = unit_for(height) as f32;
         match words::face() {
             Some(face) => {
-                if let (Some(view), Some(at)) = (&state.view, state.asked_at) {
-                    orders::ground_ring(&mut pix, view, at, 0.7, AMBER, unit);
+                if let Some(view) = &state.view {
+                    for at in state.asked_at.iter().flatten() {
+                        orders::ground_ring(&mut pix, view, *at, 0.7, AMBER, unit);
+                    }
                 }
                 if let (Some(view), Some(h)) = (&state.view, &state.hover) {
                     orders::draw_hover(&mut pix, view, h, face, unit);

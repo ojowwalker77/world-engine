@@ -40,6 +40,7 @@ fn spot(id: u32, hour: u8) -> PersonSpot {
         condition: 200,
         cold: false,
         lying: false,
+        heard: None,
     }
 }
 
@@ -64,7 +65,7 @@ fn people(ids: &[u32], from: u8) -> PeopleDay {
             sown: 0,
             crop: 0,
         }],
-        ask: None,
+        asks: Default::default(),
         events: Vec::new(),
         alive: ids.len() as u32,
     }

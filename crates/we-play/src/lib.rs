@@ -22,9 +22,12 @@ use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::thread::JoinHandle;
 
 use we_scene::people::{
-    AskKind, AskSpot, CampSpot, PeopleDay, PeopleEvent, PeopleWhat, PersonSpot,
+    ASKS_MAX, AskKind, AskSpot, CampSpot, PeopleDay, PeopleEvent, PeopleWhat, PersonSpot, Standing,
+    give,
 };
-use we_train::settlers::{self, Ask, Asks, Did, Driver, Setup, Step, Valley, Watch, YEAR_DAYS};
+use we_train::settlers::{
+    self, Ask, AskSet, Asks, Did, Driver, Setup, Step, Valley, Watch, YEAR_DAYS,
+};
 use we_world::life::animals::Sex;
 use we_world::life::people::LifeEvent;
 use we_world::life::people::mind::{TASK_LIST, TASKS, Task};
@@ -88,7 +91,8 @@ pub struct Hour {
     pub spots: Vec<PersonSpot>,
     /// The camp's cells that hold anything, as they stand at the end of the hour.
     pub camp: Vec<CampSpot>,
-    pub ask: Option<AskSpot>,
+    /// The asks standing at the end of the hour.
+    pub asks: Standing,
     pub events: Vec<PeopleEvent>,
     /// Alive at the end of the hour.
     pub alive: u32,
@@ -115,7 +119,7 @@ impl Days {
             .get_or_insert_with(|| (h.d, PeopleDay::default()));
         day.spots.extend(h.spots);
         day.camp = h.camp;
-        day.ask = h.ask;
+        day.asks = h.asks;
         day.events.extend(h.events);
         day.alive = h.alive;
     }
@@ -198,8 +202,9 @@ impl Session {
         self.hours.try_recv().ok()
     }
 
-    /// Ask the band for something at a spot, or take the ask back (`None`). It lands at the
-    /// start of the next step the band lives.
+    /// Ask the band for something at a spot (see [`we_scene::people::give`]: two asks can
+    /// stand at once), or call everyone back (`None`). It lands at the start of the next step
+    /// the band lives.
     pub fn ask(&self, ask: Option<AskSpot>) {
         let _ = self.asks.send(ask);
     }
@@ -250,7 +255,8 @@ pub struct Recorder<'v, F: FnMut(Hour) -> bool> {
     stopped: bool,
     /// Where new asks come from: `Some(new)` when the player changed the ask.
     asks: Option<AskSource<'v>>,
-    ask: Option<AskSpot>,
+    /// The asks standing, oldest first.
+    standing: Standing,
     /// The hour being gathered.
     hour: Option<Gather>,
     /// Morning events waiting for the first hour of their day.
@@ -290,6 +296,8 @@ struct PersonHour {
     ran: bool,
     lying: bool,
     cold: bool,
+    /// The ask they were called to, last step of the hour.
+    heard: Option<u8>,
 }
 
 /// Food in store, kcal, that counts as a store laid in (a few days for the band).
@@ -306,7 +314,7 @@ impl<'v, F: FnMut(Hour) -> bool> Recorder<'v, F> {
             sink,
             stopped: false,
             asks: None,
-            ask: None,
+            standing: [None; ASKS_MAX],
             hour: None,
             morning: Vec::new(),
             dead: Vec::new(),
@@ -325,7 +333,8 @@ impl<'v, F: FnMut(Hour) -> bool> Recorder<'v, F> {
     }
 
     /// Take asks from `f`, called before every step with the day of the run and the hour:
-    /// `Some(ask)` changes the standing ask (`Some(None)` takes it back).
+    /// `Some(Some(ask))` gives an ask (see [`we_scene::people::give`]), `Some(None)` calls
+    /// everyone back.
     pub fn asks_from(&mut self, f: impl FnMut(u32, f32) -> Option<Option<AskSpot>> + 'v) {
         self.asks = Some(Box::new(f));
     }
@@ -396,6 +405,7 @@ impl<'v, F: FnMut(Hour) -> bool> Recorder<'v, F> {
                 condition: (p.body.condition().clamp(0.0, 1.0) * 255.0) as u8,
                 cold: ph.cold,
                 lying: ph.lying,
+                heard: ph.heard,
             });
         }
         let camp_spots = self.camp_spots(camp);
@@ -406,7 +416,7 @@ impl<'v, F: FnMut(Hour) -> bool> Recorder<'v, F> {
             hour: g.hour,
             spots,
             camp: camp_spots,
-            ask: self.ask,
+            asks: self.standing,
             events: g.events,
             alive,
         });
@@ -463,12 +473,16 @@ fn ask_of(kind: AskKind) -> Ask {
 }
 
 impl<F: FnMut(Hour) -> bool> Watch for Recorder<'_, F> {
-    fn ask(&mut self, d: u32, hour: f32) -> Option<(Ask, usize)> {
+    fn asks(&mut self, d: u32, hour: f32) -> AskSet {
+        let mut now = self.standing;
         if let Some(f) = self.asks.as_mut()
             && let Some(new) = f(d, hour)
-            && new != self.ask
+            && {
+                give(&mut now, new);
+                now != self.standing
+            }
         {
-            self.ask = new;
+            self.standing = now;
             // It belongs to the step about to begin, which may open a new hour.
             let current = self.hour.as_ref().map(|g| (g.d, g.hour));
             if current == Some((d, hour.floor() as u8)) {
@@ -481,8 +495,8 @@ impl<F: FnMut(Hour) -> bool> Watch for Recorder<'_, F> {
                 });
             }
         }
-        self.ask
-            .map(|a| (ask_of(a.kind), self.cell_of(a.x_dm, a.y_dm)))
+        self.standing
+            .map(|a| a.map(|a| (ask_of(a.kind), self.cell_of(a.x_dm, a.y_dm))))
     }
 
     fn stop(&mut self) -> bool {
@@ -555,8 +569,10 @@ impl<F: FnMut(Hour) -> bool> Watch for Recorder<'_, F> {
                 ran: false,
                 lying: false,
                 cold: false,
+                heard: None,
             });
             ph.to = p.cell;
+            ph.heard = s.heard.get(k).copied().flatten();
             record_did(ph, &did, s.step_h);
             let f = p.body.feel(&p.build);
             if f.cold >= COLD_FEEL {

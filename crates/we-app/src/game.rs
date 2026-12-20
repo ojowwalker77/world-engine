@@ -14,7 +14,7 @@ use std::sync::Arc;
 use we_play::{Hour, Session};
 use we_scene::Day;
 use we_scene::chronicle::{Chronicle, Line, date};
-use we_scene::people::{AskSpot, PeopleDay};
+use we_scene::people::{AskSpot, PeopleDay, Standing};
 
 /// Chronicle lines kept for the panel.
 pub const LINES_KEPT: usize = 5;
@@ -105,7 +105,7 @@ impl<H: Hours> Game<H> {
             self.today.spots.retain(|s| s.hour != h.hour);
             self.today.spots.extend(h.spots);
             self.today.camp = h.camp;
-            self.today.ask = h.ask;
+            self.today.asks = h.asks;
             self.today.events.extend(h.events);
             self.today.alive = h.alive;
             changed = true;
@@ -181,9 +181,9 @@ impl<H: Hours> Game<H> {
         self.chronicle.name(id)
     }
 
-    /// The ask standing now, as the band last heard it.
-    pub fn standing(&self) -> Option<AskSpot> {
-        self.today.ask
+    /// The asks standing now, as the band last heard them, oldest first.
+    pub fn standing(&self) -> Standing {
+        self.today.asks
     }
 
     /// The band's day so far, for the figures (none before the landing).
@@ -214,7 +214,7 @@ mod tests {
                     hour: h,
                     spots,
                     camp: day.camp.clone(),
-                    ask: day.ask,
+                    asks: day.asks,
                     events: day.events.iter().filter(|e| e.hour == h).copied().collect(),
                     alive: day.alive,
                 });

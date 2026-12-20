@@ -10,7 +10,7 @@ use std::ffi::c_void;
 use std::ptr::NonNull;
 use std::time::{Duration, Instant};
 
-use we_scene::people::AskSpot;
+use we_scene::people::{ASKS_MAX, AskSpot};
 use winit::window::Window;
 
 use crate::gesture::{self, CLICK_POINTS, Press};
@@ -298,10 +298,9 @@ impl Play {
             self.said = None;
         }
         let view = view_of(scene, window);
-        let asked_at = live
-            .band_panel()
-            .and_then(|(_, a)| a)
-            .and_then(|a| live.spot_point(a.x_dm, a.y_dm));
+        let asked_at = live.band_panel().map_or([None; ASKS_MAX], |(_, s)| {
+            s.map(|a| a.and_then(|a| live.spot_point(a.x_dm, a.y_dm)))
+        });
         let said = self.said.as_ref().and_then(|(id, text, _)| {
             let p = live.seen().iter().find(|p| p.id == *id)?;
             Some(Said {
@@ -310,7 +309,8 @@ impl Play {
             })
         });
         // The camera only matters while something lies on the land.
-        let on_land = asked_at.is_some() || self.hover.is_some() || said.is_some();
+        let on_land =
+            asked_at.iter().any(|a| a.is_some()) || self.hover.is_some() || said.is_some();
         let state = HudState {
             panel: self.state.clone(),
             view: on_land.then_some(view),
