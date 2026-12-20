@@ -1,6 +1,6 @@
 [package]
 name = "we-train"
-description = "Trains animal brains headless: an arena on a real grown world, and evolution strategies."
+description = "Trains animal and settler brains headless: arenas on real grown worlds, and evolution strategies."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,4 +10,5 @@ publish.workspace = true
 [dependencies]
 we-core.workspace = true
 we-world.workspace = true
+we-genes.workspace = true
 rayon.workspace = true
