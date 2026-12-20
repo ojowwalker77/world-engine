@@ -339,10 +339,21 @@ pub fn everyday(base: &Setup, v: &Valley, seed: u64) -> Setup {
     } else {
         let mut ask = ASK_LIST[((r.unit_f32() * 4.0) as usize).min(3)];
         let sowing = (SOW_DAYS[0]..SOW_DAYS[1]).contains(&s.landing_day);
+        // Sowing is asked in its season: half the lives that drew it move there.
         if ask == Ask::Sow && !sowing {
-            ask = Ask::Wood;
+            if r.unit_f32() < 0.5 {
+                let span = SOW_DAYS[1] - SOW_DAYS[0];
+                s.landing_day = SOW_DAYS[0] + ((r.unit_f32() * span as f32) as u32).min(span - 1);
+            } else {
+                ask = Ask::Wood;
+            }
         }
-        let cell = if r.unit_f32() < 0.6 {
+        let at_camp = r.unit_f32() < 0.6;
+        // A roof is asked for where none stands yet.
+        if ask == Ask::Build && at_camp {
+            s.start.roof = false;
+        }
+        let cell = if at_camp {
             None
         } else {
             let m = v.days[s.landing_day as usize].month;
