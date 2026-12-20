@@ -285,19 +285,41 @@ pub fn think(
     (c, mem)
 }
 
-/// How strong a whim can be against the brain's scores.
-pub const WHIM: f32 = 0.5;
+/// How strong whims are against the brain's scores. Each output's whim is drawn so that a
+/// choice the brain scores `k` lower than its best is still taken about `e^-k` times as often
+/// (the Gumbel draw): a person mostly does what they lean to, now and then something they
+/// lean less to, and almost never what they lean hard against. The same in training and in
+/// life, so a brain learns with the whims it will live with.
+pub const WHIM: f32 = 1.0;
 
-/// A whim for each output from `unit`, a source of numbers in 0..1: even, between -[`WHIM`]
-/// and [`WHIM`].
+/// A whim for each output from `unit`, a source of numbers in 0..1.
 pub fn whim(unit: impl FnMut() -> f32) -> [f32; OUTPUTS] {
     whim_of(WHIM, unit)
 }
 
-/// A whim up to `strength` either way: training uses stronger whims than life, so a brain
-/// tries what it would seldom choose and finds out what it is worth.
+/// Whims at `strength` (see [`WHIM`]).
 pub fn whim_of(strength: f32, mut unit: impl FnMut() -> f32) -> [f32; OUTPUTS] {
-    std::array::from_fn(|_| strength * (2.0 * unit() - 1.0))
+    std::array::from_fn(|_| strength * gumbel(unit()))
+}
+
+/// A Gumbel draw from `u` in 0..1: `-ln(-ln u)`.
+pub fn gumbel(u: f32) -> f32 {
+    let u = u.clamp(1e-7, 1.0 - 1e-7);
+    -ln(-ln(u))
+}
+
+/// Natural log with only `+ - * /` and the float's own exponent bits, the same on every
+/// machine: x = m 2^e with m in 1..2, ln m by its series in (m-1)/(m+1). Good to about 1e-6.
+pub fn ln(x: f32) -> f32 {
+    debug_assert!(x > 0.0);
+    let bits = x.to_bits();
+    let e = ((bits >> 23) & 0xff) as i32 - 127;
+    let m = f32::from_bits((bits & 0x007f_ffff) | 0x3f80_0000);
+    let t = (m - 1.0) / (m + 1.0);
+    let t2 = t * t;
+    let series =
+        t * (2.0 + t2 * (2.0 / 3.0 + t2 * (2.0 / 5.0 + t2 * (2.0 / 7.0 + t2 * (2.0 / 9.0)))));
+    e as f32 * std::f32::consts::LN_2 + series
 }
 
 /// The name of each input, in the order the senses give them. A saved brain carries these, so
@@ -617,6 +639,28 @@ mod tests {
             }
         }
         assert_eq!(&back[W_IN..], &w[W_IN..]);
+    }
+
+    #[test]
+    fn ln_and_gumbel_whims() {
+        for x in [1e-6f32, 0.01, 0.5, 1.0, 2.0, 7.3, 1e5] {
+            assert!((ln(x) - x.ln()).abs() < 2e-6 * x.ln().abs().max(1.0), "{x}");
+        }
+        // A choice scored 1 lower wins about e^-1 as often against one rival.
+        let mut r = 12345u32;
+        let mut unit = || {
+            r ^= r << 13;
+            r ^= r >> 17;
+            r ^= r << 5;
+            r as f32 / u32::MAX as f32
+        };
+        let n = 20_000;
+        let low = (0..n)
+            .filter(|_| gumbel(unit()) - 1.0 > gumbel(unit()))
+            .count() as f32
+            / n as f32;
+        let want = (-1.0f32).exp() / (1.0 + (-1.0f32).exp());
+        assert!((low - want).abs() < 0.02, "{low} vs {want}");
     }
 
     #[test]

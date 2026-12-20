@@ -148,9 +148,6 @@ pub const ASK_H_DAY: f64 = 6.0;
 /// What an hour of asked work brings: wood to the spot, kg; food to the spot, kcal.
 pub const ASK_WOOD_KG_H: f32 = 10.0;
 pub const ASK_FOOD_KCAL_H: f32 = 1500.0;
-/// Whims in training lives: strong enough that a brain now and then does what it scores well
-/// below its pick, such as lighting the fire it never lights.
-pub const TRAIN_WHIM: f32 = 2.5;
 /// Share of training lives that land in the cold half of the year (days 280 to 90).
 pub const COLD_LIVES: f32 = 0.5;
 /// Days a training life lasts.
@@ -184,8 +181,7 @@ pub struct Setup {
     pub start: Start,
     /// What the band is asked to do.
     pub asks: Asks,
-    /// How strong people's whims are (see [`mind::whim_of`]); training lives use
-    /// [`TRAIN_WHIM`].
+    /// How strong people's whims are (see [`mind::WHIM`]).
     pub whim: f32,
 }
 
@@ -302,7 +298,6 @@ pub fn player_ask(
 pub fn everyday(base: &Setup, v: &Valley, seed: u64) -> Setup {
     let mut r = WorldRng::from_seed(seed ^ 0xE7E2_4DA7);
     let mut s = base.clone();
-    s.whim = TRAIN_WHIM;
     s.landing_day = if r.unit_f32() < COLD_LIVES {
         (280 + (r.unit_f32() * 170.0) as u32) % YEAR_DAYS
     } else {
