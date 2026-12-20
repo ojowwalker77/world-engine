@@ -133,6 +133,9 @@ pub struct View {
     pub centre: [f64; 3],
     /// Metres from one side of the land to the other.
     pub span: f64,
+    /// How far the land was moved to sit in the middle of the window: renderer metres = sim
+    /// metres + shift.
+    pub shift: f64,
 }
 
 fn hash(mut h: u64) -> u64 {
@@ -586,6 +589,7 @@ pub fn build(scene: &Scene, day: &Day, seed: u64) -> View {
         soils,
         centre: [mid + shift, ground_at(mid, mid), mid + shift],
         span: b - a,
+        shift,
     }
 }
 

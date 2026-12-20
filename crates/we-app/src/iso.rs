@@ -125,6 +125,9 @@ const SOIL_TEXELS: u32 = 512;
 pub struct Scene {
     pub engine: Engine,
     pub frame: Frame,
+    /// Renderer metres = sim metres + shift.
+    #[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
+    pub shift: f64,
 }
 
 fn timed<T>(what: &str, start: Instant, r: T) -> T {
@@ -322,6 +325,7 @@ pub unsafe fn open(
     let camera = engine.snap(&camera);
     Ok(Scene {
         engine,
+        shift: view.shift,
         frame: Frame {
             camera,
             time: 0.0,
