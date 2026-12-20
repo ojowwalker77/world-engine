@@ -17,6 +17,9 @@
 //! Scrub and trees stand up off the ground, so they come separately: [`Scene::stands`] lists
 //! them for a day.
 
+pub mod chronicle;
+pub mod people;
+
 use std::sync::Arc;
 
 use we_world::land::soil::SoilKind;
@@ -546,6 +549,8 @@ pub struct Day {
     pub carcasses: Vec<CarcassSpot>,
     /// What happened to the animals that day: arrivals, departures, births, deaths, hunts.
     pub animal_events: Vec<AnimalEvent>,
+    /// The people that day, if the world has them (see [`people`]).
+    pub people: Option<Arc<people::PeopleDay>>,
 }
 
 /// Every day the sim has run, in order, so a view can show any of them.
@@ -600,6 +605,7 @@ impl History {
             animals: Vec::new(),
             carcasses: Vec::new(),
             animal_events: Vec::new(),
+            people: None,
         });
     }
 

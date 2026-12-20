@@ -2759,6 +2759,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "we-play"
+version = "0.1.0"
+dependencies = [
+ "we-core",
+ "we-scene",
+ "we-train",
+ "we-world",
+]
+
+[[package]]
 name = "we-scene"
 version = "0.1.0"
 dependencies = [

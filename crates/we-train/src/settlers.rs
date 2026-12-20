@@ -264,6 +264,8 @@ pub enum Asks {
     /// A sensible asker who looks ahead to winter, each morning, at the landing spot: sow in
     /// spring, then a roof, then wood and food laid in for the cold (see [`player_ask`]).
     Player,
+    /// Whoever watches the run asks, at any step ([`Watch::ask`]): the game's player.
+    Watched,
 }
 
 /// Wood and food the asker wants laid in at the camp before it stops asking, per person.
@@ -595,24 +597,26 @@ impl Paths {
 
 /// Things the band has made, per cell.
 #[derive(Clone, Debug)]
-struct Camp {
+/// What people made and laid down, per cell.
+pub struct Camp {
     /// Wood laid by a fire or for one, kg.
-    pile_kg: Vec<f32>,
-    burning: Vec<bool>,
+    pub pile_kg: Vec<f32>,
+    pub burning: Vec<bool>,
     /// Wood built into a roof, kg, and work put in, hours.
-    roof_wood: Vec<f32>,
-    roof_work: Vec<f32>,
+    pub roof_wood: Vec<f32>,
+    pub roof_work: Vec<f32>,
     /// Roof share given by the boat and sail.
-    boat: Vec<f32>,
+    pub boat: Vec<f32>,
     /// Food stored, kcal.
-    store: Vec<f32>,
+    pub store: Vec<f32>,
     /// Share of each cell sown, and share of what was sown already reaped.
-    sown: Vec<f32>,
-    reaped: Vec<f32>,
+    pub sown: Vec<f32>,
+    pub reaped: Vec<f32>,
 }
 
 impl Camp {
-    fn roof(&self, i: usize) -> f32 {
+    /// How much of a roof stands on a cell, 0..=1 (the boat's sail counts).
+    pub fn roof(&self, i: usize) -> f32 {
         let built = (self.roof_wood[i] / ROOF_WOOD_KG).min(self.roof_work[i] / ROOF_WORK_H);
         built.max(self.boat[i]).min(1.0)
     }
@@ -822,7 +826,66 @@ fn fish_reach_kg(v: &Valley, s: &Stock, i: usize, m: usize) -> f32 {
 
 /// Run one band through `setup.days` from the landing day. `seed` draws the founders and the
 /// chances of their lives.
+/// What one person did in a step.
+#[derive(Clone, Copy, Debug)]
+pub struct Did {
+    /// The cell they started the step on (they now stand on [`Settler::cell`]).
+    pub from: usize,
+    pub choice: Choice,
+    /// Hours of the step spent walking.
+    pub walk_h: f32,
+    /// What their body did for the rest of it.
+    pub act: Act,
+}
+
+/// One step of a run, as it stands once everyone has moved and worked.
+pub struct Step<'a> {
+    /// Day of the run, and of the year.
+    pub d: u32,
+    pub day_of_year: u32,
+    /// Hour the step began, and its length.
+    pub hour: f32,
+    pub step_h: f32,
+    pub people: &'a [Settler],
+    /// What each person did, in the same order; `None` for the dead and those who did nothing.
+    pub did: &'a [Option<Did>],
+    pub camp: &'a Camp,
+    /// The ask standing in this step, at a cell.
+    pub ask: Option<(Ask, usize)>,
+}
+
+/// Someone watching a run as it goes, and maybe asking: the game. Watching changes nothing
+/// unless the setup's asks are [`Asks::Watched`].
+pub trait Watch {
+    /// The ask standing for the step about to begin (only read for [`Asks::Watched`]).
+    fn ask(&mut self, _d: u32, _hour: f32) -> Option<(Ask, usize)> {
+        None
+    }
+    /// A step has been lived.
+    fn step(&mut self, _step: &Step) {}
+    /// Something in a person's life happened this morning (`who` is their index).
+    fn life(&mut self, _d: u32, _who: usize, _event: &LifeEvent) {}
+    /// Whether the run should end now (checked before every step).
+    fn stop(&mut self) -> bool {
+        false
+    }
+}
+
+/// Nobody watching.
+impl Watch for () {}
+
 pub fn live(valley: &Valley, setup: &Setup, driver: Driver, seed: u64) -> Outcome {
+    live_watched(valley, setup, driver, seed, &mut ())
+}
+
+/// [`live`], shown step by step to `watch`.
+pub fn live_watched(
+    valley: &Valley,
+    setup: &Setup,
+    driver: Driver,
+    seed: u64,
+    watch: &mut dyn Watch,
+) -> Outcome {
     let cells = valley.cells();
     let n = valley.n;
     let mut people = band(setup, valley, driver, seed);
@@ -870,8 +933,9 @@ pub fn live(valley: &Valley, setup: &Setup, driver: Driver, seed: u64) -> Outcom
     let mut events = Vec::new();
     let mut newborns: Vec<Newborn> = Vec::new();
     let mut deaths: Vec<(&'static str, u32)> = Vec::new();
+    let mut did: Vec<Option<Did>> = Vec::new();
 
-    for d in 0..setup.days {
+    'days: for d in 0..setup.days {
         let day_of_year = (setup.landing_day + d) % YEAR_DAYS;
         let today = &valley.days[day_of_year as usize];
         let m = today.month;
@@ -916,13 +980,15 @@ pub fn live(valley: &Valley, setup: &Setup, driver: Driver, seed: u64) -> Outcom
                 )
                 .map(|a| (a, camp_at))
             }
+            Asks::Watched => None,
         };
+        let mut ask = ask;
         if let Some((_, at)) = ask {
             asked_paths.find(n, walk, |i| i == at);
             out.asked_days += people.iter().filter(|p| p.body.dead.is_none()).count() as f64;
         }
         // A day of a life: illness, pregnancy, growing older; couples lie together.
-        for p in people.iter_mut() {
+        for (k, p) in people.iter_mut().enumerate() {
             if p.body.dead.is_some() {
                 continue;
             }
@@ -930,10 +996,11 @@ pub fn live(valley: &Valley, setup: &Setup, driver: Driver, seed: u64) -> Outcom
             if matches!(p.body.sex, Sex::Female) {
                 p.body.conceive(&p.build, &mut rng);
             }
-        }
-        for e in events.drain(..) {
-            if let LifeEvent::GaveBirth { alive, .. } = e {
-                out.births += alive as u32;
+            for e in events.drain(..) {
+                watch.life(d, k, &e);
+                if let LifeEvent::GaveBirth { alive, .. } = e {
+                    out.births += alive as u32;
+                }
             }
         }
         newborns.clear();
@@ -953,6 +1020,9 @@ pub fn live(valley: &Valley, setup: &Setup, driver: Driver, seed: u64) -> Outcom
         }
 
         for s in 0..steps_per_day {
+            if watch.stop() {
+                break 'days;
+            }
             let hour = s as f32 * setup.step_h;
             let h = hour as usize;
             let light = mind::light_at(hour + setup.step_h / 2.0, day_h);
@@ -978,11 +1048,22 @@ pub fn live(valley: &Valley, setup: &Setup, driver: Driver, seed: u64) -> Outcom
                     }
                 }
             }
+            if setup.asks == Asks::Watched {
+                let now = watch.ask(d, hour);
+                if now != ask {
+                    if let Some((_, at)) = now {
+                        asked_paths.find(n, walk, |i| i == at);
+                    }
+                    ask = now;
+                }
+            }
             let alive: Vec<(usize, f32)> = people
                 .iter()
                 .filter(|p| p.body.dead.is_none())
                 .map(|p| (p.cell, p.body.feel(&p.build).hunger))
                 .collect();
+            did.clear();
+            did.resize(people.len(), None);
             for k in 0..people.len() {
                 if people[k].body.dead.is_some() {
                     continue;
@@ -1082,18 +1163,25 @@ pub fn live(valley: &Valley, setup: &Setup, driver: Driver, seed: u64) -> Outcom
                 let walk_h = (moved as f32 * valley.cell_m / speed / 3600.0).min(setup.step_h);
                 let task_h = setup.step_h - walk_h;
                 let ex = exposure(valley, &camp, today, cell, hour, false);
+                let walk_act = if choice.hurry && !loaded {
+                    Act::Run
+                } else if loaded {
+                    Act::Carry
+                } else {
+                    Act::Walk
+                };
                 if walk_h > 0.0 {
-                    let act = if choice.hurry && !loaded {
-                        Act::Run
-                    } else if loaded {
-                        Act::Carry
-                    } else {
-                        Act::Walk
-                    };
+                    let act = walk_act;
                     p.body
                         .live(&p.build, &dress(&ex, act, p.body.core_c), act, walk_h);
                     out.walk_h += walk_h as f64;
                 }
+                did[k] = Some(Did {
+                    from: here,
+                    choice,
+                    walk_h,
+                    act: walk_act,
+                });
                 if task_h <= 0.0 || p.body.dead.is_some() {
                     continue;
                 }
@@ -1127,10 +1215,23 @@ pub fn live(valley: &Valley, setup: &Setup, driver: Driver, seed: u64) -> Outcom
                 p.body
                     .live(&p.build, &dress(&ex, act, p.body.core_c), act, task_h);
                 out.task_h[choice.task as usize] += task_h as f64;
+                if let Some(x) = did[k].as_mut() {
+                    x.act = act;
+                }
                 let f = p.body.feel(&p.build);
                 p.ease += ((1.0 - f.hunger) * (1.0 - f.thirst) * (1.0 - f.cold) * (1.0 - f.sleepy))
                     as f64;
             }
+            watch.step(&Step {
+                d,
+                day_of_year,
+                hour,
+                step_h: setup.step_h,
+                people: &people,
+                did: &did,
+                camp: &camp,
+                ask,
+            });
             // Deaths and the hourly sample.
             for p in people.iter_mut() {
                 if let (Some(dd), None) = (p.body.dead, p.died_day) {
