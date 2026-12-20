@@ -4,6 +4,7 @@
 use we_core::prelude::*;
 use we_scene::{Day, History, Scene};
 use we_world::land::{Land, LandConfig, LandPlugin};
+use we_world::life::animals::{Animals, AnimalsPlugin};
 use we_world::life::plants::{Plants, PlantsPlugin};
 use we_world::weather::{Calendar, Weather, WeatherPlugin};
 
@@ -17,6 +18,8 @@ pub struct WorldSpec {
     pub days: u32,
     /// Grow the designed sandbox instead of the north shore (`land` is then ignored).
     pub sandbox: bool,
+    /// Let animals come onto the land (they graze and browse the plants, so the plants differ).
+    pub animals: bool,
 }
 
 impl Default for WorldSpec {
@@ -26,6 +29,7 @@ impl Default for WorldSpec {
             land: 48,
             days: 180,
             sandbox: false,
+            animals: true,
         }
     }
 }
@@ -37,9 +41,10 @@ pub struct Grown {
     pub hash: u64,
 }
 
-/// Grow the north shore and run it `days` days, keeping the last one.
+/// Grow the north shore and run it `days` days, keeping the last one. With animals, one more
+/// day is run so the day kept holds where each animal was at every hour of it.
 pub fn grow(spec: WorldSpec) -> Grown {
-    let mut sim: Sim<NoGame> = SimBuilder::new(spec.seed)
+    let mut builder = SimBuilder::new(spec.seed)
         .add_plugin(LandPlugin {
             config: if spec.sandbox {
                 LandConfig::sandbox()
@@ -48,24 +53,38 @@ pub fn grow(spec: WorldSpec) -> Grown {
             },
         })
         .add_plugin(WeatherPlugin::default())
-        .add_plugin(PlantsPlugin::default())
-        .build();
+        .add_plugin(PlantsPlugin::default());
+    if spec.animals {
+        builder = builder.add_plugin(AnimalsPlugin);
+    }
+    let mut sim: Sim<NoGame> = builder.build();
     let per_day = sim.world().resource::<Calendar>().ticks_per_day.max(1) as u64;
     let scene = Scene::new(sim.world().resource::<Land>());
-    sim.run(1);
     let mut hist = History::default();
-    hist.record(
-        sim.world().resource::<Weather>(),
-        sim.world().get_resource::<Plants>(),
-    );
-    for _ in 0..spec.days {
-        sim.run(per_day);
+    let record = |sim: &Sim<NoGame>, hist: &mut History| {
         hist.record(
             sim.world().resource::<Weather>(),
             sim.world().get_resource::<Plants>(),
         );
+        if let Some(a) = sim.world().get_resource::<Animals>() {
+            hist.record_animals(a);
+        }
+    };
+    sim.run(1);
+    record(&sim, &mut hist);
+    let extra = spec.animals as u32;
+    let mut hash = 0;
+    for d in 0..spec.days + extra {
+        sim.run(per_day);
+        record(&sim, &mut hist);
+        if d + 1 == spec.days {
+            hash = sim.state_hash();
+        }
     }
-    let hash = sim.state_hash();
+    if spec.days == 0 {
+        hash = sim.state_hash();
+    }
+    hist.days.truncate(spec.days as usize + 1);
     let day = hist.days.pop().expect("at least day 0 is recorded");
     Grown { scene, day, hash }
 }

@@ -10,7 +10,9 @@
 [[vk::binding(4)]] Texture2D<float4> sunlight;
 [[vk::binding(5)]] Texture2D<float4> figures;
 
-static const float margin = 46.0; // guard - edge, as in present
+// guard - edge, as in present (18 - 2 since the guard band shrank from 48 to 18 pixels; 46 put
+// figures off their shadows and behind the ground)
+static const float margin = 16.0;
 float4 projectFigure(float3 p) {
   let d = p - view.focus;
   return float4(float2(dot(d,view.right),dot(d,view.up)) * (2.0*view.pixelsPerMetre) / (view.size - 2.0*margin),
