@@ -651,6 +651,23 @@ impl Live {
         Ok(s)
     }
 
+    /// Keep the opening view no farther out than `farthest` metres top to bottom. A view that
+    /// was farther out showed the whole land; held in close, it looks at the busiest group (the
+    /// band, or else the animals) rather than at the middle of the land.
+    #[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
+    pub fn hold_within(&mut self, s: &mut iso::Scene, farthest: f32) -> Result<(), String> {
+        let c = &mut s.frame.camera;
+        if c.view_height <= farthest {
+            return Ok(());
+        }
+        c.view_height = farthest;
+        if let Some(b) = iso::busiest(&self.spots(self.clock.hour)?) {
+            c.target = b;
+        }
+        s.frame.camera = s.engine.snap(&s.frame.camera);
+        Ok(())
+    }
+
     /// The clock as the panel shows it: days since the landing (the first day shown is day 1),
     /// the day of the year, the hour, the speed and whether time is stopped.
     pub fn panel_clock(&self) -> crate::panel::Clock {

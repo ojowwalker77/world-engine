@@ -27,6 +27,18 @@ use crate::live::Live;
 use crate::panel::PanelState;
 use crate::play::Play;
 
+/// The farthest the window's camera goes out: metres of land from the top of the window to the
+/// bottom. About the shore with the boat, the band and the reeds in one view, people still
+/// readable. Stills and clips (`--shot`, `--clip`) are not held to it.
+pub const FARTHEST_M: f32 = 20.0;
+/// The closest the window's camera comes in.
+pub const NEAREST_M: f32 = 8.0;
+
+/// A wheel turn of `steps` from `view_height`, held between [`NEAREST_M`] and [`FARTHEST_M`].
+fn zoomed(view_height: f32, steps: f32) -> f32 {
+    (view_height * 0.9f32.powf(steps)).clamp(NEAREST_M, FARTHEST_M)
+}
+
 struct Open {
     // Dropped first: the renderer lets go of the surface before the layer and window go.
     scene: iso::Scene,
@@ -110,7 +122,8 @@ impl App {
             _ => return Err("not a Win32 window".into()),
         };
         // SAFETY: the surface is held in `Open` next to the scene, which drops first.
-        let scene = unsafe { self.live.open(&shot, surface) }?;
+        let mut scene = unsafe { self.live.open(&shot, surface) }?;
+        self.live.hold_within(&mut scene, FARTHEST_M)?;
         Ok(Open {
             scene,
             #[cfg(target_os = "macos")]
@@ -296,7 +309,7 @@ impl ApplicationHandler for App {
                 };
                 if let Some(o) = &mut self.open {
                     let c = &mut o.scene.frame.camera;
-                    c.view_height = (c.view_height * 0.9f32.powf(steps)).clamp(8.0, 400.0);
+                    c.view_height = zoomed(c.view_height, steps);
                 }
                 self.moved();
             }
@@ -338,7 +351,21 @@ pub fn run(live: Live, shot: Shot) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::window_sizes;
+    use super::{FARTHEST_M, NEAREST_M, window_sizes, zoomed};
+
+    #[test]
+    fn the_wheel_stops_at_the_farthest_and_nearest_views() {
+        let mut h = 15.0;
+        for _ in 0..50 {
+            h = zoomed(h, -1.0);
+        }
+        assert_eq!(h, FARTHEST_M);
+        for _ in 0..50 {
+            h = zoomed(h, 1.0);
+        }
+        assert_eq!(h, NEAREST_M);
+        assert!((zoomed(12.0, 1.0) - 10.8).abs() < 1e-4);
+    }
 
     #[test]
     fn window_sizes_scales_for_tsr_on_large_and_retina_windows() {
