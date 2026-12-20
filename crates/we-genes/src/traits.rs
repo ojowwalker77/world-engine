@@ -191,15 +191,36 @@ impl Trait {
     }
 }
 
-/// How a person grew up: the part of each trait that is not in their genes. Drawn at birth for
-/// now; later, hunger, sickness and the elders' teaching while they are small push it.
+/// How a person grew up: the part of each trait that is not in their genes. Chance at birth,
+/// then the elders' raising while small ([`Grown::raise`]). For an inclination it is how much
+/// the child was raised to it (0 or 1), not chance.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Grown(pub Vec<f32>);
+
+/// How far raising a child to a body trait or temperament moves the part genes leave open, in
+/// spreads of that part.
+pub const RAISE: f32 = 1.0;
 
 impl Grown {
     /// Chance alone, with the spread each trait's heritability leaves to it.
     pub fn by_chance(rng: &mut Rng) -> Self {
-        Self(TRAITS.iter().map(|_| bell(rng)).collect())
+        Self(
+            TRAITS
+                .iter()
+                .map(|&t| if t.is_gift() { 0.0 } else { bell(rng) })
+                .collect(),
+        )
+    }
+
+    /// Raise a child toward a trait. A body trait or temperament moves by [`RAISE`] whatever
+    /// the genes, but the genes still set where it lands. An inclination only takes if the child
+    /// carries a gift copy of it: no one can be raised into a gift they lack.
+    pub fn raise(&mut self, t: Trait) {
+        if t.is_gift() {
+            self.0[t as usize] = 1.0;
+        } else {
+            self.0[t as usize] += RAISE;
+        }
     }
 }
 
@@ -224,6 +245,8 @@ pub struct Traits {
     pub temperament: [f32; MIND],
     /// Gift copies of each inclination, in [`GIFTS`] order.
     pub gifts: [u8; 6],
+    /// Raised to each inclination as a child, in [`GIFTS`] order.
+    pub raised: [bool; 6],
 }
 
 impl Traits {
@@ -237,6 +260,7 @@ impl Traits {
             z / (1.0 + z.abs())
         });
         let gifts = std::array::from_fn(|i| g.push(GIFTS[i]) as u8);
+        let raised = std::array::from_fn(|i| grown.0[GIFTS[i] as usize] > 0.0);
         // A spread of 1: people spread over about two hours either way.
         let clock_h = standard(g, grown, Trait::Chronotype);
         Self {
@@ -244,6 +268,7 @@ impl Traits {
             clock_h,
             temperament,
             gifts,
+            raised,
         }
     }
 
@@ -258,10 +283,16 @@ impl Traits {
     }
 
     /// How much faster than usual this person learns a kind of work: a quarter faster for each
-    /// gift copy.
+    /// gift copy, and a quarter more if they carry one and were raised to it.
     pub fn gift(&self, t: Trait) -> f32 {
         assert!(t.is_gift());
-        1.0 + 0.25 * self.gifts[t as usize - BODY - MIND] as f32
+        let i = t as usize - BODY - MIND;
+        let raised = if self.gifts[i] > 0 && self.raised[i] {
+            0.25
+        } else {
+            0.0
+        };
+        1.0 + 0.25 * self.gifts[i] as f32 + raised
     }
 
     pub fn feelings(&self) -> Feelings {
