@@ -3,9 +3,10 @@
 
 use std::time::Instant;
 
-use we_iso::{Camera, Engine, Frame, Grown as Model, Soil, Water};
+use we_iso::{Camera, Engine, Frame, Grown as Model, Opening, Soil, Water};
 use we_world::life::plants::Layer;
 
+use crate::figures;
 use crate::look::{self, SoilPaint, TURF_DRYNESS};
 use crate::world::Grown;
 
@@ -24,6 +25,8 @@ pub struct Shot {
     pub zoom: f32,
     /// Most frames to spend settling one picture.
     pub frames: u32,
+    /// Centre the view on the animals on the land at this hour, if there are any.
+    pub follow: bool,
 }
 
 /// A number in 0..1 that repeats every `n` texels, smooth over `cell` texels.
@@ -273,6 +276,14 @@ pub unsafe fn open(
         (),
     );
 
+    // The animals on the land at this hour.
+    let hour = (shot.hour.floor() as i64).clamp(0, 23) as u8;
+    let animals = figures::place(&grown.scene, &grown.day, hour);
+    engine
+        .set_figures(Some(figures::figures(&animals)))
+        .map_err(err)?;
+    timed(&format!("{} animals set down", animals.len()), start, ());
+
     let (sun_elevation, sun_azimuth) =
         look::sun(grown.scene.latitude as f64, grown.day.day, shot.hour);
     eprintln!(
@@ -282,8 +293,28 @@ pub unsafe fn open(
         sun_elevation.to_degrees(),
         sun_azimuth.to_degrees()
     );
+    // The animal with the most others near it, and those others: the middle of the busiest
+    // group on the land.
+    let busiest = animals
+        .iter()
+        .map(|a| {
+            let near: Vec<_> = animals
+                .iter()
+                .filter(|b| (a.x - b.x).hypot(a.z - b.z) < 15.0)
+                .collect();
+            let k = near.len() as f64;
+            let mean = |f: &dyn Fn(&figures::Placed) -> f32| {
+                near.iter().map(|b| f(b) as f64).sum::<f64>() / k
+            };
+            (near.len(), [mean(&|b| b.x), mean(&|b| b.y), mean(&|b| b.z)])
+        })
+        .max_by_key(|(n, _)| *n)
+        .map(|(_, c)| c);
     let camera = Camera {
-        target: view.centre,
+        target: match busiest {
+            Some(c) if shot.follow => c,
+            _ => view.centre,
+        },
         heading: shot.heading.rem_euclid(we_iso::HEADINGS as i32),
         // The whole land fills the frame at zoom 1.
         view_height: (view.span * 0.8 / shot.zoom.max(0.1) as f64) as f32,
@@ -296,6 +327,11 @@ pub unsafe fn open(
             time: 0.0,
             sun_elevation,
             sun_azimuth,
+            // Following animals, the crowns over them open up so they can be seen.
+            opening: busiest.filter(|_| shot.follow).map(|c| Opening {
+                feet: [c[0] as f32, c[1] as f32, c[2] as f32],
+                radius: 9.0,
+            }),
         },
     })
 }
