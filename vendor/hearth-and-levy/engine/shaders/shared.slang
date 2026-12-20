@@ -115,7 +115,7 @@ static const float STILL_FRAMES = 256.0; // samples after which a pixel rests
 static const float CACHE_CELL = 1.5; // metres
 static const int CACHE_SIDE = 128; // cells, a power of two
 static const int CACHE_LAYERS = 24;
-static const uint CACHE_SLICES = 8; // frames needed to refresh the whole cache
+static const uint CACHE_SLICES = 24; // frames needed to refresh the whole cache (1 layer/frame of CACHE_LAYERS=24)
 
 // The light at one place, see radiance.slang.
 struct CacheCell {
@@ -230,4 +230,7 @@ struct View {
   uint lampCount; float lampPad0, lampPad1, lampPad2;
   float4 lampPosition[MAX_LAMPS]; // centre, radius in metres
   float4 lampColour[MAX_LAMPS];
+  // Temporal upscaling parameters (final.slang).
+  float2 previousShift; float2 renderSize;
+  float2 outputSize; uint taauReset; float taauPad;
 };

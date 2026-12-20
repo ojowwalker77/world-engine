@@ -70,8 +70,12 @@ Engine::Engine(const iso_engine_desc& desc)
               log_),
       frames_(device_),
       width_(desc.width),
-      height_(desc.height) {
+      height_(desc.height),
+      render_width_(desc.render_width ? desc.render_width : desc.width),
+      render_height_(desc.render_height ? desc.render_height : desc.height) {
   expect(width_ >= 2 && height_ >= 2 && width_ <= 16384 && height_ <= 16384, "A picture of {} x {} makes no sense", width_, height_);
+  expect(render_width_ >= 2 && render_height_ >= 2 && render_width_ <= 16384 && render_height_ <= 16384,
+         "An internal picture of {} x {} makes no sense", render_width_, render_height_);
   perspective_plants_ = (desc.flags & ISO_ENGINE_PERSPECTIVE_PLANTS) != 0;
   if (desc.window) screen_ = std::make_unique<Screen>(device_, !(desc.flags & ISO_ENGINE_NO_VSYNC));
   log_(ISO_LOG_INFO, "{}, {} threads", device_.name, jobs_.threads() + 1);
@@ -81,12 +85,16 @@ Engine::~Engine() {
   baker_.reset();
 }
 
-void Engine::resize(uint32_t width, uint32_t height) {
-  if (width == width_ && height == height_) return;
+void Engine::resize(uint32_t width, uint32_t height, uint32_t render_width, uint32_t render_height) {
+  if (width == width_ && height == height_ && render_width == render_width_ && render_height == render_height_) return;
   expect(width >= 2 && height >= 2 && width <= 16384 && height <= 16384, "A picture of {} x {} makes no sense", width, height);
+  expect(render_width >= 2 && render_height >= 2 && render_width <= 16384 && render_height <= 16384,
+         "An internal picture of {} x {} makes no sense", render_width, render_height);
   width_ = width;
   height_ = height;
-  if (renderer_) renderer_->resize(width, height);
+  render_width_ = render_width;
+  render_height_ = render_height;
+  if (renderer_) renderer_->resize(render_width_, render_height_, width_, height_);
   if (screen_) screen_->resize();
 }
 
@@ -113,7 +121,7 @@ void Engine::createWorld(const iso_world_desc& desc) {
   land_.reset();
   land_ = std::make_unique<Land>(device_, frames_, jobs_, soils, water);
   renderer_ = std::make_unique<Renderer>(device_, frames_, *land_);
-  renderer_->resize(width_, height_);
+  renderer_->resize(render_width_, render_height_, width_, height_);
   baker_ = std::make_unique<Baker>(device_, jobs_);
 }
 
@@ -208,7 +216,7 @@ bool Engine::render(const iso_frame& frame) {
            "Invalid local light position, radius or colour");
   }
   adoptSpecies();
-  const Projection camera = project(overhead, height_);
+  const Projection camera = project(overhead, render_height_);
   const iso_lantern lantern = frame.lantern ? *frame.lantern : dark;
   const bool has_cut = frame.cut_strength > 0;
 
@@ -217,8 +225,8 @@ bool Engine::render(const iso_frame& frame) {
   std::vector<double> cut;
   if (has_cut) cut = {frame.cut_position[0], frame.cut_position[1], frame.cut_position[2], frame.cut_radius, frame.cut_strength};
   std::vector<double> picture{double(camera.heading), camera.pixels_per_metre, camera.origin[0], camera.origin[1],
-                              camera.focus.x, camera.focus.y, camera.focus.z, double(width_), double(frame.debug_view),
-                              double(land_->version), double(land_->props.version)};
+                              camera.focus.x, camera.focus.y, camera.focus.z, double(render_width_), double(width_),
+                              double(height_), double(frame.debug_view), double(land_->version), double(land_->props.version)};
   { const auto& more_ = lighting; picture.insert(picture.end(), more_.begin(), more_.end()); }
   { const auto& more_ = cut; picture.insert(picture.end(), more_.begin(), more_.end()); }
   const bool is_moving = !land_->changes.empty();
@@ -245,12 +253,13 @@ bool Engine::render(const iso_frame& frame) {
   scene.cut_strength = frame.cut_strength;
   scene.cut_moved = seen_.since_cut < cut_frames;
   scene.marker = {frame.marker_position[0], frame.marker_position[1], frame.marker_radius, frame.marker_strength};
-  scene.softness = double(frame.softness) * height_;
+  scene.softness = double(frame.softness) * render_height_;
   scene.debug_view = frame.debug_view;
   // A plain average would hold on to light from before a change. This weighs fresh samples
   // twice as much, so old light fades with the square of time.
   scene.history_limit = shadows_moved ? 0 : clamp(seen_.since_light / 2.0, moving_frames, gpu::STILL_FRAMES);
   scene.cache_refreshes = seen_.since_light / gpu::CACHE_SLICES;
+  scene.min_samples = samples();
   scene.is_finished = samples() > gpu::STILL_FRAMES;
 
   renderer_->render(camera, scene, actors_);

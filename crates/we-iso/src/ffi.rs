@@ -34,6 +34,8 @@ pub struct iso_engine_desc {
     pub height: u32,
     pub log: iso_log_function,
     pub log_user: *mut c_void,
+    pub render_width: u32,
+    pub render_height: u32,
 }
 
 #[repr(C)]
@@ -177,11 +179,25 @@ pub struct iso_stats {
     pub ray_bytes: u64,
 }
 
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct iso_timing {
+    pub name: *const c_char,
+    pub milliseconds: f32,
+}
+
 unsafe extern "C" {
     pub fn iso_last_error() -> *const c_char;
     pub fn iso_engine_create(desc: *const iso_engine_desc, out: *mut *mut iso_engine) -> i32;
     pub fn iso_engine_destroy(engine: *mut iso_engine);
     pub fn iso_engine_resize(engine: *mut iso_engine, width: u32, height: u32) -> i32;
+    pub fn iso_engine_resize_scaled(
+        engine: *mut iso_engine,
+        width: u32,
+        height: u32,
+        render_width: u32,
+        render_height: u32,
+    ) -> i32;
     pub fn iso_engine_get_info(engine: *mut iso_engine, info: *mut iso_engine_info) -> i32;
     pub fn iso_world_create(engine: *mut iso_engine, desc: *const iso_world_desc) -> i32;
     pub fn iso_species_add(
@@ -205,6 +221,12 @@ unsafe extern "C" {
         out: *mut f64,
     ) -> i32;
     pub fn iso_get_stats(engine: *mut iso_engine, stats: *mut iso_stats) -> i32;
+    pub fn iso_get_timings(
+        engine: *mut iso_engine,
+        timings: *mut iso_timing,
+        capacity: u32,
+        count: *mut u32,
+    ) -> i32;
 }
 
 // TreeGen

@@ -16,8 +16,8 @@
 [[vk::binding(42)]] RWTexture2D<float4> carriedOut; // mean sun visibility, mean bounce light
 
 static const float AWAY = -2.0; // Keep in step with bridge.slang
-static const uint BOUNCE_INTERVAL = 2u; // frames between bounce rays once a pixel has some history
-static const float ESTABLISHED = 8.0; // samples before rays may be skipped
+static const uint BOUNCE_INTERVAL = 4u; // frames between bounce rays once established (saves half of light pass)
+static const float ESTABLISHED = 2.0; // samples before rays may be skipped (keeps first frames & zooming fast)
 
 static const float BOUNCE_REACH = 8.0; // metres traced before the cache takes over
 static const float BRIGHTEST = 12.0; // clamps rare samples that would show up as sparkles
@@ -108,9 +108,11 @@ void lightMain(uint3 id : SV_DispatchThreadID) {
 
   // Bounce light. On skipped frames the carried mean stands in for a fresh ray.
   var bounce = carried.yzw;
-  if (!established || (tile + frame) % BOUNCE_INTERVAL == 0u) {
-    bounce = min(bounceLight(surface, pixel, sequence(hash, 1u, frame / BOUNCE_INTERVAL)), float3(BRIGHTEST));
-    let samples = select(established, past / float(BOUNCE_INTERVAL), past);
+  let moved = any(view.origin != view.previousOrigin) || isZooming();
+  let interval = select(moved, BOUNCE_INTERVAL + 2u, BOUNCE_INTERVAL);
+  if (!established || (tile + frame) % interval == 0u) {
+    bounce = min(bounceLight(surface, pixel, sequence(hash, 1u, frame / interval)), float3(BRIGHTEST));
+    let samples = select(established, ESTABLISHED + (past - ESTABLISHED) / float(interval), past);
     carried = float4(carried.x, lerp(carried.yzw, bounce, 1.0 / (samples + 1.0)));
   }
   var light = surface.albedo * bounce;

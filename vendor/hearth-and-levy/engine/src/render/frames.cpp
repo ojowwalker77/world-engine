@@ -60,7 +60,7 @@ void Frames::readClock(const Frame& frame) {
   std::array<uint64_t, most_steps> times{};
   const auto steps = uint32_t(frame.steps.size());
   if (vkGetQueryPoolResults(device_.handle, frame.clock, 0, steps, sizeof times, times.data(), 8,
-                            VK_QUERY_RESULT_64_BIT) != VK_SUCCESS)
+                            VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT) != VK_SUCCESS)
     return;
   const auto between = [&](uint32_t from, uint32_t to) {
     return float(double(times[to] - times[from]) * device_.timestamp_period / 1e6);

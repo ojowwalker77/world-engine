@@ -88,7 +88,13 @@ iso_result iso_engine_create(const iso_engine_desc* desc, iso_engine** out) {
 void iso_engine_destroy(iso_engine* engine) { delete engine; }
 
 iso_result iso_engine_resize(iso_engine* engine, uint32_t width, uint32_t height) {
-  return with(engine, [&] { engine->resize(width, height); });
+  return with(engine, [&] { engine->resize(width, height, width, height); });
+}
+
+iso_result iso_engine_resize_scaled(iso_engine* engine, uint32_t width, uint32_t height, uint32_t render_width,
+                                    uint32_t render_height) {
+  return with(engine, [&] { engine->resize(width, height, render_width ? render_width : width,
+                                           render_height ? render_height : height); });
 }
 
 iso_result iso_engine_get_info(iso_engine* engine, iso_engine_info* info) {

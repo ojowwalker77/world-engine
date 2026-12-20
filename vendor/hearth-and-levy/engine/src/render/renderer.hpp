@@ -27,6 +27,7 @@ struct Scene {
   uint32_t debug_view = 0;
   double history_limit = 0;    // how many old frames a pixel may lean on
   double cache_refreshes = 0;  // the same for the light cache
+  double min_samples = 0;      // minimum samples accumulated across all screen pixels
   bool is_finished = false;    // the image needs no more light. Only water and characters move on
 };
 
@@ -34,17 +35,18 @@ class Renderer {
  public:
   Renderer(Device& device, Frames& frames, Land& land);
 
-  void resize(uint32_t width, uint32_t height);
+  void resize(uint32_t render_width, uint32_t render_height, uint32_t output_width, uint32_t output_height);
   void render(const Projection& camera, const Scene& scene, const std::vector<std::unique_ptr<Actor>>& everyone);
 
   Outfit tailor(const SkinnedMesh& mesh, const gpu::Look& look) { return actors_.tailor(mesh, look); }
-  const Image& picture() const { return targets_.picture; }
+  const Image& picture() const { return targets_.picture[picture_idx_]; }
   bool isWaterInView() const { return water_in_view_; }
   uint32_t plantsInView() const;
 
  private:
   struct Targets {
-    Image albedo, shown, normal, depth, sunlight, soft, picture;
+    Image albedo, shown, normal, depth, sunlight, soft;
+    std::array<Image, 2> picture;  // ping-pong output for temporal upscaling when output != render
     std::array<Image, 2> irradiance, light, mean_albedo, carried, bed, mirror, water;
     Buffer queue;  // of sun rays, see bridge.slang
   };
@@ -52,8 +54,8 @@ class Renderer {
   gpu::View viewOf(const Projection& camera, const Projection& past, const Scene& scene, bool starts_over) const;
   void lookAround(const Projection& camera);
   void cull(Commands& commands);
-  void rasterise(Commands& commands);
-  void trace(Commands& commands);
+  void rasterise(Commands& commands, double pixels_per_metre);
+  void trace(Commands& commands, bool run_filter);
   void perspective(Commands& commands, const Scene& scene, gpu::View view);
   void display(Commands& commands, const Scene& scene);
   void present(Commands& commands, const Scene& scene);
@@ -69,7 +71,7 @@ class Renderer {
   Frames& frames_;
   Land& land_;
 
-  Program cull_, terrain_, cards_, bridge_, cache_, sun_, light_, water_, soft_, present_, final_;
+  Program cull_, terrain_, terrain_half_, cards_, bridge_, cache_, sun_, light_, water_, soft_, present_, final_;
   std::vector<Program> filters_;
   Waves waves_;
   Wake wake_;
@@ -81,7 +83,11 @@ class Renderer {
   std::array<Buffer, Frames::count> view_, counts_, seen_;
   Buffer visible_, draw_, cache_cells_;
   Targets targets_;
-  uint32_t width_ = 0, height_ = 0;  // of what is traced, which is a little more than what is shown
+  uint32_t width_ = 0, height_ = 0;              // of what is traced, which is a little more than what is shown
+  uint32_t render_width_ = 0, render_height_ = 0;
+  uint32_t output_width_ = 0, output_height_ = 0;
+  uint32_t picture_idx_ = 0;
+  bool taau_reset_ = true;
   std::vector<uint32_t> ground_;     // slots of the chunks whose ground is on screen
   bool water_in_view_ = false;
 

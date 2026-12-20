@@ -33,10 +33,17 @@ int2 nearHit(int2 pixel, float height, float3 direction, float reach) {
   let climb = dot(direction, view.toEye);
   let bias = 1.5 / view.pixelsPerMetre;
   let offset = random();
-  for (var i = 0; i < NEAR_STEPS; i++) {
-    let t = reach * pow((float(i) + offset) / float(NEAR_STEPS), 1.5);
+  // Cap steps to the screen-space pixel span of the ray so zoomed-out views don't re-sample the same pixel.
+  let span = length(across) * reach;
+  let steps = clamp(int(ceil(span)) + 1, 2, NEAR_STEPS);
+  let invSteps = 1.0 / float(steps);
+  var prev = pixel;
+  for (var i = 0; i < steps; i++) {
+    let u = (float(i) + offset) * invSteps;
+    let t = reach * u * sqrt(u);
     let q = int2(floor(float2(pixel) + 0.5 + across * t));
-    if (all(q == pixel)) { continue; }
+    if (all(q == prev)) { continue; }
+    prev = q;
     if (!onScreen(q)) { break; }
     let gap = fromDepth(depthBuffer[q]) - (height + climb * t);
     if (gap > bias && gap < bias + NEAR_THICKNESS) { return q; }

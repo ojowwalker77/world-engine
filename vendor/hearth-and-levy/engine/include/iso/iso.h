@@ -95,11 +95,16 @@ typedef struct iso_engine_desc {
   uint32_t width, height; /* of the image in pixels */
   iso_log_function log;  /* may be NULL. Called from any thread */
   void* log_user;
+  /* Optional internal render resolution; 0 means match width/height. When smaller, final.slang
+   * temporally upscales to width x height. */
+  uint32_t render_width, render_height;
 } iso_engine_desc;
 
 ISO_API iso_result iso_engine_create(const iso_engine_desc* desc, iso_engine** out);
 ISO_API void iso_engine_destroy(iso_engine* engine);
 ISO_API iso_result iso_engine_resize(iso_engine* engine, uint32_t width, uint32_t height);
+ISO_API iso_result iso_engine_resize_scaled(iso_engine* engine, uint32_t width, uint32_t height,
+                                            uint32_t render_width, uint32_t render_height);
 
 typedef struct iso_engine_info {
   uint32_t size;

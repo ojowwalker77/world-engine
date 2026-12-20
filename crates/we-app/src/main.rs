@@ -123,15 +123,8 @@ fn write_png(path: &PathBuf, width: u32, height: u32, rgba: &[u8]) -> Result<(),
 fn run(args: Args) -> Result<(), String> {
     let t = std::time::Instant::now();
     let grown = world::grow(args.world);
-    let mesh = mesh::build(&grown.scene, &grown.day);
-    eprintln!(
-        "seed {} day {} ({} triangles), grown in {:.1} s, hash {:016x}",
-        args.world.seed,
-        grown.day.day,
-        mesh.indices.len() / 3,
-        t.elapsed().as_secs_f32(),
-        grown.hash
-    );
+    let use_iso = !args.plain
+        && (args.shot.is_some() || cfg!(any(target_os = "macos", target_os = "windows")));
     // What the sim grew, in stems per hectare: the drawing places exactly these.
     let ha = (grown.scene.size as f64 * grown.scene.cell_m as f64).powi(2) / 10_000.0;
     let mut tally = std::collections::BTreeMap::new();
@@ -142,37 +135,60 @@ fn run(args: Args) -> Result<(), String> {
         .iter()
         .map(|(k, n)| format!("{k} {:.0}", *n as f64 / ha))
         .collect();
+    if use_iso {
+        eprintln!(
+            "seed {} day {}, grown in {:.1} s, hash {:016x}",
+            args.world.seed,
+            grown.day.day,
+            t.elapsed().as_secs_f32(),
+            grown.hash
+        );
+        eprintln!("stems per hectare: {}", per_ha.join(", "));
+        let shot = iso::Shot {
+            width: args.width,
+            height: args.height,
+            render_width: 0,
+            render_height: 0,
+            hour: args.hour,
+            heading: args.heading,
+            zoom: args.zoom,
+            frames: args.frames,
+        };
+        return match args.shot {
+            Some(path) => {
+                let rgba = iso::still(&grown, &shot)?;
+                write_png(&path, args.width, args.height, &rgba)?;
+                eprintln!("wrote {}", path.display());
+                Ok(())
+            }
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            None => iso_window::run(grown, shot),
+            #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+            None => unreachable!(),
+        };
+    }
+
+    let mesh = mesh::build(&grown.scene, &grown.day);
+    eprintln!(
+        "seed {} day {} ({} triangles), grown in {:.1} s, hash {:016x}",
+        args.world.seed,
+        grown.day.day,
+        mesh.indices.len() / 3,
+        t.elapsed().as_secs_f32(),
+        grown.hash
+    );
     eprintln!("stems per hectare: {}", per_ha.join(", "));
     let (lo, hi) = mesh.bounds();
     let mut camera = Camera::framing(lo, hi);
     camera.half_height /= args.zoom.max(0.1);
-    let shot = iso::Shot {
-        width: args.width,
-        height: args.height,
-        hour: args.hour,
-        heading: args.heading,
-        zoom: args.zoom,
-        frames: args.frames,
-    };
     match args.shot {
-        Some(path) if !args.plain => {
-            let rgba = iso::still(&grown, &shot)?;
-            write_png(&path, args.width, args.height, &rgba)?;
-            eprintln!("wrote {}", path.display());
-            Ok(())
-        }
         Some(path) => {
             let rgba = gpu::still(&mesh, &camera, args.width, args.height)?;
             write_png(&path, args.width, args.height, &rgba)?;
             eprintln!("wrote {}", path.display());
             Ok(())
         }
-        #[cfg(any(target_os = "macos", target_os = "windows"))]
-        None if !args.plain => iso_window::run(grown, shot),
-        None => {
-            let _ = shot;
-            window::run(mesh, camera, args.width, args.height)
-        }
+        None => window::run(mesh, camera, args.width, args.height),
     }
 }
 

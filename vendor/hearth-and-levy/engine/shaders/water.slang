@@ -55,19 +55,32 @@ Reflection mirrored(int2 pixel, float3 origin, float height) {
 void waterMain(uint3 id : SV_DispatchThreadID) {
   let pixel = int2(id.xy);
   if (!onScreen(pixel)) { return; }
-  let source = previousPixel(pixel);
-  var before = float4(0.0);
-  var bed = float4(0.0);
-  var mirror = float4(0.0);
-  var water = float4(0.0);
-  if (onScreen(source)) {
-    before = lightBefore[source];
-    if (view.water == WATER_FOLLOWED) {
-      bed = bedBefore[source];
-      mirror = mirrorBefore[source];
-      water = waterBefore[source];
-    }
+  // Fast exit for sky without loading history buffers.
+  let rawDepth = depthBuffer[pixel];
+  if (rawDepth >= 1.0) {
+    bedOut[pixel] = float4(0.0);
+    mirrorOut[pixel] = float4(0.0);
+    waterOut[pixel] = float4(0.0);
+    return;
   }
+  let source = previousPixel(pixel);
+  let followed = onScreen(source) && view.water == WATER_FOLLOWED;
+  var bed = select(followed, bedBefore[source], float4(0.0));
+  // Compute world position from depth only (albedo/normal are unused here).
+  let height = fromDepth(rawDepth);
+  let position = worldPosition(float2(pixel) + 0.5, rawDepth) + view.toEye * 0.02;
+  let depth = waterLevel(position.xz) - position.y;
+  // Fast exit for dry land with no carried water coverage.
+  if (depth <= 0.0 && bed.a == 0.0) {
+    bedOut[pixel] = float4(0.0);
+    mirrorOut[pixel] = float4(0.0);
+    waterOut[pixel] = float4(0.0);
+    return;
+  }
+
+  var before = select(onScreen(source), lightBefore[source], float4(0.0));
+  var mirror = select(followed, mirrorBefore[source], float4(0.0));
+  var water = select(followed, waterBefore[source], float4(0.0));
 
   if (isFinished(before.a, pixel)) {
     bedOut[pixel] = bed;
@@ -77,28 +90,30 @@ void waterMain(uint3 id : SV_DispatchThreadID) {
   }
 
   seed = scramble(pixelHash(pixel) ^ scramble(view.frame + 0x9e3779b9u));
-  let surface = loadSurface(pixel);
-  let depth = waterLevel(surface.position.xz) - surface.position.y;
   let now = lightNow[pixel];
   if (depth > 0.0 && now.a > 0.0) {
     // The light pass only keeps a mean. Undoing its last step gives back this frame's sample.
     bed = lerp(bed, float4(max(before.rgb + (now.rgb - before.rgb) * now.a, float3(0.0)), 1.0), 1.0 / now.a);
 
-    let rise = depth / view.toEye.y;
-    let found = mirrored(pixel, surface.position + view.toEye * rise, surface.height + rise);
-    let count = min(water.z, select(isZooming(), view.historyLimit, MIRROR_SAMPLES - 1.0)) + 1.0;
-    if (found.distance >= 0.0) {
-      // The shape of the mirror image outlives a change of light. Its colours do not.
-      let hits = round((count - 1.0) * mirror.a);
-      let colours = mirror.rgb / max(mirror.a, 1e-4);
-      let fresh = lerp(colours, min(found.light, float3(BRIGHTEST)), 1.0 / (min(hits, view.historyLimit) + 1.0));
-      mirror.a = lerp(mirror.a, 1.0, 1.0 / count);
-      mirror = float4(fresh * mirror.a, mirror.a);
-      water.x = lerp(water.x, found.distance, 1.0 / (hits + 1.0));
-    } else {
-      mirror *= 1.0 - 1.0 / count;
+    // Interleave mirror rays per 8x8 tile once initial reflection samples exist.
+    let tile = scramble(id.x / 8u + scramble(id.y / 8u));
+    if (water.z < 4.0 || (tile + view.frame) % 3u == 0u) {
+      let rise = depth / view.toEye.y;
+      let found = mirrored(pixel, position + view.toEye * rise, height + rise);
+      let count = min(water.z, select(isZooming(), view.historyLimit, MIRROR_SAMPLES - 1.0)) + 1.0;
+      if (found.distance >= 0.0) {
+        // The shape of the mirror image outlives a change of light. Its colours do not.
+        let hits = round((count - 1.0) * mirror.a);
+        let colours = mirror.rgb / max(mirror.a, 1e-4);
+        let fresh = lerp(colours, min(found.light, float3(BRIGHTEST)), 1.0 / (min(hits, view.historyLimit) + 1.0));
+        mirror.a = lerp(mirror.a, 1.0, 1.0 / count);
+        mirror = float4(fresh * mirror.a, mirror.a);
+        water.x = lerp(water.x, found.distance, 1.0 / (hits + 1.0));
+      } else {
+        mirror *= 1.0 - 1.0 / count;
+      }
+      water = float4(water.x, lerp(water.y, depth, 1.0 / count), count, 0.0);
     }
-    water = float4(water.x, lerp(water.y, depth, 1.0 / count), count, 0.0);
   } else {
     bed *= 1.0 - 1.0 / max(now.a, 1.0);
   }

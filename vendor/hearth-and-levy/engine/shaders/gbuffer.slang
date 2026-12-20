@@ -29,12 +29,15 @@ struct Ground {
   float2 point : L0;
 };
 
+[vk::constant_id(0)] const uint TERRAIN_STEP = 1u; // 1 for 96x96, 2 for 48x48 when zoomed out
+
 // entry: terrainVertex vertex
 [shader("vertex")]
 Ground terrainVertex(uint index : SV_VertexID, uint chunk : SV_VulkanInstanceID) {
+  let side = CHUNK_TEXELS / TERRAIN_STEP;
   let quad = index / 6u;
   const uint2 corners[] = { uint2(0, 0), uint2(0, 1), uint2(1, 0), uint2(1, 0), uint2(0, 1), uint2(1, 1) };
-  let texel = uint2(quad % CHUNK_TEXELS, quad / CHUNK_TEXELS) + corners[index % 6u];
+  let texel = (uint2(quad % side, quad / side) + corners[index % 6u]) * TERRAIN_STEP;
   let corner = world.corner + float2(uint2(chunk % WINDOW_CHUNKS, chunk / WINDOW_CHUNKS)) * CHUNK;
   let p = corner + (float2(texel) + 0.5) / float(CHUNK_TEXELS) * CHUNK;
   return Ground(clipPosition(float3(p.x, groundHeight(p), p.y)), p);
@@ -72,9 +75,8 @@ float3 leafTint(float variation) {
 }
 
 // Height of the ground where a point of a card meets it, relative to the instance.
-float groundRise(float3 position, float2 corner) {
-  let back = normalize(view.toEye.xz) * (-corner.y / view.toEye.y);
-  return groundHeight(position.xz + view.right.xz * corner.x + back) - position.y;
+float groundRise(float3 position, float2 corner, float2 backDir) {
+  return groundHeight(position.xz + view.right.xz * corner.x + backDir * corner.y) - position.y;
 }
 
 // entry: cardVertex vertex
@@ -105,12 +107,13 @@ Card cardVertex(uint vertex : SV_VertexID, uint index : SV_VulkanInstanceID) {
   if (species.followsGround != 0) {
     // Shear low plants along the slope. Valid because they hug the ground plane.
     // On a rounded bank the middle would sink in, so the whole card is raised by that much.
+    let backDir = normalize(view.toEye.xz) * (-1.0 / view.toEye.y);
     let low = species.rect.xy * item.scale;
     let high = species.rect.zw * item.scale;
-    let corners = groundRise(item.position, low) + groundRise(item.position, high)
-      + groundRise(item.position, float2(low.x, high.y)) + groundRise(item.position, float2(high.x, low.y));
-    let sag = groundRise(item.position, (low + high) * 0.5) - corners * 0.25;
-    let rise = groundRise(item.position, corner) + max(0.0, sag);
+    let corners = groundRise(item.position, low, backDir) + groundRise(item.position, high, backDir)
+      + groundRise(item.position, float2(low.x, high.y), backDir) + groundRise(item.position, float2(high.x, low.y), backDir);
+    let sag = groundRise(item.position, (low + high) * 0.5, backDir) - corners * 0.25;
+    let rise = groundRise(item.position, corner, backDir) + max(0.0, sag);
     point.y += rise;
     height += rise * view.toEye.y;
   }
