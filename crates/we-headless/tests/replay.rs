@@ -309,4 +309,5 @@ fn golden_world_hash() {
 // Then gentle lake shores got a soil of their own: sand.
 // Then the bog kinds came (bog sedge, peat moss): two more kinds of cover per cell (hashed),
 // and only lakes deep enough to raise waves wash a sandy beach.
-const GOLDEN: &str = "38ba4221b8a069ba";
+// Then browsers began to use up the leaf they eat: the bitten share per cell is hashed.
+const GOLDEN: &str = "df927a5e3a179e4f";
