@@ -1559,6 +1559,8 @@ pub fn place_people(
                     Task::Drop => Pose::Tend,
                     Task::Take => Pose::Stand,
                     Task::Farm => Pose::Hoe,
+                    // The asked chore: the body is at the asked spot, working it.
+                    Task::Answer => Pose::Tend,
                 }
             };
             let pose = match pose {
