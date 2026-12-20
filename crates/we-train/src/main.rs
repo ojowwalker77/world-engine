@@ -180,17 +180,18 @@ fn pct(a: u32, n: u32) -> f64 {
     100.0 * a as f64 / n.max(1) as f64
 }
 
-const PREY_HEAD: &str = "| kind | brains | score | alive at end | thirst | hunger | killed | daylight feeding | drinks a day | km a day | midday lying | nearest of its kind, m | to water by day / night, m | % stand / walk / trot / gallop |\n|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n";
+const PREY_HEAD: &str = "| kind | brains | score | alive at end | thirst | hunger | killed | left | daylight feeding | drinks a day | km a day | midday lying | nearest of its kind, m | to water by day / night, m | % stand / walk / trot / gallop |\n|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n";
 
 fn prey_row(kind: &str, name: &str, o: &Outcome) -> String {
     let (wd, wn) = o.water_m();
     format!(
-        "| {kind} | {name} | {:.3} | {:.0}% | {:.0}% | {:.0}% | {:.0}% | {:.0}% | {:.2} | {:.2} | {:.0}% | {:.0} | {:.0} / {:.0} | {:.0} / {:.0} / {:.0} / {:.0} |\n",
+        "| {kind} | {name} | {:.3} | {:.0}% | {:.0}% | {:.0}% | {:.0}% | {:.0}% | {:.0}% | {:.2} | {:.2} | {:.0}% | {:.0} | {:.0} / {:.0} | {:.0} / {:.0} / {:.0} / {:.0} |\n",
         o.score,
         pct(o.alive_end, o.count),
         pct(o.died_thirst, o.count),
         pct(o.died_hunger, o.count),
         pct(o.died_killed, o.count),
+        pct(o.left, o.count),
         100.0 * o.feeding_share(),
         o.drinks_per_day(),
         o.km_per_day(),
@@ -205,15 +206,16 @@ fn prey_row(kind: &str, name: &str, o: &Outcome) -> String {
     )
 }
 
-const HUNTER_HEAD: &str = "| kind | brains | score | alive at end | thirst | hunger | tries | kills | kills a day each | tries that worked | meat eaten, kg each | km a day | % stand / walk / trot / gallop |\n|---|---|---|---|---|---|---|---|---|---|---|---|---|\n";
+const HUNTER_HEAD: &str = "| kind | brains | score | alive at end | thirst | hunger | left | tries | kills | kills a day each | tries that worked | meat eaten, kg each | km a day | % stand / walk / trot / gallop |\n|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n";
 
 fn hunter_row(kind: &str, name: &str, o: &Outcome) -> String {
     format!(
-        "| {kind} | {name} | {:.3} | {:.0}% | {:.0}% | {:.0}% | {} | {} | {:.2} | {:.0}% | {:.0} | {:.2} | {:.0} / {:.0} / {:.0} / {:.0} |\n",
+        "| {kind} | {name} | {:.3} | {:.0}% | {:.0}% | {:.0}% | {:.0}% | {} | {} | {:.2} | {:.0}% | {:.0} | {:.2} | {:.0} / {:.0} / {:.0} / {:.0} |\n",
         o.score,
         pct(o.alive_end, o.count),
         pct(o.died_thirst, o.count),
         pct(o.died_hunger, o.count),
+        pct(o.left, o.count),
         o.tries,
         o.kills,
         o.kills_per_day(),
