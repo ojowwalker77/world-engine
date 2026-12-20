@@ -8,10 +8,15 @@
 //! - [`es`] improves a kind's brain by evolution strategies: try many small random changes,
 //!   move toward the ones that lived better.
 //!
-//! The `we-train` binary runs it all and writes a report.
+//! - [`settlers`] lets a band of people live a year in the sandbox valley, each driven by their
+//!   own copy of one people's brain, and scores how well they lived.
+//!
+//! The `we-train` binary runs it all for animals and writes a report; `we-settlers` does the
+//! same for the settlers.
 
 pub mod arena;
 pub mod es;
+pub mod settlers;
 pub mod world;
 
 /// A small seeded random stream (SplitMix64): the same numbers on every machine.

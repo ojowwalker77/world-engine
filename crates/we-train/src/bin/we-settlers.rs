@@ -1,0 +1,267 @@
+//! Train the settlers' brain in the sandbox valley and report what came of it.
+//!
+//!   we-settlers [--seed 5] [--plants 60] [--people 11] [--landing 140] [--days 360]
+//!               [--from FILE] [--gens 100] [--pairs 16] [--lives 2]
+//!               [--sigma 0.1] [--lr 0.02] [--judge 6] [--out DIR]
+//!
+//! Grows the sandbox (`--seed`, plants grown `--plants` years) and records a year of it. A band
+//! of `--people` founders (drawn by the genes engine) lands on day `--landing` of the year with
+//! a few days' food each and lives `--days` days, each person with their own copy
+//! of one brain. Each generation tries `--pairs` pairs of small changes to the brain, each on the
+//! same `--lives` bands.
+//!
+//! `--from FILE` starts from a saved brain (an untrained one otherwise). Writes into `--out`
+//! (default `settlers`): `curve.csv`, `people.bin` (the brain) and `report.md`, which sets the
+//! band standing still, the starting brain and the trained brain side by side on `--judge`
+//! bands none of them trained on. `--gens 0` only judges.
+
+use std::fmt::Write as _;
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::time::Instant;
+
+use rayon::prelude::*;
+use we_train::es::Es;
+use we_train::settlers::{self, Driver, Outcome, Setup, Valley};
+use we_train::{Rng, mix};
+use we_world::life::people::mind::{self, TASKS, WEIGHTS};
+
+struct Args {
+    seed: u64,
+    plants: u32,
+    setup: Setup,
+    from: Option<PathBuf>,
+    gens: u64,
+    pairs: usize,
+    lives: u64,
+    sigma: f32,
+    lr: f32,
+    judge: u64,
+    out: PathBuf,
+}
+
+fn parse() -> Result<Args, String> {
+    let mut a = Args {
+        seed: 5,
+        plants: 60,
+        setup: Setup::default(),
+        from: None,
+        gens: 100,
+        pairs: 16,
+        lives: 2,
+        sigma: 0.1,
+        lr: 0.02,
+        judge: 6,
+        out: PathBuf::from("settlers"),
+    };
+    let mut it = std::env::args().skip(1);
+    while let Some(k) = it.next() {
+        let mut v = || it.next().ok_or(format!("{k} needs a value"));
+        let num = |s: String| s.parse::<f64>().map_err(|e| format!("{s}: {e}"));
+        match k.as_str() {
+            "--seed" => a.seed = num(v()?)? as u64,
+            "--plants" => a.plants = num(v()?)? as u32,
+            "--people" => a.setup.people = num(v()?)? as usize,
+            "--landing" => a.setup.landing_day = num(v()?)? as u32,
+            "--days" => a.setup.days = num(v()?)? as u32,
+            "--from" => a.from = Some(PathBuf::from(v()?)),
+            "--gens" => a.gens = num(v()?)? as u64,
+            "--pairs" => a.pairs = num(v()?)? as usize,
+            "--lives" => a.lives = num(v()?)? as u64,
+            "--sigma" => a.sigma = num(v()?)? as f32,
+            "--lr" => a.lr = num(v()?)? as f32,
+            "--judge" => a.judge = num(v()?)? as u64,
+            "--out" => a.out = PathBuf::from(v()?),
+            _ => return Err(format!("unknown argument {k}")),
+        }
+    }
+    Ok(a)
+}
+
+/// Bands no try ever trained on.
+const HELD_OUT: u64 = 1_000_000;
+
+fn judge(v: &Valley, s: &Setup, d: Driver, bands: u64) -> Vec<Outcome> {
+    (0..bands)
+        .into_par_iter()
+        .map(|k| settlers::live(v, s, d, mix(HELD_OUT, k)))
+        .collect()
+}
+
+fn mean(os: &[Outcome], f: impl Fn(&Outcome) -> f64) -> f64 {
+    os.iter().map(f).sum::<f64>() / os.len().max(1) as f64
+}
+
+fn row(name: &str, os: &[Outcome]) -> String {
+    let people = mean(os, |o| o.people as f64);
+    let alive = mean(os, |o| o.alive_end as f64);
+    let mid = mean(os, |o| o.alive_midwinter.unwrap_or(0) as f64);
+    let died: Vec<f64> = os
+        .iter()
+        .filter_map(|o| o.first_death.map(|d| d as f64))
+        .collect();
+    let first = if died.is_empty() {
+        "none".to_string()
+    } else {
+        format!("{:.0}", died.iter().sum::<f64>() / died.len() as f64)
+    };
+    let pd = |f: &dyn Fn(&Outcome) -> f64| mean(os, |o| o.per_person_day(f(o)));
+    format!(
+        "| {name} | {:.3} | {alive:.1} of {people:.0} | {mid:.1} | {first} | {:.0} | {:.0} | {:.0} | {:.0} | {:.0} | {:.1} | {:.1} | {:.2} | {:.1} | {:.0} |",
+        mean(os, |o| o.score),
+        pd(&|o| o.eaten_kcal),
+        pd(&|o| o.berries_kcal),
+        pd(&|o| o.fish_kcal),
+        pd(&|o| o.grain_kcal),
+        mean(os, |o| o.sown_m2),
+        pd(&|o| o.wood_kg),
+        mean(os, |o| o.fires as f64),
+        mean(os, |o| o.roof as f64),
+        mean(os, |o| o.births as f64),
+        mean(os, |o| o.nearest_m()),
+    )
+}
+
+fn deaths(os: &[Outcome]) -> String {
+    let mut all: Vec<(&str, u32)> = Vec::new();
+    for o in os {
+        for &(k, c) in &o.deaths {
+            match all.iter_mut().find(|(x, _)| *x == k) {
+                Some((_, n)) => *n += c,
+                None => all.push((k, c)),
+            }
+        }
+    }
+    if all.is_empty() {
+        return "none".into();
+    }
+    all.iter()
+        .map(|(k, c)| format!("{k} {:.1}", *c as f64 / os.len() as f64))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn hours(os: &[Outcome]) -> String {
+    let names = settlers::task_names();
+    let alive = mean(os, |o| o.alive_days).max(1e-6);
+    let mut parts: Vec<String> = (0..TASKS)
+        .map(|k| format!("{} {:.1}", names[k], mean(os, |o| o.task_h[k]) / alive))
+        .collect();
+    parts.push(format!("walking {:.1}", mean(os, |o| o.walk_h) / alive));
+    parts.join(", ")
+}
+
+fn main() -> ExitCode {
+    let a = match parse() {
+        Ok(a) => a,
+        Err(e) => {
+            eprintln!("{e}");
+            return ExitCode::from(2);
+        }
+    };
+    if let Err(e) = std::fs::create_dir_all(&a.out) {
+        eprintln!("{}: {e}", a.out.display());
+        return ExitCode::FAILURE;
+    }
+    let t = Instant::now();
+    let valley = Valley::grow(a.seed, a.plants);
+    println!(
+        "valley    seed {} grown and a year recorded in {:.1} s, landing cell {}",
+        a.seed,
+        t.elapsed().as_secs_f64(),
+        valley.landing
+    );
+    let start: Vec<f32> = match &a.from {
+        Some(p) => match std::fs::read(p).ok().and_then(|b| mind::from_bytes(&b)) {
+            Some(w) => w,
+            None => {
+                eprintln!("{}: not a brain of {WEIGHTS} weights", p.display());
+                return ExitCode::FAILURE;
+            }
+        },
+        None => {
+            let mut r = Rng::new(mix(a.seed, 7));
+            (0..WEIGHTS).map(|_| 0.1 * r.normal()).collect()
+        }
+    };
+    let mut es = Es::new(start.clone(), a.pairs, a.sigma, a.lr);
+    let mut curve = String::from("generation,mean,best,seconds\n");
+    let t0 = Instant::now();
+    for g in 0..a.gens {
+        let lives: Vec<u64> = (0..a.lives).map(|k| mix(g, k)).collect();
+        let (v, s) = (&valley, &a.setup);
+        let score = |w: &[f32]| -> f64 {
+            lives
+                .iter()
+                .map(|&seed| settlers::live(v, s, Driver::Brain(w), seed).score)
+                .sum::<f64>()
+                / lives.len() as f64
+        };
+        let r = es.step(g, score);
+        let secs = t0.elapsed().as_secs_f64();
+        let _ = writeln!(curve, "{g},{:.4},{:.4},{secs:.1}", r.mean, r.best);
+        if g % 5 == 0 || g + 1 == a.gens {
+            println!("gen {g:>4}  {:.3}/{:.3}  {secs:.0} s", r.mean, r.best);
+            let _ = std::fs::write(a.out.join("curve.csv"), &curve);
+            let _ = std::fs::write(a.out.join("people.bin"), mind::to_bytes(&es.theta));
+        }
+    }
+    let train_s = t0.elapsed().as_secs_f64();
+
+    let tj = Instant::now();
+    let still = judge(&valley, &a.setup, Driver::Still, a.judge);
+    let routine = judge(&valley, &a.setup, Driver::Routine, a.judge);
+    let first = judge(&valley, &a.setup, Driver::Brain(&start), a.judge);
+    let trained = judge(&valley, &a.setup, Driver::Brain(&es.theta), a.judge);
+    let judge_s = tj.elapsed().as_secs_f64();
+
+    let mut r = String::new();
+    let _ = writeln!(r, "# Settlers in the sandbox valley\n");
+    let _ = writeln!(
+        r,
+        "Sandbox seed {}, {} people landing on day {} of the year with a few days' food each, \
+         living {} days. Trained {} generations ({} pairs, {} bands each) in {:.0} s; judged on {} bands \
+         none of them trained on ({:.0} s).\n",
+        a.seed,
+        a.setup.people,
+        a.setup.landing_day,
+        a.setup.days,
+        a.gens,
+        a.pairs,
+        a.lives,
+        train_s,
+        a.judge,
+        judge_s
+    );
+    let _ = writeln!(
+        r,
+        "Per band, mean over the judged bands. Food and wood are per person per day alive (kcal, kg). \
+         Sown: ground sown in spring. Roof: the best roof built (1 = whole). \
+         Apart: mean distance to the nearest other person, m.\n"
+    );
+    let _ = writeln!(
+        r,
+        "| brain | score | alive at end | alive at midwinter | first death (day) | eaten | berries | fish | grain | sown m² | wood | fires | roof | births | apart |"
+    );
+    let _ = writeln!(
+        r,
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"
+    );
+    let _ = writeln!(r, "{}", row("stand still", &still));
+    let _ = writeln!(r, "{}", row("lab routine", &routine));
+    let _ = writeln!(r, "{}", row("untrained", &first));
+    let _ = writeln!(r, "{}", row("trained", &trained));
+    let _ = writeln!(r, "\nDeaths per band by cause:\n");
+    let _ = writeln!(r, "- stand still: {}", deaths(&still));
+    let _ = writeln!(r, "- lab routine: {}", deaths(&routine));
+    let _ = writeln!(r, "- untrained: {}", deaths(&first));
+    let _ = writeln!(r, "- trained: {}", deaths(&trained));
+    let _ = writeln!(r, "\nHours a day per person alive:\n");
+    let _ = writeln!(r, "- lab routine: {}", hours(&routine));
+    let _ = writeln!(r, "- untrained: {}", hours(&first));
+    let _ = writeln!(r, "- trained: {}", hours(&trained));
+    let _ = std::fs::write(a.out.join("report.md"), &r);
+    let _ = std::fs::write(a.out.join("people.bin"), mind::to_bytes(&es.theta));
+    print!("{r}");
+    ExitCode::SUCCESS
+}
