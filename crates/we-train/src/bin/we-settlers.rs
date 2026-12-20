@@ -2,7 +2,7 @@
 //!
 //!   we-settlers [--seed 5] [--plants 60] [--people 11] [--life-days 6] [--landing 140]
 //!               [--days 360] [--from FILE] [--first-gen 0] [--gens 100] [--pairs 24]
-//!               [--lives 6] [--sigma 0.1] [--lr 0.005] [--judge 6] [--out DIR]
+//!               [--lives 6] [--sigma 0.1] [--lr 0.005] [--judge 6] [--focus ask] [--out DIR]
 //!
 //! Grows the sandbox (`--seed`, plants grown `--plants` years) and records a year of it. A band
 //! of `--people` founders (drawn by the genes engine), each person with their own copy of one
@@ -13,6 +13,9 @@
 //! The report judges everyday living on held-out short lives, then a whole year (landing on day
 //! `--landing`, `--days` days) twice: the band left alone, and the band asked by a sensible
 //! asker looking ahead to winter.
+//!
+//! `--focus ask` trains only the part of the brain an ask reaches (`mind::ask_part`): what
+//! people do when nothing is asked stays exactly as it was.
 //!
 //! `--from FILE` starts from a saved brain (an untrained one otherwise), even one saved before
 //! inputs or outputs were added (they start at nought). To go on from an earlier run, pass its
@@ -45,6 +48,7 @@ struct Args {
     sigma: f32,
     lr: f32,
     judge: u64,
+    focus: Option<String>,
     out: PathBuf,
 }
 
@@ -62,6 +66,7 @@ fn parse() -> Result<Args, String> {
         sigma: 0.1,
         lr: 0.005,
         judge: 6,
+        focus: None,
         out: PathBuf::from("settlers"),
     };
     let mut it = std::env::args().skip(1);
@@ -84,6 +89,10 @@ fn parse() -> Result<Args, String> {
             "--lr" => a.lr = num(v()?)? as f32,
             "--judge" => a.judge = num(v()?)? as u64,
             "--out" => a.out = PathBuf::from(v()?),
+            "--focus" => match v()?.as_str() {
+                "ask" => a.focus = Some("ask".into()),
+                f => return Err(format!("--focus {f}: only ask")),
+            },
             _ => return Err(format!("unknown argument {k}")),
         }
     }
@@ -124,10 +133,11 @@ fn everyday_row(name: &str, os: &[(Setup, Outcome)]) -> String {
         .filter(|(s, _)| s.asks != settlers::Asks::None)
         .map(|(_, o)| o)
         .collect();
-    let answered = asked.iter().map(|o| o.answered_h).sum::<f64>()
-        / asked.iter().map(|o| o.asked_days).sum::<f64>().max(1e-6);
+    let asked_days = asked.iter().map(|o| o.asked_days).sum::<f64>().max(1e-6);
+    let answered = asked.iter().map(|o| o.answered_h).sum::<f64>() / asked_days;
+    let answering = asked.iter().map(|o| o.answering_h).sum::<f64>() / asked_days;
     format!(
-        "| {name} | {:.3} | {:.0}% | {:.0} | {:.0} | {:.0} | {:.1} | {:.1} | {answered:.2} |",
+        "| {name} | {:.3} | {:.0}% | {:.0} | {:.0} | {:.0} | {:.1} | {:.1} | {answering:.1} | {answered:.2} |",
         mean(&only, |o| o.score),
         100.0 * alive,
         pd(&|o| o.eaten_kcal),
@@ -240,6 +250,9 @@ fn main() -> ExitCode {
         }
     };
     let mut es = Es::new(start.clone(), a.pairs, a.sigma, a.lr);
+    if a.focus.is_some() {
+        es.mask = Some(mind::ask_part());
+    }
     let life = Setup {
         days: a.life_days,
         ..a.setup.clone()
@@ -303,14 +316,15 @@ fn main() -> ExitCode {
         "## Everyday living\n\n{short} short lives of {} days, each from a drawn day of the year, the camp \
          in a drawn state (roof or not, wood laid or not, food stored or not), asked something or not. \
          Alive: share of people alive at the end. Food and wood per person per day alive (kcal, kg). \
-         Answered: hours' worth of asked work per person per day asked.\n",
+         Answering: hours a day spent answering, per person per day asked. Answered: hours' worth \
+         of asked work that reached the asked spot, per person per day asked.\n",
         a.life_days
     );
     let _ = writeln!(
         r,
-        "| brain | score | alive | eaten | berries | fish | wood | fires | answered |"
+        "| brain | score | alive | eaten | berries | fish | wood | fires | answering | answered |"
     );
-    let _ = writeln!(r, "|---|---|---|---|---|---|---|---|---|");
+    let _ = writeln!(r, "|---|---|---|---|---|---|---|---|---|---|");
     let _ = writeln!(r, "{}", everyday_row("stand still", &e_still));
     let _ = writeln!(r, "{}", everyday_row("before", &e_first));
     let _ = writeln!(r, "{}", everyday_row("trained", &e_trained));
