@@ -17,6 +17,7 @@
 //! Scrub and trees stand up off the ground, so they come separately: [`Scene::stands`] lists
 //! them for a day.
 
+pub mod chronicle;
 pub mod people;
 
 use std::sync::Arc;

@@ -393,6 +393,12 @@ into what the view draws (heights, colours, and a small per-cell texture of cove
 and greenness). Scrub and trees stand on the ground as simple low-poly shapes, one per cell they
 cover, sized by how much of it they cover and scorched after a fire.
 
+`we_scene::chronicle` writes a short chronicle of the people from the recorded days, a few plain
+lines on a day when something happened (the landing, deaths, births, the first fire and roof,
+sowing and reaping, hunger and cold, the first frost and snow, wolves near the camp) and nothing on
+a quiet one. Each person gets an Old Norse given name from their id and the seed. Wording varies
+with the seed and the day, so a world always reads the same.
+
 ```
 ./scripts/valley.sh          # build the bridge (release) and copy it into godot/addons/
 ./scripts/valley.sh --run    # open the whole-valley timeline for the same world
