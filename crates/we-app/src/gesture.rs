@@ -4,11 +4,12 @@
 //! pans the view as before and places nothing. Clicking with no ask picked does nothing.
 
 use we_scene::people::{AskKind, AskSpot};
+use we_scene::{Day, Scene};
 use winit::keyboard::{Key, NamedKey};
 
 use crate::figures;
+use crate::look::Ground;
 use crate::pick::{self, View};
-use crate::world::Grown;
 
 /// How far, in points, a press may wander and still count as a click.
 pub const CLICK_POINTS: f64 = 4.0;
@@ -84,25 +85,27 @@ impl Gesture {
 }
 
 /// Where a click lands: the land under point (`x`, `y`) of a picture seen through `view`, as an
-/// ask of this kind at that spot. `shift` is how far the renderer moved the land from the sim's
-/// metres. `None` when the click misses the land.
+/// ask of this kind at that spot. `land` says where the renderer drew the sim's land (moved by
+/// its shift, without edge cells it leaves out). `None` when the click misses the land drawn.
+#[allow(clippy::too_many_arguments)]
 pub fn ask_at(
-    grown: &Grown,
-    shift: f64,
+    scene: &Scene,
+    day: &Day,
+    land: &Ground,
     view: &View,
     kind: AskKind,
     x: f64,
     y: f64,
 ) -> Option<AskSpot> {
-    let scene = &grown.scene;
-    let frame = scene.frame(&grown.day);
+    let frame = scene.frame(day);
     let cell = scene.cell_m as f64;
-    // The land's edge, in sim metres (cell middles sit at c * cell).
-    let (lo, hi) = (-cell / 2.0, (scene.size as f64 - 0.5) * cell);
+    let shift = land.shift;
+    // The land's edge as drawn, in sim metres (cell middles sit at c * cell).
+    let (lo, hi) = land.shown;
     let ground = |wx: f64, wz: f64| {
         let (x, z) = (wx - shift, wz - shift);
         ((lo..hi).contains(&x) && (lo..hi).contains(&z))
-            .then(|| figures::ground_y(scene, &grown.day, &frame, x as f32, z as f32) as f64)
+            .then(|| figures::ground_y(scene, day, &frame, x as f32, z as f32) as f64)
     };
     let (low, high) = scene
         .height
@@ -178,6 +181,10 @@ mod tests {
         let frame = scene.frame(&grown.day);
         let cell = scene.cell_m as f64;
         let shift = 37.5;
+        let land = Ground {
+            shown: (-cell / 2.0, (scene.size as f64 - 0.5) * cell),
+            shift,
+        };
         for &(c, r, heading) in &[(10usize, 20usize, 0), (30, 7, 3), (24, 24, 5)] {
             let (x, z) = (c as f64 * cell + 0.7, r as f64 * cell + 1.3);
             let y = figures::ground_y(scene, &grown.day, &frame, x as f32, z as f32) as f64;
@@ -190,7 +197,8 @@ mod tests {
                 height: 900.0,
             };
             let (px, py) = view.project(p);
-            let ask = ask_at(&grown, shift, &view, AskKind::Sow, px, py).expect("on the land");
+            let ask =
+                ask_at(scene, &grown.day, &land, &view, AskKind::Sow, px, py).expect("on the land");
             let want = |v: f64| (v + cell / 2.0) * 10.0;
             assert_eq!(ask.kind, AskKind::Sow);
             assert!((ask.x_dm as f64 - want(x)).abs() <= 1.0, "{ask:?} {x}");
@@ -205,7 +213,7 @@ mod tests {
             height: 900.0,
         };
         assert_eq!(
-            ask_at(&grown, shift, &view, AskKind::Wood, 720.0, 450.0),
+            ask_at(scene, &grown.day, &land, &view, AskKind::Wood, 720.0, 450.0),
             None
         );
     }

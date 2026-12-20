@@ -3,7 +3,7 @@
 
 use std::time::Instant;
 
-use we_iso::{Camera, Engine, Frame, Grown as Model, Opening, Soil, Water};
+use we_iso::{Camera, Engine, Frame, Grown as TreeModel, Opening, Soil, Water};
 use we_world::life::plants::Layer;
 
 use crate::figures;
@@ -121,13 +121,177 @@ fn ice(texels: u32) -> Soil {
 /// Texels per side of each painted soil.
 const SOIL_TEXELS: u32 = 512;
 
+/// Paint the eight soils of a day (TreeGen ground, snow or ice), each on its own thread.
+pub fn paint_soils(soils: &[SoilPaint; we_iso::SOILS]) -> Result<Vec<Soil>, String> {
+    std::thread::scope(|s| {
+        let handles: Vec<_> = soils
+            .iter()
+            .copied()
+            .map(|p| {
+                s.spawn(move || match p {
+                    SoilPaint::Ground(preset, earth) => Soil::paint(preset, earth, SOIL_TEXELS),
+                    SoilPaint::Snow => Ok(snow(SOIL_TEXELS)),
+                    SoilPaint::Ice => Ok(ice(SOIL_TEXELS)),
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| h.join().expect("soil thread panicked"))
+            .collect::<Result<Vec<_>, _>>()
+    })
+    .map_err(|e| e.to_string())
+}
+
+/// One model the renderer is given as a species: a plant look, or one of the turfs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Model {
+    Look(look::Look),
+    Turf(u8),
+}
+
+impl Model {
+    /// Every model a view plants.
+    pub fn all(view: &look::View) -> Vec<Model> {
+        view.looks
+            .iter()
+            .map(|&l| Model::Look(l))
+            .chain(view.turfs.iter().map(|&t| Model::Turf(t)))
+            .collect()
+    }
+
+    /// Grow it with TreeGen (on any thread).
+    pub fn grow(self) -> Result<TreeModel, String> {
+        match self {
+            Model::Look(l) => {
+                let name =
+                    look::treegen_species(l.kind).expect("looks only for kinds with a model");
+                TreeModel::plant(name, &look::recipe(l))
+            }
+            Model::Turf(t) => TreeModel::turf("meadow", t as f64, TURF_DRYNESS[t as usize]),
+        }
+        .map_err(|e| e.to_string())
+    }
+
+    /// Hand the grown model to the renderer, which prepares it in the background; the number
+    /// it gets is ready to plant once `species_ready` says so.
+    pub fn add(self, engine: &mut Engine, model: &TreeModel) -> Result<u32, String> {
+        match self {
+            Model::Look(l) => {
+                let name =
+                    look::treegen_species(l.kind).expect("looks only for kinds with a model");
+                let small = l.kind.traits().layer != Layer::Canopy;
+                engine.species(name, model, false, small)
+            }
+            Model::Turf(_) => engine.species("turf", model, true, true),
+        }
+        .map_err(|e| e.to_string())
+    }
+}
+
+/// Grow these models across up to four threads, one TreeGen thread each, handing each to
+/// `take` on this thread as it is done.
+pub fn grow_models(
+    keys: &[Model],
+    mut take: impl FnMut(Model, TreeModel) -> Result<(), String>,
+) -> Result<(), String> {
+    let workers = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .clamp(1, 4);
+    let queue = std::sync::Mutex::new(keys.to_vec());
+    let (tx, rx) = std::sync::mpsc::sync_channel::<Result<(Model, TreeModel), String>>(workers);
+    std::thread::scope(|s| -> Result<(), String> {
+        for _ in 0..workers {
+            let queue = &queue;
+            let tx = tx.clone();
+            s.spawn(move || {
+                loop {
+                    let key = queue.lock().unwrap().pop();
+                    let Some(key) = key else { break };
+                    if tx.send(key.grow().map(|m| (key, m))).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+        drop(tx);
+        for item in rx {
+            let (key, model) = item?;
+            take(key, model)?;
+        }
+        Ok(())
+    })
+}
+
+/// The species numbers of a view's looks and turfs, in its order.
+pub fn numbers(view: &look::View, id: impl Fn(Model) -> Option<u32>) -> (Vec<u32>, Vec<u32>) {
+    let get = |k: Model| id(k).expect("every model of the view is in the renderer");
+    (
+        view.looks.iter().map(|&l| get(Model::Look(l))).collect(),
+        view.turfs.iter().map(|&t| get(Model::Turf(t))).collect(),
+    )
+}
+
+/// The middle of the busiest group of animals: the animal with the most others near it, and
+/// those others.
+pub fn busiest(animals: &[figures::Placed]) -> Option<[f64; 3]> {
+    animals
+        .iter()
+        .map(|a| {
+            let near: Vec<_> = animals
+                .iter()
+                .filter(|b| (a.x - b.x).hypot(a.z - b.z) < 15.0)
+                .collect();
+            let k = near.len() as f64;
+            let mean = |f: &dyn Fn(&figures::Placed) -> f32| {
+                near.iter().map(|b| f(b) as f64).sum::<f64>() / k
+            };
+            (near.len(), [mean(&|b| b.x), mean(&|b| b.y), mean(&|b| b.z)])
+        })
+        .max_by_key(|(n, _)| *n)
+        .map(|(_, c)| c)
+}
+
+/// Where the camera looks from at first: the whole land at zoom 1, or the busiest animals.
+/// `centre` and `span` are the view's.
+pub fn camera_at(centre: [f64; 3], span: f64, shot: &Shot, busiest: Option<[f64; 3]>) -> Camera {
+    Camera {
+        target: match busiest {
+            Some(c) if shot.follow => c,
+            _ => centre,
+        },
+        heading: shot.heading.rem_euclid(we_iso::HEADINGS as i32),
+        view_height: (span * 0.8 / shot.zoom.max(0.1) as f64) as f32,
+    }
+}
+
+/// Open the renderer at the shot's sizes, into `window` or off screen when null.
+///
+/// # Safety
+/// `window`, when not null, must be a live CAMetalLayer that outlives the engine.
+pub unsafe fn new_engine(shot: &Shot, window: *mut std::ffi::c_void) -> Result<Engine, String> {
+    let (render_w, render_h) = if shot.render_width > 0 && shot.render_height > 0 {
+        (shot.render_width, shot.render_height)
+    } else {
+        (shot.width, shot.height)
+    };
+    let engine = unsafe { Engine::new_scaled(window, shot.width, shot.height, render_w, render_h) }
+        .map_err(|e| e.to_string())?;
+    eprintln!(
+        "renderer on {} (hardware rays {}, render {}x{}, output {}x{})",
+        engine.device, engine.hardware_rays, render_w, render_h, shot.width, shot.height
+    );
+    Ok(engine)
+}
+
 /// The renderer with this day's land, plants and soils set down.
 pub struct Scene {
     pub engine: Engine,
     pub frame: Frame,
-    /// Renderer metres = sim metres + shift.
+    /// Where the sim's land is drawn in the renderer's metres.
     #[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
-    pub shift: f64,
+    pub ground: look::Ground,
 }
 
 fn timed<T>(what: &str, start: Instant, r: T) -> T {
@@ -146,114 +310,28 @@ pub unsafe fn open(
 ) -> Result<Scene, String> {
     let start = Instant::now();
     let err = |e: we_iso::Error| e.to_string();
-    let (render_w, render_h) = if shot.render_width > 0 && shot.render_height > 0 {
-        (shot.render_width, shot.render_height)
-    } else {
-        (shot.width, shot.height)
-    };
-    let mut engine =
-        unsafe { Engine::new_scaled(window, shot.width, shot.height, render_w, render_h) }
-            .map_err(err)?;
-    eprintln!(
-        "renderer on {} (hardware rays {}, render {}x{}, output {}x{})",
-        engine.device, engine.hardware_rays, render_w, render_h, shot.width, shot.height
-    );
+    let mut engine = unsafe { new_engine(shot, window) }?;
 
     // Build the view and paint its 8 soils (TreeGen ground, snow or ice) in parallel.
     we_iso::set_threads_per_plant(1);
     let mut view = look::build(&grown.scene, &grown.day, grown.hash);
-    let soils: Vec<Soil> = std::thread::scope(|s| {
-        let handles: Vec<_> = view
-            .soils
-            .iter()
-            .copied()
-            .map(|p| {
-                s.spawn(move || match p {
-                    SoilPaint::Ground(preset, earth) => Soil::paint(preset, earth, SOIL_TEXELS),
-                    SoilPaint::Snow => Ok(snow(SOIL_TEXELS)),
-                    SoilPaint::Ice => Ok(ice(SOIL_TEXELS)),
-                })
-            })
-            .collect();
-        handles
-            .into_iter()
-            .map(|h| h.join().expect("soil thread panicked"))
-            .collect::<Result<Vec<_>, _>>()
-    })
-    .map_err(err)?;
+    let soils = paint_soils(&view.soils)?;
     engine.world(&soils, &Water::default()).map_err(err)?;
     drop(soils);
     timed("soils painted", start, ());
 
-    // Grow plant looks and turfs across 4 worker threads and hand each finished model to the
+    // Grow plant looks and turfs across worker threads and hand each finished model to the
     // renderer right away so Baker runs concurrently and models are dropped immediately (low RAM).
-    enum Job {
-        Plant(usize, look::Look),
-        Turf(usize, u8),
-    }
-    let mut jobs: Vec<Job> = view
-        .looks
-        .iter()
-        .enumerate()
-        .map(|(i, &l)| Job::Plant(i, l))
-        .chain(view.turfs.iter().enumerate().map(|(i, &t)| Job::Turf(i, t)))
-        .collect();
-    let mut look_species = vec![0u32; view.looks.len()];
-    let mut turf_species = vec![0u32; view.turfs.len()];
-    let workers = std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(4)
-        .clamp(1, 4);
-    let queue = std::sync::Mutex::new(std::mem::take(&mut jobs));
-    let (tx, rx) = std::sync::mpsc::sync_channel::<Result<(Job, Model), we_iso::Error>>(workers);
-    std::thread::scope(|s| -> Result<(), String> {
-        for _ in 0..workers {
-            let queue = &queue;
-            let tx = tx.clone();
-            s.spawn(move || {
-                loop {
-                    let job = {
-                        let mut q = queue.lock().unwrap();
-                        q.pop()
-                    };
-                    let Some(job) = job else { break };
-                    let res = match job {
-                        Job::Plant(_, l) => {
-                            let name = look::treegen_species(l.kind)
-                                .expect("looks only for kinds with a model");
-                            Model::plant(name, &look::recipe(l))
-                        }
-                        Job::Turf(_, t) => {
-                            Model::turf("meadow", t as f64, TURF_DRYNESS[t as usize])
-                        }
-                    };
-                    if tx.send(res.map(|m| (job, m))).is_err() {
-                        break;
-                    }
-                }
-            });
-        }
-        drop(tx);
-        for item in rx {
-            let (job, model) = item.map_err(err)?;
-            match job {
-                Job::Plant(i, l) => {
-                    let name =
-                        look::treegen_species(l.kind).expect("looks only for kinds with a model");
-                    let small = l.kind.traits().layer != Layer::Canopy;
-                    look_species[i] = engine.species(name, &model, false, small).map_err(err)?;
-                }
-                Job::Turf(i, _) => {
-                    turf_species[i] = engine.species("turf", &model, true, true).map_err(err)?;
-                }
-            }
-            // `engine.species` copied the mesh/maps; drop `model` now to keep peak RAM low.
-            drop(model);
-        }
+    let keys = Model::all(&view);
+    let mut ids = Vec::with_capacity(keys.len());
+    grow_models(&keys, |key, model| {
+        ids.push((key, key.add(&mut engine, &model)?));
+        // `engine.species` copied the mesh/maps; drop `model` now to keep peak RAM low.
+        drop(model);
         Ok(())
     })?;
     we_iso::set_threads_per_plant(0);
-    for &s in look_species.iter().chain(&turf_species) {
+    for &(_, s) in &ids {
         while !engine.species_ready(s).map_err(err)? {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
@@ -268,6 +346,9 @@ pub unsafe fn open(
         (),
     );
 
+    let (look_species, turf_species) = numbers(&view, |k| {
+        ids.iter().find(|(key, _)| *key == k).map(|&(_, s)| s)
+    });
     view.plant(&look_species, &turf_species);
     let plants: usize = view.chunks.iter().map(|c| c.plants.len()).sum();
     engine
@@ -281,7 +362,10 @@ pub unsafe fn open(
 
     // The animals on the land at this hour.
     let hour = (shot.hour.floor() as i64).clamp(0, 23) as u8;
-    let animals = figures::place(&grown.scene, &grown.day, hour);
+    let animals = figures::onto(
+        &figures::place(&grown.scene, &grown.day, hour),
+        &view.ground,
+    );
     engine
         .set_figures(Some(figures::figures(&animals)))
         .map_err(err)?;
@@ -296,36 +380,12 @@ pub unsafe fn open(
         sun_elevation.to_degrees(),
         sun_azimuth.to_degrees()
     );
-    // The animal with the most others near it, and those others: the middle of the busiest
-    // group on the land.
-    let busiest = animals
-        .iter()
-        .map(|a| {
-            let near: Vec<_> = animals
-                .iter()
-                .filter(|b| (a.x - b.x).hypot(a.z - b.z) < 15.0)
-                .collect();
-            let k = near.len() as f64;
-            let mean = |f: &dyn Fn(&figures::Placed) -> f32| {
-                near.iter().map(|b| f(b) as f64).sum::<f64>() / k
-            };
-            (near.len(), [mean(&|b| b.x), mean(&|b| b.y), mean(&|b| b.z)])
-        })
-        .max_by_key(|(n, _)| *n)
-        .map(|(_, c)| c);
-    let camera = Camera {
-        target: match busiest {
-            Some(c) if shot.follow => c,
-            _ => view.centre,
-        },
-        heading: shot.heading.rem_euclid(we_iso::HEADINGS as i32),
-        // The whole land fills the frame at zoom 1.
-        view_height: (view.span * 0.8 / shot.zoom.max(0.1) as f64) as f32,
-    };
+    let busiest = busiest(&animals);
+    let camera = camera_at(view.centre, view.span, shot, busiest);
     let camera = engine.snap(&camera);
     Ok(Scene {
         engine,
-        shift: view.shift,
+        ground: view.ground,
         frame: Frame {
             camera,
             time: 0.0,

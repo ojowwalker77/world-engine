@@ -8,6 +8,7 @@ use std::ffi::c_void;
 use std::ptr::NonNull;
 
 use we_scene::people::AskSpot;
+use we_scene::{Day, Scene};
 use winit::keyboard::Key;
 use winit::window::Window;
 
@@ -17,7 +18,6 @@ use crate::iso;
 use crate::overlay_mac::Overlay;
 use crate::panel::{Panel, PanelState};
 use crate::pick::View;
-use crate::world::Grown;
 
 pub struct Play {
     /// What the panel shows. Whoever runs the band keeps the clock and chronicle here up to date.
@@ -84,13 +84,20 @@ impl Play {
 
     /// The left button went down or up. A click while an ask is picked places it on the land
     /// under the pointer.
-    pub fn button(&mut self, pressed: bool, grown: &Grown, open: Option<(&iso::Scene, &Window)>) {
+    pub fn button(
+        &mut self,
+        pressed: bool,
+        land: Option<(&Scene, &Day)>,
+        open: Option<(&iso::Scene, &Window)>,
+    ) {
         let (x, y) = self.cursor;
         if pressed {
             self.gesture.press(x, y);
             return;
         }
-        let Some((scene, window)) = open else { return };
+        let (Some((scene, window)), Some((sim, day))) = (open, land) else {
+            return;
+        };
         let slop = CLICK_POINTS * window.scale_factor();
         let Some((kind, x, y)) = self.gesture.release(x, y, slop) else {
             return;
@@ -104,7 +111,7 @@ impl Play {
             width: size.width as f64,
             height: size.height as f64,
         };
-        if let Some(ask) = gesture::ask_at(grown, scene.shift, &view, kind, x, y) {
+        if let Some(ask) = gesture::ask_at(sim, day, &scene.ground, &view, kind, x, y) {
             self.gesture.placed();
             self.state.standing = Some(kind);
             (self.on_ask)(ask);
