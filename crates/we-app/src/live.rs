@@ -594,6 +594,8 @@ impl Live {
         self.follow = shot.follow;
         let first = self.rx.recv().map_err(|_| "the world stopped")??;
         self.apply(&mut engine, first)?;
+        // With a band, look for it on the land before choosing where to look.
+        self.follow_band(self.follow);
         let busiest = iso::busiest(&self.spots(self.clock.hour)?);
         let camera = iso::camera_at(self.centre, self.span, shot, busiest);
         let camera = engine.snap(&camera);

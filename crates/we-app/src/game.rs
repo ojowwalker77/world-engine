@@ -56,6 +56,9 @@ pub struct Game<H: Hours> {
     told: Vec<Line>,
     /// Lines told so far today (from a copy of `chronicle`), shown up to the clock's hour.
     today_lines: Vec<Line>,
+    /// Today's lines already put on screen: they stay, even if a later telling of the day
+    /// would leave them out for a weightier one.
+    kept: Vec<Line>,
     /// What the panel shows, oldest first.
     pub lines: Vec<String>,
 }
@@ -71,6 +74,7 @@ impl<H: Hours> Game<H> {
             chronicle: Chronicle::new(seed),
             told: Vec::new(),
             today_lines: Vec::new(),
+            kept: Vec::new(),
             lines: Vec::new(),
         }
     }
@@ -113,7 +117,23 @@ impl<H: Hours> Game<H> {
                 self.today_lines = c.push(&w, Some(&self.today));
             }
         }
-        let lines = self.panel_lines(now);
+        for l in self
+            .today_lines
+            .iter()
+            .filter(|l| (self.today_d, l.hour) <= now)
+        {
+            // A line told again with more in it (two pickers now) takes the old one's place.
+            match self
+                .kept
+                .iter_mut()
+                .find(|k| k.key == l.key && k.hour == l.hour)
+            {
+                Some(k) => *k = l.clone(),
+                None => self.kept.push(l.clone()),
+            }
+        }
+        self.kept.sort_by_key(|l| l.hour);
+        let lines = self.panel_lines();
         if lines != self.lines {
             self.lines = lines;
             changed = true;
@@ -122,19 +142,26 @@ impl<H: Hours> Game<H> {
     }
 
     fn close_day(&mut self, world: &impl Fn(u32) -> Option<Day>) {
+        let mut lines = std::mem::take(&mut self.kept);
         if let Some(w) = world(self.today_d) {
-            self.told.extend(self.chronicle.push(&w, Some(&self.today)));
+            for l in self.chronicle.push(&w, Some(&self.today)) {
+                match lines
+                    .iter_mut()
+                    .find(|k| k.key == l.key && k.hour == l.hour)
+                {
+                    Some(k) => *k = l,
+                    None => lines.push(l),
+                }
+            }
         }
+        lines.sort_by_key(|l| l.hour);
+        self.told.extend(lines);
         self.today = PeopleDay::default();
         self.today_lines.clear();
     }
 
-    fn panel_lines(&self, now: (u32, u8)) -> Vec<String> {
-        let today = self
-            .today_lines
-            .iter()
-            .filter(|l| (self.today_d, l.hour) <= now);
-        let all: Vec<&Line> = self.told.iter().chain(today).collect();
+    fn panel_lines(&self) -> Vec<String> {
+        let all: Vec<&Line> = self.told.iter().chain(&self.kept).collect();
         let from = all.len().saturating_sub(LINES_KEPT);
         all[from..]
             .iter()
