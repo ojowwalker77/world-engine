@@ -131,6 +131,9 @@ jobs:
       - name: Draw a still (flat look)
         if: runner.os != 'Windows'
         run: mkdir -p shots && ./target/release/world --seed 5 --days 180 --plain --shot shots/north-shore-plain.png
+      - name: Draw a still in the soft look
+        if: runner.os != 'Windows'
+        run: ./target/release/world --sandbox --days 200 --soft --size 960x600 --zoom 3.5 --at 70,150 --shot shots/sandbox-soft.png
       - name: Draw a path-traced still (software Vulkan, so few frames)
         if: runner.os == 'Linux'
         run: ./target/release/world --seed 5 --days 180 --size 640x360 --frames 30 --shot shots/north-shore.png

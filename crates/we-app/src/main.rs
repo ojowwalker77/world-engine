@@ -52,6 +52,7 @@ mod people_fixture;
 mod pick;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod play;
+mod soft;
 mod window;
 mod world;
 
@@ -85,6 +86,10 @@ struct Args {
     brain: Option<PathBuf>,
     /// Asks given at the camp in a clip: run day, hour, what.
     asks: Vec<(u32, f64, AskKind)>,
+    /// Draw with the soft view.
+    soft: bool,
+    /// Metres from the north-west corner the soft view centres on.
+    at: Option<[f32; 2]>,
 }
 
 fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
@@ -108,6 +113,8 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
         people_lineup: false,
         brain: None,
         asks: Vec::new(),
+        soft: false,
+        at: None,
     };
     while let Some(arg) = it.next() {
         let mut value = |name: &str| it.next().ok_or(format!("{name} needs a value"));
@@ -164,6 +171,15 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
             }
             "--clip" => a.clip = Some(PathBuf::from(value("--clip")?)),
             "--plain" => a.plain = true,
+            "--soft" => a.soft = true,
+            "--at" => {
+                let v = value("--at")?;
+                let (x, z) = v.split_once(',').ok_or("--at looks like 120,80")?;
+                a.at = Some([
+                    x.parse().map_err(|e| format!("--at: {e}"))?,
+                    z.parse().map_err(|e| format!("--at: {e}"))?,
+                ]);
+            }
             "--follow" => a.follow = true,
             "--people-fixture" => a.people_fixture = true,
             "--people-lineup" => a.people_lineup = true,
@@ -344,6 +360,26 @@ fn run(args: Args) -> Result<(), String> {
     if let Some(fill) = fill(&args) {
         let made_up = fill(&grown.scene, &grown.day);
         grown.day.people = Some(std::sync::Arc::new(made_up));
+    }
+    if args.soft {
+        let path = args
+            .shot
+            .as_ref()
+            .ok_or("--soft draws a still: give --shot out.png")?;
+        let land = (grown.scene.size as u32 * grown.scene.cell_m) as f32;
+        let ppm = args.height as f32 / (land * soft::TILT) * args.zoom;
+        let view = soft::View {
+            centre: args.at.unwrap_or([land / 2.0, land / 2.0]),
+            ppm,
+            width: args.width,
+            height: args.height,
+            hour: args.hour,
+            time: 0.0,
+        };
+        let rgba = soft::still(&grown, &view)?;
+        write_png(path, args.width, args.height, &rgba)?;
+        eprintln!("wrote {}", path.display());
+        return Ok(());
     }
     let use_iso = !args.plain
         && (args.shot.is_some() || cfg!(any(target_os = "macos", target_os = "windows")));
