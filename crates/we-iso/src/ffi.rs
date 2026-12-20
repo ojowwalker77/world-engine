@@ -140,6 +140,53 @@ pub struct iso_lantern {
     pub colour: [f32; 3],
 }
 
+/// `iso_finish`: how a figure's surface is made, for the hardware-traced crowd.
+pub const ISO_HIDE: u32 = 6;
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct iso_crowd_vertex {
+    pub position: [f32; 3],
+    pub normal: [f32; 3],
+    /// Linear.
+    pub albedo: [f32; 3],
+    /// Below zero: dyed by the tint of whatever places it.
+    pub metalness: f32,
+    /// The rigid part this vertex belongs to, below `ISO_MESH_PARTS`.
+    pub joint: u32,
+    pub roughness: f32,
+    pub finish: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct iso_crowd_piece {
+    /// Three rows of four: part space to world.
+    pub transform: [f32; 12],
+    pub tint: [f32; 3],
+    pub joint: u32,
+}
+
+#[repr(C)]
+pub struct iso_crowd {
+    pub size: u32,
+    pub vertices: *const iso_crowd_vertex,
+    pub vertex_count: u32,
+    pub indices: *const u32,
+    pub index_count: u32,
+    /// Articulated figures; unused here.
+    pub instances: *const c_void,
+    pub count: u32,
+    /// 0: drawn by raster, the only way without hardware rays.
+    pub path_samples: u32,
+    pub pieces: *const iso_crowd_piece,
+    pub piece_count: u32,
+    pub vertex_stride: u32,
+    pub geometry_id: u64,
+}
+
+pub const ISO_MESH_PARTS: u32 = 256;
+
 #[repr(C)]
 pub struct iso_frame {
     pub size: u32,
@@ -158,7 +205,7 @@ pub struct iso_frame {
     pub marker_strength: f32,
     pub softness: f32,
     pub debug_view: u32,
-    pub crowd: *const c_void,
+    pub crowd: *const iso_crowd,
     pub overlay: *const c_void,
     pub perspective: *const c_void,
     pub lamps: *const iso_lantern,

@@ -2,7 +2,8 @@
 //!
 //! Nothing in here knows what is good for an animal. The net reads a fixed list of numbers
 //! ([`INPUTS`]: what it sees, hears and smells around it, the ground under it, its own body,
-//! the light and heat of the hour, and what it carried over from its last step) and gives back
+//! the light and heat of the hour, the snow and the time of year, and what it carried over from
+//! its last step) and gives back
 //! a fixed list ([`Out`]): which way to face, which gait and how hard, head down to feed,
 //! drink, lie down, call. What those choices are worth is found only by living with them: the
 //! weights come from training runs where animals that stay alive and in good condition pass
@@ -34,8 +35,14 @@ pub const BODY: usize = 9;
 pub const DAY: usize = 2;
 /// Its kind, as numbers of its body: weight, share of meat in its food, top speed.
 pub const KIND: usize = 3;
+/// The season as felt: snow under its feet, snow ahead against here, and the time of year as a
+/// point going round a circle (two numbers, so December sits next to January).
+pub const SEASON: usize = 4;
 /// Everything the senses give, before memory.
-pub const INPUTS: usize = NEIGHBOURS * PER_NEIGHBOUR + GROUND + BODY + DAY + KIND;
+pub const INPUTS: usize = NEIGHBOURS * PER_NEIGHBOUR + GROUND + BODY + DAY + KIND + SEASON;
+/// The senses brains had before [`SEASON`] was added: their weights are widened on reading
+/// ([`read`]), with nothing yet drawn from the new senses.
+const INPUTS_BEFORE_SEASON: usize = INPUTS - SEASON;
 /// Numbers a brain carries from one step to the next.
 pub const MEMORY: usize = 8;
 /// Units in the hidden layer.
@@ -53,6 +60,20 @@ pub const WEIGHTS: usize = W_IN + HIDDEN + W_OUT + OUTPUTS + MEMORY;
 #[inline]
 pub fn squash(x: f32) -> f32 {
     x / (1.0 + x.abs())
+}
+
+/// The time of year as a point going round a circle, from the month (0 = January) and the
+/// share of it gone: (cos, sin) of the year's angle from mid-January, with only `+ - * /`
+/// (a cubic close to the sine, exact at the quarters).
+pub fn year_point(month: usize, share: f32) -> (f32, f32) {
+    let turn = (month as f32 + share - 0.5) / 12.0;
+    let cos = |t: f32| {
+        let t = t - (t as i32 as f32) + if t < 0.0 { 1.0 } else { 0.0 };
+        let u = if t < 0.5 { t } else { 1.0 - t };
+        let y = 4.0 * u - 1.0;
+        -(y * (1.5 - 0.5 * y * y))
+    };
+    (cos(turn), cos(turn - 0.25))
 }
 
 /// What a brain asks for this step.
@@ -178,6 +199,33 @@ pub fn from_bytes(b: &[u8]) -> Option<Vec<f32>> {
     Some(chunks.iter().map(|c| f32::from_le_bytes(*c)).collect())
 }
 
+/// Weights in a brain from before [`SEASON`].
+const WEIGHTS_BEFORE_SEASON: usize = WEIGHTS - SEASON * HIDDEN;
+
+/// Weights from bytes of this brain or of one from before the season senses: an older brain
+/// gets zero weights from the new senses, so it chooses exactly as it did.
+pub fn read(b: &[u8]) -> Option<Vec<f32>> {
+    if let Some(w) = from_bytes(b) {
+        return Some(w);
+    }
+    if b.len() != WEIGHTS_BEFORE_SEASON * 4 {
+        return None;
+    }
+    let (chunks, _) = b.as_chunks::<4>();
+    let old: Vec<f32> = chunks.iter().map(|c| f32::from_le_bytes(*c)).collect();
+    let old_in = INPUTS_BEFORE_SEASON + MEMORY;
+    let mut w = Vec::with_capacity(WEIGHTS);
+    for j in 0..HIDDEN {
+        let row = &old[j * old_in..(j + 1) * old_in];
+        w.extend_from_slice(&row[..INPUTS_BEFORE_SEASON]);
+        w.extend(std::iter::repeat_n(0.0, SEASON));
+        w.extend_from_slice(&row[INPUTS_BEFORE_SEASON..]);
+    }
+    w.extend_from_slice(&old[HIDDEN * old_in..]);
+    debug_assert_eq!(w.len(), WEIGHTS);
+    Some(w)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -208,6 +256,19 @@ mod tests {
     }
 
     #[test]
+    fn the_year_goes_round() {
+        let (c, s) = year_point(0, 0.5);
+        assert!((c - 1.0).abs() < 1e-5 && s.abs() < 1e-5, "{c} {s}");
+        let (c, s) = year_point(3, 0.5);
+        assert!(c.abs() < 1e-5 && (s - 1.0).abs() < 1e-5, "{c} {s}");
+        let (c, _) = year_point(6, 0.5);
+        assert!((c + 1.0).abs() < 1e-5);
+        // December sits next to January.
+        let (a, b) = (year_point(11, 0.9), year_point(0, 0.1));
+        assert!((a.0 - b.0).abs() < 0.05 && (a.1 - b.1).abs() < 0.1);
+    }
+
+    #[test]
     fn weights_round_trip_through_bytes() {
         let w = weights(9);
         assert_eq!(from_bytes(&to_bytes(&w)).unwrap(), w);
@@ -215,6 +276,34 @@ mod tests {
     }
 
     const _SMALL: () = assert!(WEIGHTS < 4_000, "a brain stays small");
+
+    #[test]
+    fn a_brain_from_before_the_seasons_chooses_as_it_did() {
+        // An old brain: rows of INPUTS_BEFORE_SEASON + MEMORY, then the rest.
+        let old_in = INPUTS_BEFORE_SEASON + MEMORY;
+        let old = {
+            let mut w = weights(5);
+            w.truncate(WEIGHTS_BEFORE_SEASON);
+            w
+        };
+        let new = read(&to_bytes(&old)).unwrap();
+        assert_eq!(new.len(), WEIGHTS);
+        // Same choice whatever the season senses say, and the same as the old net's own pass.
+        let mut input = [0.0f32; INPUTS];
+        for (k, v) in input.iter_mut().enumerate() {
+            *v = (k as f32 * 0.21) % 1.0 - 0.4;
+        }
+        let (a, _) = think(&new, &input, &[0.1; MEMORY]);
+        for v in &mut input[INPUTS_BEFORE_SEASON..] {
+            *v = 0.9;
+        }
+        let (b, _) = think(&new, &input, &[0.1; MEMORY]);
+        assert_eq!(a, b);
+        // The hidden layer reads the old weights in their old places.
+        assert_eq!(new[..INPUTS_BEFORE_SEASON], old[..INPUTS_BEFORE_SEASON]);
+        assert_eq!(new[INPUTS + MEMORY], old[old_in]);
+        assert!(read(&[0; 12]).is_none());
+    }
 
     #[test]
     fn facing_turns_back_to_the_map() {

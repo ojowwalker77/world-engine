@@ -661,6 +661,7 @@ mod tests {
             land: 48,
             days: 3,
             sandbox: false,
+            animals: false,
         })
     }
 

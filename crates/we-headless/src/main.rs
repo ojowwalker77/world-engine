@@ -47,6 +47,7 @@ use std::time::Instant;
 use we_core::prelude::*;
 use we_world::drift::Drift;
 use we_world::land::{Land, LandConfig, LandPlugin};
+use we_world::life::animals::minds::Minds;
 use we_world::life::animals::{self, AnimalBias, Animals, AnimalsPlugin};
 use we_world::life::plants::{self, Plants, PlantsConfig, PlantsPlugin};
 use we_world::weather::{Weather, WeatherBias, WeatherPlugin};
@@ -88,6 +89,9 @@ struct Args {
     chronicle: Option<String>,
     years: u32,
     cut: Vec<String>,
+    /// `None`: as the world comes; `Some(None)`: no brains (group rules for every kind);
+    /// `Some(Some(dir))`: the brains in `dir` for the northern kinds.
+    brains: Option<Option<std::path::PathBuf>>,
     check: bool,
     seeds: Option<(u64, u64)>,
     survey: Option<String>,
@@ -124,6 +128,7 @@ fn parse() -> Result<Args, String> {
         chronicle: None,
         years: 30,
         cut: Vec::new(),
+        brains: None,
         check: false,
         seeds: None,
         survey: None,
@@ -148,6 +153,8 @@ fn parse() -> Result<Args, String> {
             "--rift-shore" => a.rift_shore = true,
             "--north-shore" => a.north_shore = true,
             "--sandbox" => a.sandbox = true,
+            "--rules" => a.brains = Some(None),
+            "--brains" => a.brains = Some(Some(std::path::PathBuf::from(val()?))),
             "--valley" => a.valley = true,
             "--plants" => a.plants = val()?.parse().map_err(|e| format!("--plants: {e}"))?,
             "--latitude" => {
@@ -198,7 +205,7 @@ fn parse() -> Result<Args, String> {
             "--years" => a.years = val()?.parse().map_err(|e| format!("--years: {e}"))?,
             "-h" | "--help" => {
                 return Err("usage: we-headless [--seed N] [--ticks N] [--drifters N] \
-                            [--land N] [--valley] [--rift] [--rift-floor] [--rift-shore] [--north-shore] [--sandbox] [--plants YEARS] [--latitude DEG] [--upstream HA] [--map DIR] [--windows DIR [--window-m M] [--mark X,Y]] [--record FILE] [--replay FILE] [--sound DIR] [--report DIR [--years N] [--check] [--cut animals|fire|nutrients|deadwood|seeds]..] [--chronicle DIR [--years N]] [--seeds A..B --survey DIR [--jobs N]] [--dice N] [--spread DIR [--runs N] [--years N] [--jobs N]] [--bodies] [--people DIR [--check]]"
+                            [--land N] [--valley] [--rift] [--rift-floor] [--rift-shore] [--north-shore] [--sandbox] [--rules | --brains DIR] [--plants YEARS] [--latitude DEG] [--upstream HA] [--map DIR] [--windows DIR [--window-m M] [--mark X,Y]] [--record FILE] [--replay FILE] [--sound DIR] [--report DIR [--years N] [--check] [--cut animals|fire|nutrients|deadwood|seeds]..] [--chronicle DIR [--years N]] [--seeds A..B --survey DIR [--jobs N]] [--dice N] [--spread DIR [--runs N] [--years N] [--jobs N]] [--bodies] [--people DIR [--check]]"
                     .into());
             }
             other => return Err(format!("unknown argument {other}")),
@@ -308,6 +315,23 @@ fn build_rolled(seed: u64, dice: u64, a: &Args) -> Sim<NoGame> {
         })
         .build();
     cut(&mut sim, &a.cut);
+    if let Some(choice) = &a.brains
+        && let Some(mut an) = sim.world_mut().get_resource_mut::<Animals>()
+    {
+        an.minds = match choice {
+            None => Minds::none(),
+            Some(dir) => {
+                let read = |name: &str| {
+                    let path = dir.join(name);
+                    std::fs::read(&path)
+                        .ok()
+                        .and_then(|b| animals::brain::read(&b))
+                        .unwrap_or_else(|| panic!("{}: not a brain", path.display()))
+                };
+                Minds::north(read("herd_prey.bin"), read("hunter.bin"))
+            }
+        };
+    }
     sim
 }
 

@@ -12,9 +12,21 @@ use std::ffi::{CStr, CString, c_char, c_void};
 
 pub use ffi::{
     ISO_CHUNK_METRES as CHUNK_METRES, ISO_CHUNK_TEXELS as CHUNK_TEXELS, ISO_HEADINGS as HEADINGS,
-    ISO_MAX_PLANTS as MAX_PLANTS, ISO_SOILS as SOILS, ISO_WINDOW_CHUNKS as WINDOW_CHUNKS,
-    iso_camera as Camera, iso_plant as Plant,
+    ISO_MAX_PLANTS as MAX_PLANTS, ISO_MESH_PARTS as FIGURE_PARTS, ISO_SOILS as SOILS,
+    ISO_WINDOW_CHUNKS as WINDOW_CHUNKS, iso_camera as Camera, iso_crowd_piece as Piece,
+    iso_crowd_vertex as FigureVertex, iso_plant as Plant,
 };
+
+/// Small solid figures that stand in the world (animals, people): one mesh of up to
+/// `FIGURE_PARTS` rigid parts, and pieces that each set one part down somewhere. They are drawn
+/// over the settled land each frame, lit by its sun and sky, and cast shadows onto it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Figures {
+    pub vertices: Vec<FigureVertex>,
+    /// Three per triangle; all three corners belong to one part.
+    pub indices: Vec<u32>,
+    pub pieces: Vec<Piece>,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Error(pub String);
@@ -262,6 +274,16 @@ pub struct Frame {
     pub sun_elevation: f32,
     /// Radians from +z (south) towards +x (east).
     pub sun_azimuth: f32,
+    /// A circle on screen in which plants open up above someone's feet, so they are seen
+    /// under the crowns.
+    pub opening: Option<Opening>,
+}
+
+/// Where plants open up: around feet at a point, `radius` metres across the picture.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Opening {
+    pub feet: [f32; 3],
+    pub radius: f32,
 }
 
 /// What the renderer reports about the last frame.
@@ -278,6 +300,9 @@ pub struct Engine {
     ptr: *mut ffi::iso_engine,
     pub device: String,
     pub hardware_rays: bool,
+    /// Figures drawn with every frame, and the number that tells the renderer when their mesh
+    /// changed.
+    figures: Option<(Figures, u64)>,
 }
 
 impl Drop for Engine {
@@ -339,6 +364,7 @@ impl Engine {
             ptr,
             device: text(info.device.as_ptr()),
             hardware_rays: info.hardware_rays != 0,
+            figures: None,
         })
     }
 
@@ -502,12 +528,59 @@ impl Engine {
         f.time = frame.time;
         f.sun_elevation = frame.sun_elevation;
         f.sun_azimuth = frame.sun_azimuth;
+        if let Some(o) = frame.opening {
+            f.cut_position = o.feet;
+            f.cut_radius = o.radius;
+            f.cut_strength = 1.0;
+        }
+        // Lives until `iso_render` returns, which copies what it needs.
+        let crowd = self.figures.as_ref().map(|(fig, id)| ffi::iso_crowd {
+            size: std::mem::size_of::<ffi::iso_crowd>() as u32,
+            vertices: fig.vertices.as_ptr(),
+            vertex_count: fig.vertices.len() as u32,
+            indices: fig.indices.as_ptr(),
+            index_count: fig.indices.len() as u32,
+            instances: std::ptr::null(),
+            count: 0,
+            path_samples: 0,
+            pieces: fig.pieces.as_ptr(),
+            piece_count: fig.pieces.len() as u32,
+            vertex_stride: std::mem::size_of::<FigureVertex>() as u32,
+            geometry_id: *id,
+        });
+        if let Some(c) = &crowd {
+            f.crowd = c;
+        }
         let mut still = 0;
         iso(
             unsafe { ffi::iso_render(self.ptr, &f, &mut still) },
             "render",
         )?;
         Ok(still != 0)
+    }
+
+    /// Draw these figures with every frame from now on (none to clear them). Empty figures
+    /// are dropped, since the renderer wants at least one triangle.
+    pub fn set_figures(&mut self, figures: Option<Figures>) -> Result<(), Error> {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let figures = figures.filter(|f| !f.pieces.is_empty() && !f.indices.is_empty());
+        if let Some(f) = &figures {
+            let parts = FIGURE_PARTS;
+            let bad = f.indices.len() % 3 != 0
+                || f.indices.iter().any(|&i| i as usize >= f.vertices.len())
+                || f.vertices.iter().any(|v| v.joint >= parts)
+                || f.pieces.iter().any(|p| p.joint >= parts)
+                || f.indices.chunks(3).any(|t| {
+                    let j = f.vertices[t[0] as usize].joint;
+                    t.iter().any(|&i| f.vertices[i as usize].joint != j)
+                });
+            if bad {
+                return Err(Error("figures: bad mesh".into()));
+            }
+        }
+        self.figures =
+            figures.map(|f| (f, NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+        Ok(())
     }
 
     /// The last picture as RGBA rows.
@@ -618,5 +691,45 @@ mod tests {
         let s = Soil::paint("woodland", None, 64).unwrap();
         assert_eq!(s.albedo.len(), 64 * 64 * 4);
         assert!(s.albedo.chunks(4).any(|t| t[0] != s.albedo[0]));
+    }
+}
+
+#[cfg(test)]
+mod figure_tests {
+    /// The crowd shader keeps its own copy of the renderer's guard band. When the band changes
+    /// and the copy does not, figures leave their shadows and small ones sink into the ground.
+    #[test]
+    fn crowd_margin_follows_the_guard_band() {
+        let root = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../vendor/hearth-and-levy/engine"
+        );
+        let read = |p: &str| std::fs::read_to_string(format!("{root}/{p}")).unwrap();
+        let number = |text: &str, key: &str| -> f32 {
+            let line = text
+                .lines()
+                .find(|l| l.contains(key))
+                .unwrap_or_else(|| panic!("{key}"));
+            let after = line.split('=').nth(1).unwrap();
+            after
+                .trim_start()
+                .split(|c: char| !(c.is_ascii_digit() || c == '.'))
+                .next()
+                .unwrap()
+                .parse()
+                .unwrap()
+        };
+        let cpp = read("src/render/renderer.cpp");
+        let guard = number(&cpp, "constexpr uint32_t guard =");
+        let edge = number(&cpp, "constexpr uint32_t edge =");
+        let margin = number(&read("shaders/crowd.slang"), "static const float margin =");
+        assert_eq!(margin, guard - edge, "crowd.slang margin");
+        // The compiled shaders carry the same number (as 2 x margin where it projects).
+        let has = |file: &str, v: f32| {
+            let b = std::fs::read(format!("{root}/spirv/{file}")).unwrap();
+            b.windows(4).any(|w| w == v.to_le_bytes())
+        };
+        assert!(has("crowdColour.spv", margin) && has("crowdResolve.spv", margin));
+        assert!(has("crowdVertex.spv", 2.0 * margin) && has("footVertex.spv", 2.0 * margin));
     }
 }

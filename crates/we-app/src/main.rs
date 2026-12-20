@@ -6,6 +6,8 @@
 //! world --seed 7 --days 200 --size 1280x720 --shot out.png
 //! world --hour 9 --heading 3 --shot out.png  morning light, seen from another side
 //! world --plain --shot out.png       the flat debug look (wgpu) instead
+//! world --no-animals --shot out.png  the land and plants alone, with nothing grazing them
+//! world --zoom 8 --follow --shot out.png  close in on the busiest group of animals
 //! ```
 //!
 //! The window (on macOS and Windows) and the stills are path traced by the iso renderer
@@ -13,6 +15,7 @@
 //! the flat debug look: flat colours and one sun.
 
 mod camera;
+mod figures;
 mod gpu;
 mod iso;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -38,6 +41,7 @@ struct Args {
     heading: i32,
     frames: u32,
     plain: bool,
+    follow: bool,
 }
 
 fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
@@ -51,6 +55,7 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
         heading: 1,
         frames: 400,
         plain: false,
+        follow: false,
     };
     while let Some(arg) = it.next() {
         let mut value = |name: &str| it.next().ok_or(format!("{name} needs a value"));
@@ -91,8 +96,10 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
                     .map_err(|e| format!("--frames: {e}"))?
             }
             "--plain" => a.plain = true,
+            "--follow" => a.follow = true,
             "--shot" => a.shot = Some(PathBuf::from(value("--shot")?)),
             "--sandbox" => a.world.sandbox = true,
+            "--no-animals" => a.world.animals = false,
             "--size" => {
                 let v = value("--size")?;
                 let (w, h) = v.split_once('x').ok_or("--size looks like 1280x720")?;
@@ -101,7 +108,7 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
             }
             "-h" | "--help" => {
                 return Err(
-                    "world [--seed N] [--land CELLS] [--sandbox] [--days N] [--size WxH] [--zoom X] [--hour H] [--heading 0-7] [--frames N] [--plain] [--shot out.png]"
+                    "world [--seed N] [--land CELLS] [--sandbox] [--no-animals] [--days N] [--size WxH] [--zoom X] [--hour H] [--heading 0-7] [--frames N] [--plain] [--follow] [--shot out.png]"
                         .into(),
                 );
             }
@@ -135,6 +142,22 @@ fn run(args: Args) -> Result<(), String> {
         .iter()
         .map(|(k, n)| format!("{k} {:.0}", *n as f64 / ha))
         .collect();
+    // The animals on the land at the hour drawn, as the sim recorded them.
+    let hour = (args.hour.floor() as i64).clamp(0, 23) as u8;
+    let mut beasts = std::collections::BTreeMap::new();
+    for s in grown.day.animals.iter().filter(|s| s.hour == hour) {
+        *beasts.entry(format!("{:?}", s.species)).or_insert(0usize) += 1;
+    }
+    let beasts: Vec<String> = beasts.iter().map(|(k, n)| format!("{k} {n}")).collect();
+    eprintln!(
+        "animals at {hour}:00: {} ({} spots that day)",
+        if beasts.is_empty() {
+            "none".into()
+        } else {
+            beasts.join(", ")
+        },
+        grown.day.animals.len()
+    );
     if use_iso {
         eprintln!(
             "seed {} day {}, grown in {:.1} s, hash {:016x}",
@@ -153,6 +176,7 @@ fn run(args: Args) -> Result<(), String> {
             heading: args.heading,
             zoom: args.zoom,
             frames: args.frames,
+            follow: args.follow,
         };
         return match args.shot {
             Some(path) => {
