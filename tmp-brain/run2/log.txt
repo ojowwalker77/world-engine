@@ -1,0 +1,229 @@
+valley    seed 5 grown and a year recorded in 4.8 s, landing cell 2971
+gen 3000  0.815/1.212  2 s
+gen 3005  0.983/1.226  13 s
+gen 3010  1.111/1.314  25 s
+gen 3015  0.977/1.255  36 s
+gen 3020  1.028/1.328  47 s
+gen 3025  0.911/1.212  57 s
+gen 3030  0.697/0.970  68 s
+gen 3035  1.041/1.330  79 s
+gen 3040  1.079/1.371  90 s
+gen 3045  1.060/1.250  101 s
+gen 3050  1.291/1.492  113 s
+gen 3055  0.607/1.042  123 s
+gen 3060  1.031/1.298  135 s
+gen 3065  0.672/0.975  146 s
+gen 3070  1.042/1.260  156 s
+gen 3075  1.167/1.412  168 s
+gen 3080  1.496/1.551  180 s
+gen 3085  1.169/1.366  193 s
+gen 3090  0.993/1.257  204 s
+gen 3095  1.327/1.538  217 s
+gen 3100  1.122/1.391  229 s
+gen 3105  1.229/1.358  242 s
+gen 3110  1.133/1.370  254 s
+gen 3115  1.144/1.323  267 s
+gen 3120  1.231/1.488  279 s
+gen 3125  1.005/1.245  292 s
+gen 3130  0.855/1.219  304 s
+gen 3135  0.962/1.309  315 s
+gen 3140  1.188/1.376  329 s
+gen 3145  1.202/1.410  342 s
+gen 3150  0.999/1.394  354 s
+gen 3155  0.971/1.222  366 s
+gen 3160  1.008/1.361  377 s
+gen 3165  1.143/1.425  388 s
+gen 3170  0.990/1.287  400 s
+gen 3175  0.924/1.271  413 s
+gen 3180  0.959/1.156  425 s
+gen 3185  0.893/1.123  437 s
+gen 3190  0.882/1.239  448 s
+gen 3195  0.795/1.143  459 s
+gen 3200  1.095/1.263  471 s
+gen 3205  1.168/1.345  484 s
+gen 3210  1.484/1.538  497 s
+gen 3215  1.145/1.414  509 s
+gen 3220  0.610/0.928  520 s
+gen 3225  0.851/1.182  532 s
+gen 3230  1.248/1.386  544 s
+gen 3235  1.157/1.427  556 s
+gen 3240  1.116/1.316  568 s
+gen 3245  1.102/1.409  579 s
+gen 3250  1.331/1.491  592 s
+gen 3255  0.991/1.277  604 s
+gen 3260  1.242/1.391  616 s
+gen 3265  1.375/1.533  628 s
+gen 3270  1.155/1.424  639 s
+gen 3275  0.969/1.302  651 s
+gen 3280  1.079/1.427  664 s
+gen 3285  1.073/1.285  676 s
+gen 3290  0.832/1.093  688 s
+gen 3295  1.045/1.359  700 s
+gen 3300  1.391/1.540  713 s
+gen 3305  1.162/1.447  725 s
+gen 3310  0.966/1.223  736 s
+gen 3315  1.175/1.420  748 s
+gen 3320  1.145/1.342  760 s
+gen 3325  1.290/1.406  772 s
+gen 3330  1.501/1.560  784 s
+gen 3335  1.059/1.374  795 s
+gen 3340  1.108/1.378  807 s
+gen 3345  0.934/1.265  820 s
+gen 3350  0.864/1.266  831 s
+gen 3355  1.228/1.467  844 s
+gen 3360  1.178/1.338  857 s
+gen 3365  1.388/1.550  868 s
+gen 3370  1.054/1.402  881 s
+gen 3375  1.290/1.476  891 s
+gen 3380  1.218/1.459  903 s
+gen 3385  0.921/1.176  914 s
+gen 3390  0.938/1.090  925 s
+gen 3395  1.205/1.299  936 s
+gen 3400  1.367/1.485  948 s
+gen 3405  1.088/1.299  959 s
+gen 3410  1.160/1.355  971 s
+gen 3415  0.892/1.165  981 s
+gen 3420  1.094/1.278  993 s
+gen 3425  0.875/1.121  1004 s
+gen 3430  1.075/1.303  1015 s
+gen 3435  1.006/1.187  1027 s
+gen 3440  1.124/1.334  1039 s
+gen 3445  0.729/0.993  1050 s
+gen 3450  1.211/1.346  1061 s
+gen 3455  1.221/1.426  1072 s
+gen 3460  1.196/1.321  1084 s
+gen 3465  0.949/1.168  1095 s
+gen 3470  1.169/1.404  1107 s
+gen 3475  1.373/1.473  1118 s
+gen 3480  0.907/1.115  1130 s
+gen 3485  1.013/1.189  1141 s
+gen 3490  1.119/1.254  1152 s
+gen 3495  0.818/1.155  1163 s
+gen 3500  0.978/1.097  1175 s
+gen 3505  1.139/1.375  1186 s
+gen 3510  1.408/1.497  1197 s
+gen 3515  1.081/1.237  1207 s
+gen 3520  1.080/1.332  1219 s
+gen 3525  1.267/1.344  1230 s
+gen 3530  1.022/1.278  1242 s
+gen 3535  1.168/1.396  1253 s
+gen 3540  1.393/1.511  1265 s
+gen 3545  1.200/1.452  1276 s
+gen 3550  1.146/1.415  1287 s
+gen 3555  1.059/1.192  1298 s
+gen 3560  1.066/1.370  1310 s
+gen 3565  1.095/1.318  1321 s
+gen 3570  1.201/1.408  1332 s
+gen 3575  1.248/1.414  1344 s
+gen 3580  1.072/1.344  1355 s
+gen 3585  1.169/1.469  1367 s
+gen 3590  1.010/1.198  1378 s
+gen 3595  1.360/1.512  1390 s
+gen 3600  1.208/1.391  1402 s
+gen 3605  1.289/1.480  1414 s
+gen 3610  1.135/1.292  1425 s
+gen 3615  1.189/1.467  1436 s
+gen 3620  0.974/1.411  1447 s
+gen 3625  1.072/1.279  1458 s
+gen 3630  1.325/1.525  1469 s
+gen 3635  1.255/1.419  1481 s
+gen 3640  1.224/1.445  1492 s
+gen 3645  1.243/1.511  1504 s
+gen 3650  0.640/1.079  1515 s
+gen 3655  0.942/1.125  1527 s
+gen 3660  1.404/1.503  1538 s
+gen 3665  1.035/1.275  1550 s
+gen 3670  1.352/1.501  1561 s
+gen 3675  1.042/1.203  1573 s
+gen 3680  1.056/1.271  1584 s
+gen 3685  1.292/1.413  1595 s
+gen 3690  1.248/1.497  1607 s
+gen 3695  1.302/1.470  1618 s
+gen 3700  1.368/1.528  1629 s
+gen 3705  1.356/1.459  1640 s
+gen 3710  1.257/1.385  1651 s
+gen 3715  1.134/1.340  1662 s
+gen 3720  1.138/1.307  1674 s
+gen 3725  1.211/1.361  1685 s
+gen 3730  1.061/1.350  1697 s
+gen 3735  0.916/1.285  1708 s
+gen 3740  1.128/1.329  1719 s
+gen 3745  1.271/1.445  1730 s
+gen 3750  1.135/1.332  1741 s
+gen 3755  1.036/1.283  1753 s
+gen 3760  1.288/1.438  1764 s
+gen 3765  1.312/1.492  1775 s
+gen 3770  1.320/1.410  1787 s
+gen 3775  1.072/1.284  1799 s
+gen 3780  0.884/1.072  1810 s
+gen 3785  1.137/1.338  1822 s
+gen 3790  1.103/1.253  1833 s
+gen 3795  1.221/1.456  1845 s
+gen 3800  1.083/1.339  1857 s
+gen 3805  1.297/1.487  1868 s
+gen 3810  1.337/1.505  1879 s
+gen 3815  1.099/1.338  1890 s
+gen 3820  0.930/1.342  1902 s
+gen 3825  1.123/1.292  1913 s
+gen 3830  1.118/1.255  1925 s
+gen 3835  1.320/1.501  1936 s
+gen 3840  0.971/1.306  1948 s
+gen 3845  1.142/1.376  1960 s
+gen 3850  1.042/1.155  1972 s
+gen 3855  1.178/1.313  1983 s
+gen 3860  1.225/1.435  1994 s
+gen 3865  1.316/1.459  2006 s
+gen 3870  1.187/1.345  2018 s
+gen 3875  1.016/1.353  2029 s
+gen 3880  0.825/0.933  2041 s
+gen 3885  1.258/1.433  2053 s
+gen 3890  1.186/1.291  2064 s
+gen 3895  1.119/1.328  2075 s
+gen 3899  1.395/1.535  2084 s
+# Settlers in the sandbox valley
+
+Sandbox seed 5, 11 people. Trained 900 generations (32 pairs, 8 lives each) on lives of 10 days from any day of the year, in 2084 s; judged on lives none of them trained on (7 s).
+
+## Everyday living
+
+64 short lives of 10 days, each from a drawn day of the year, the camp in a drawn state (roof or not, wood laid or not, food stored or not), asked something or not. Alive: share of people alive at the end. Food and wood per person per day alive (kcal, kg). Answered: hours' worth of asked work per person per day asked.
+
+| brain | score | alive | eaten | berries | fish | wood | fires | answered |
+|---|---|---|---|---|---|---|---|---|
+| stand still | 0.191 | 2% | 0 | 0 | 0 | 0.0 | 0.0 | 0.00 |
+| before | 1.311 | 85% | 5608 | 1 | 7540 | 0.0 | 0.6 | 0.04 |
+| trained | 1.360 | 86% | 5250 | 0 | 4977 | 0.0 | 0.0 | -0.02 |
+
+Deaths per life by cause:
+
+- stand still: thirst 7.5, cold 3.3
+- before: cold 1.6
+- trained: cold 1.6
+
+## A whole year
+
+Landing on day 140 with a few days' food each, living 360 days; 8 bands. Alone: nobody asks anything. Asked: each morning an asker looking ahead to winter asks for sowing in spring, then a roof at the camp, then wood and food laid in there. Food and wood are per person per day alive (kcal, kg). Roof: the best roof built (1 = whole). Apart: mean distance to the nearest other person, m.
+
+| brain | score | alive at end | alive at midwinter | first death (day) | eaten | berries | fish | grain | sown m² | wood | fires | roof | births | apart |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| stand still | 0.004 | 0.0 of 11 | 0.0 | 6 | 0 | 0 | 0 | 0 | 0 | 0.0 | 0.0 | 0.00 | 0.0 | 0 |
+| lab routine | 1.063 | 5.1 of 11 | 11.0 | 233 | 2734 | 2 | 3078 | 74 | 784 | 3.6 | 36.5 | 1.00 | 0.4 | 2 |
+| before, alone | 0.515 | 0.2 of 11 | 2.4 | 110 | 4342 | 6 | 4398 | 16 | 106 | 0.3 | 32.2 | 0.09 | 0.0 | 2 |
+| before, asked | 0.532 | 0.2 of 11 | 3.2 | 120 | 4354 | 8 | 4437 | 14 | 100 | 0.3 | 34.5 | 0.10 | 0.0 | 3 |
+| trained, alone | 0.612 | 0.6 of 11 | 2.6 | 161 | 3953 | 1 | 4012 | 0 | 0 | 0.0 | 0.0 | 0.00 | 0.1 | 2 |
+| trained, asked | 0.608 | 0.6 of 11 | 2.0 | 154 | 3937 | 1 | 3997 | 0 | 0 | 0.0 | 0.0 | 0.00 | 0.0 | 2 |
+
+Deaths per band by cause:
+
+- stand still: cold 10.9, thirst 0.1
+- lab routine: cold 4.1, starved 1.8
+- before, alone: cold 10.8
+- before, asked: cold 10.8
+- trained, alone: cold 10.4
+- trained, asked: cold 10.4
+
+Hours a day per person alive:
+
+- lab routine: sleep 12.9, rest 0.0, eat 2.6, drink 1.0, pick berries 0.5, fish 4.8, gather wood 1.2, tend fire 0.0, build 0.1, put down 0.2, take from store 0.0, farm 0.4, walking 0.3
+- trained, alone: sleep 12.1, rest 0.0, eat 1.5, drink 0.0, pick berries 0.0, fish 10.1, gather wood 0.0, tend fire 0.0, build 0.0, put down 0.0, take from store 0.0, farm 0.0, walking 0.3
+- trained, asked: sleep 12.5, rest 0.0, eat 1.4, drink 0.0, pick berries 0.0, fish 9.7, gather wood 0.0, tend fire 0.0, build 0.0, put down 0.0, take from store 0.0, farm 0.0, walking 0.3
