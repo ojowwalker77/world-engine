@@ -963,3 +963,103 @@ fn moose_conceive_only_in_the_autumn_rut() {
         assert!((4.5..6.0).contains(&born), "born in month {born:.1}");
     }
 }
+
+fn north(seed: u64) -> Sim<NoGame> {
+    SimBuilder::new(seed)
+        .add_plugin(LandPlugin {
+            config: LandConfig::sandbox(),
+        })
+        .add_plugin(WeatherPlugin {
+            calendar: Calendar { ticks_per_day: 24 },
+        })
+        .add_plugin(PlantsPlugin {
+            config: PlantsConfig { spin_up_years: 5 },
+        })
+        .add_plugin(AnimalsPlugin)
+        .build()
+}
+
+/// A brain of fixed made-up weights that leans toward walking on, not lying down.
+fn made_up_brain(seed: u32) -> Vec<f32> {
+    let mut s = seed;
+    let mut w: Vec<f32> = (0..brain::WEIGHTS)
+        .map(|_| {
+            s = s.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            ((s >> 8) as f32 / (1u32 << 24) as f32 - 0.5) * 0.4
+        })
+        .collect();
+    // The output biases come last: face ahead, walk, never lie.
+    let b = brain::WEIGHTS - brain::OUTPUTS - brain::MEMORY;
+    w[b] = 2.0;
+    w[b + 3] = 3.0;
+    w[b + 9] = -5.0;
+    w
+}
+
+/// The sandbox with the northern kinds on made-up brains.
+fn north_led(seed: u64) -> Sim<NoGame> {
+    let mut sim = north(seed);
+    sim.world_mut().resource_mut::<Animals>().minds =
+        minds::Minds::north(made_up_brain(1), made_up_brain(2));
+    sim
+}
+
+#[test]
+fn the_northern_kinds_live_by_their_brains() {
+    let mut sim = north_led(5);
+    {
+        let a = sim.world().resource::<Animals>();
+        for s in minds::NORTH {
+            assert!(a.minds.drives(s), "{}", s.name());
+        }
+        assert!(!a.minds.drives(Species::Zebra));
+    }
+    // On the dry shelf west of the lake.
+    let moose = put(&mut sim, Species::Moose, 2, -67.0, 0.0);
+    let start: Vec<(u32, f32, f32, f32)> = {
+        let a = sim.world().resource::<Animals>();
+        a.list
+            .iter()
+            .filter(|x| x.group == moose)
+            .map(|x| (x.id, x.x, x.y, x.water))
+            .collect()
+    };
+    sim.run(6);
+    let a = sim.world().resource::<Animals>();
+    // Each one chose for itself: it moved on its own legs (or walked off the land), and its
+    // body paid for its hours.
+    let mut moved = 0;
+    for &(id, x0, y0, w0) in &start {
+        let Some(x) = a.animal(id) else {
+            moved += 1;
+            continue;
+        };
+        assert!(a.minds.doing(id).is_some());
+        if (x.x - x0).abs() + (x.y - y0).abs() > 1.0 {
+            moved += 1;
+        }
+        assert!(x.water != w0, "its body paid for six hours");
+    }
+    assert!(moved > 0);
+    assert!(a.groups.iter().all(|g| g.id != moose || g.trail.is_empty()));
+}
+
+#[test]
+fn with_no_brains_the_northern_kinds_keep_the_group_rules() {
+    let run = |brains: bool| {
+        let mut sim = if brains { north_led(5) } else { north(5) };
+        put(&mut sim, Species::RoeDeer, 2, -67.0, 0.0);
+        sim.run(24);
+        let led = {
+            let a = sim.world().resource::<Animals>();
+            a.list.iter().any(|x| a.minds.doing(x.id).is_some())
+        };
+        (led, sim.state_hash())
+    };
+    let (led, with) = run(true);
+    let (led_off, without) = run(false);
+    assert!(led && !led_off);
+    assert_ne!(with, without);
+    // And the same brains give the same world every time.
+    assert_eq!(run(true).1, with);
+}

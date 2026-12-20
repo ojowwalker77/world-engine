@@ -112,57 +112,69 @@ pub fn profile_m(s: Species, mass_share: f32, doing: Doing) -> f32 {
     }
 }
 
+/// The cell under (x, y), m.
+fn cell_of(land: &Land, x: f32, y: f32) -> usize {
+    let n = land.size();
+    let c = land.config.cell_m as f32;
+    let cx = ((x.max(0.0) / c) as usize).min(n - 1);
+    let cy = ((y.max(0.0) / c) as usize).min(n - 1);
+    cy * n + cx
+}
+
+/// How much of the view gets through from (ax, ay, eye height) to (bx, by) of `tall` metres,
+/// 0..1: shrubs and crowns thin it, ground in between blocks it, grass around the target hides
+/// what is lower than it.
+#[allow(clippy::too_many_arguments)]
+pub fn view(
+    land: &Land,
+    plants: &Plants,
+    ax: f32,
+    ay: f32,
+    eye_m: f32,
+    bx: f32,
+    by: f32,
+    tall: f32,
+) -> f32 {
+    let c = land.config.cell_m as f32;
+    let (dx, dy) = (bx - ax, by - ay);
+    let d = (dx * dx + dy * dy).sqrt();
+    let steps = ((d / c) as usize).clamp(1, 64);
+    let a = cell_of(land, ax, ay);
+    let b = cell_of(land, bx, by);
+    let (ha, hb) = (
+        land.height_m(a) as f32 + eye_m,
+        land.height_m(b) as f32 + tall * 0.7,
+    );
+    let full = crate::life::plants::FULL as f32;
+    let per = d / steps as f32;
+    let mut through = 1.0f32;
+    for k in 1..steps {
+        let f = k as f32 / steps as f32;
+        let i = cell_of(land, ax + dx * f, ay + dy * f);
+        if i == a || i == b {
+            continue;
+        }
+        // Ground standing above the line between eye and target.
+        if land.height_m(i) as f32 > ha + (hb - ha) * f {
+            return 0.0;
+        }
+        let shrub = plants.layer(Layer::Shrub, i) as f32 / full;
+        let crown = plants.layer(Layer::Canopy, i) as f32 / full;
+        through *= (1.0 - per * (0.012 * shrub.min(1.0) + 0.004 * crown.min(1.0))).max(0.0);
+    }
+    // Grass round the target: hides it in proportion to how far it stands below the tops.
+    let grass = plants.ground_m(b) as f32;
+    if grass > tall {
+        through *= 1.0 - 0.95 * ((grass - tall) / (grass * 0.5)).min(1.0);
+    }
+    through
+}
+
 impl Senses<'_> {
-    fn cell(&self, x: f32, y: f32) -> usize {
-        let n = self.land.size();
-        let c = self.land.config.cell_m as f32;
-        let cx = ((x / c) as usize).min(n - 1);
-        let cy = ((y / c) as usize).min(n - 1);
-        cy * n + cx
-    }
-
-    /// Grass height on a cell, m: the ground layer as it stands ([`Plants::ground_m`]).
-    fn grass_m(&self, i: usize) -> f32 {
-        self.plants.ground_m(i) as f32
-    }
-
     /// How much of the view gets through from (ax, ay, eye height) to (bx, by) of `tall`
-    /// metres, 0..1: shrubs and crowns thin it, ground in between blocks it, grass around the
-    /// target hides what is lower than it.
+    /// metres, 0..1 ([`view`]).
     pub fn view(&self, ax: f32, ay: f32, eye_m: f32, bx: f32, by: f32, tall: f32) -> f32 {
-        let c = self.land.config.cell_m as f32;
-        let (dx, dy) = (bx - ax, by - ay);
-        let d = (dx * dx + dy * dy).sqrt();
-        let steps = ((d / c) as usize).clamp(1, 64);
-        let a = self.cell(ax, ay);
-        let b = self.cell(bx, by);
-        let (ha, hb) = (
-            self.land.height_m(a) as f32 + eye_m,
-            self.land.height_m(b) as f32 + tall * 0.7,
-        );
-        let full = crate::life::plants::FULL as f32;
-        let per = d / steps as f32;
-        let mut through = 1.0f32;
-        for k in 1..steps {
-            let f = k as f32 / steps as f32;
-            let i = self.cell(ax + dx * f, ay + dy * f);
-            if i == a || i == b {
-                continue;
-            }
-            // Ground standing above the line between eye and target.
-            if self.land.height_m(i) as f32 > ha + (hb - ha) * f {
-                return 0.0;
-            }
-            let shrub = self.plants.layer(Layer::Shrub, i) as f32 / full;
-            let crown = self.plants.layer(Layer::Canopy, i) as f32 / full;
-            through *= (1.0 - per * (0.012 * shrub.min(1.0) + 0.004 * crown.min(1.0))).max(0.0);
-        }
-        // Grass round the target: hides it in proportion to how far it stands below the tops.
-        let grass = self.grass_m(b);
-        if grass > tall {
-            through *= 1.0 - 0.95 * ((grass - tall) / (grass * 0.5)).min(1.0);
-        }
-        through
+        view(self.land, self.plants, ax, ay, eye_m, bx, by, tall)
     }
 
     /// What `who` senses now. Its own group is left out.
@@ -192,7 +204,7 @@ impl Senses<'_> {
             // More eyes: a group of 10 sees about half as far again as one.
             * (1.0 + 0.15 * (eyes.min(10) as f32 - 1.0).max(0.0)).min(2.0);
         let (wx, wy) = wind_to(self.weather.wind_from);
-        let here = self.cell(x, y);
+        let here = cell_of(self.land, x, y);
         let wind = self.weather.wind_here.get(here).copied().unwrap_or(0) as f32 / 10.0;
         let mut out = Vec::new();
         let mut sense =
@@ -251,7 +263,8 @@ impl Senses<'_> {
             // sound and gives little scent.
             let t = a.species.traits();
             let m = self.weather.month as usize % 12;
-            let under = t.aquatic && self.land.water.level[self.cell(a.x, a.y)][m] >= t.pool_cm;
+            let under =
+                t.aquatic && self.land.water.level[cell_of(self.land, a.x, a.y)][m] >= t.pool_cm;
             let (kg, tall, loud, scent) = if under {
                 (a.mass() as f32 * 0.01, 0.1, 0.0, 0.3)
             } else if a.species.soars() {

@@ -178,9 +178,9 @@ lives), sources named there:
 Each kind lives wild only in its belt and between its latitudes, so a rift land sees only the
 savanna kinds and the north shore only the northern ones.
 
-Kinds in one group will share one way of deciding (a small brain later); for now that is a few
-plain rules each group reads its members' needs into: run, drink, eat at a kill, hunt, feed,
-rest. The land is a corner of a much larger country, so animals come in across the edge in
+Kinds in one group share one way of deciding. The northern kinds live by trained brains
+(`minds.rs`, below); the rest still by a few plain rules each group reads its members' needs
+into: run, drink, eat at a kill, hunt, feed, rest. The land is a corner of a much larger country, so animals come in across the edge in
 groups at the rate the country carries them (savanna plant-eater weight from the rain, Coe et
 al. 1976; northern plant-eaters from field counts per km², moose 1.3 as in south-east and middle
 Norway, Lavsund et al. 2003; hunter weight from the prey, Carbone and Gittleman 2002, with
@@ -191,7 +191,7 @@ Nothing appears in place; what is born here is born to a mother who walked in.
   young) and adds sleep owed while awake. Out of food it starves, out of water it dies of
   thirst; age, fire, hunters and prey that fights back kill too. Each death leaves a carcass.
 - **Moving** (`body.rs`). Each walking animal has a body with its own heading and speed. What
-  drives it (for now the group's rules, later a learned brain) asks only for a direction and a
+  drives it (the group's rules, or the animal's brain) asks only for a direction and a
   gait; the body does what a real one could: gaits change where real animals change them (walk
   to trot at a Froude number of 0.5, trot to gallop at 1.53 × kg^0.24 m/s), speeding up is held
   by grip and muscle power, turns by grip at speed, braking by the kind, top speeds come from
@@ -203,6 +203,18 @@ Nothing appears in place; what is born here is born to a mother who walked in.
 - **Eating.** Each animal eats from the plants under its own feet: grass cropped, shoots browsed
   back (saplings set back, grown trees only by elephants), small things found in cover; green
   food gives water too. Group members spread over their own ground, so the weak go short first.
+- **Brains** (`brain.rs`, `think.rs`, `minds.rs`). Moose, roe deer and mountain hare share the
+  herd prey brain, wolves the hunter brain (trained weights in `crates/we-world/brains/`). Each
+  animal carries its own copy and chooses every 20 s (every 4 s while a hunter and prey are
+  near) from what it can sense (`think::encode`: the nearest others it can see, food above
+  the snow, water in sight, slope, cover, its own body, the light, the snow and the time of
+  year), and its body does the rest under the same rules as above. A wolf kills when its body
+  reaches prey and the prey does not get away; an animal that walks over the edge has gone on
+  into the country. Nothing tells a brain where to go. `we-headless --rules` runs the world
+  with every kind on the plain rules, `--brains DIR` with other brains. Brains are trained
+  headless by `we-train` (`--map sandbox --months 0,3,6,9` lives through every season); a
+  brain saved before a sense was added still loads, with nothing drawn from the new sense, so
+  training always carries on from the last brain.
 - **Senses.** `senses::Senses::around` is the only way an animal learns of others: sight (range by
   size, dark, haze; shrubs and crowns thin it, higher ground blocks it, tall grass hides what
   is lower than it), smell downwind only (carcasses stronger with age), sound (chases, kills,

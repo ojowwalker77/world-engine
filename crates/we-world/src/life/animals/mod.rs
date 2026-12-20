@@ -28,8 +28,10 @@ pub mod body;
 pub mod brain;
 pub mod fields;
 pub mod fish;
+pub mod minds;
 pub mod senses;
 pub mod species;
+pub mod think;
 
 pub use species::{ALL_SPECIES, Active, Brain, Breeds, Hunt, SPECIES, Species, TRAITS, Traits};
 
@@ -497,6 +499,8 @@ pub struct Animals {
     pub went: [u32; SPECIES],
     /// Algae, fish and termites, kept per cell.
     pub fields: Fields,
+    /// Which kinds live by trained brains, and each such animal's own copy.
+    pub minds: minds::Minds,
 }
 
 impl Animals {
@@ -531,8 +535,11 @@ impl Animals {
             .map(|k| &self.carcasses[k])
     }
 
-    /// What an animal is doing: its group's doing.
+    /// What an animal is doing: what its brain chose, or its group's doing.
     pub fn doing_of(&self, a: &Animal) -> Doing {
+        if let Some(d) = self.minds.doing(a.id) {
+            return d;
+        }
         self.group(a.group).map_or(Doing::Resting, |g| g.doing)
     }
 
@@ -603,6 +610,7 @@ impl Animals {
         h.u32(self.next_group);
         h.u32(self.month);
         self.fields.hash_into(h);
+        self.minds.hash_into(h);
     }
 }
 
@@ -1058,7 +1066,7 @@ pub fn snow_depth_m(swe_mm: u16) -> f32 {
 }
 
 /// Snow this deep, m, hides all the grass under it: grazers paw down through less.
-const SNOW_HIDES_GRASS_M: f64 = 0.5;
+pub const SNOW_HIDES_GRASS_M: f64 = 0.5;
 
 /// Share of settled snow that is water.
 const SNOW_DENSITY: f32 = 0.3;
@@ -2128,6 +2136,10 @@ fn step(a: &mut Animals, h: &Hour, p: &mut Plants, rng: &mut Rng, touched: &mut 
         let s = a.groups[gi].species;
         let t = s.traits();
         a.groups[gi].hours += 1;
+        // Kinds with brains choose for themselves ([`minds`]).
+        if a.minds.drives(s) {
+            continue;
+        }
         a.groups[gi].trail.clear();
         a.groups[gi].fear *= 0.6;
         let need = needs(&a.list, &members[gi]);
@@ -2379,6 +2391,9 @@ fn step(a: &mut Animals, h: &Hour, p: &mut Plants, rng: &mut Rng, touched: &mut 
     // Food each animal's moving cost this hour on top of standing, days.
     let mut moved = vec![0.0f32; a.list.len()];
     for gi in 0..a.groups.len() {
+        if a.minds.drives(a.groups[gi].species) {
+            continue;
+        }
         let g = a.groups[gi].clone();
         let count = members[gi].len();
         let mut middle = (0.0f32, 0.0f32, 0u32);
@@ -2454,6 +2469,9 @@ fn step(a: &mut Animals, h: &Hour, p: &mut Plants, rng: &mut Rng, touched: &mut 
     }
     // Eating at carcasses: the strongest group at each one eats; the rest wait or go.
     feast(a, &members);
+    // Animals with brains live their hour (after `members` is done with: some walk off the
+    // land).
+    minds::hour(a, h, p, rng, touched, &mut deaths);
 
     let mut dead: Vec<(u32, Cause)> = deaths;
     for k in 0..a.list.len() {
@@ -2464,6 +2482,8 @@ fn step(a: &mut Animals, h: &Hour, p: &mut Plants, rng: &mut Rng, touched: &mut 
         let d = doing.get(gi).copied().unwrap_or(Doing::Resting);
         let mother = a.list[k].mother;
         let mother_ok = mother != u32::MAX && a.animal(mother).is_some_and(|m| m.condition() > 0.2);
+        // A brain-led animal paid for its hour as it lived it.
+        let led = a.minds.drives(a.list[k].species);
         let an = &mut a.list[k];
         let t = an.traits();
         let effort: f32 = match d {
@@ -2483,7 +2503,7 @@ fn step(a: &mut Animals, h: &Hour, p: &mut Plants, rng: &mut Rng, touched: &mut 
             // Milk: the mother pays for it.
             an.energy = an.energy.max(t.store_days as f32 * 0.5);
             an.water = t.dies_dry_days as f32;
-        } else {
+        } else if !led {
             // Staying alive, warm and digesting is most of a day's energy; moving is the rest,
             // paid by the body for what it did (Karasov 1992: moving is typically under 15% of
             // a wild mammal's daily energy).
@@ -2495,7 +2515,9 @@ fn step(a: &mut Animals, h: &Hour, p: &mut Plants, rng: &mut Rng, touched: &mut 
             an.energy -= (upkeep_days(d == Doing::Resting, 1.0) + moving) * carrying;
             an.water -= water_loss_days(effort, heat, 1.0);
         }
-        an.tired = tire(t, an.tired, d == Doing::Resting, effort, 1.0);
+        if !led {
+            an.tired = tire(t, an.tired, d == Doing::Resting, effort, 1.0);
+        }
         let cell = h.cell(an.x, an.y);
         if h.weather.burn[cell] == 255 && !an.species.flies() {
             let odds = if an.grown() { 200 } else { 600 };

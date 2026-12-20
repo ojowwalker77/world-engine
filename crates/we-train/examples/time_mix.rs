@@ -7,7 +7,7 @@ use we_world::life::animals::Species;
 use we_world::life::animals::brain::WEIGHTS;
 
 fn main() {
-    let w = grow(&Ground::default());
+    let w = grow(&Ground::default()).remove(0);
     let z: Vec<f32> = (0..WEIGHTS)
         .map(|k| ((k * 7919) % 200) as f32 / 1000.0 - 0.1)
         .collect();

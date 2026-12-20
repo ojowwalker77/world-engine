@@ -1,15 +1,45 @@
 use we_train::arena::{self, Driver, Setup};
-use we_train::world::{Ground, grow};
+use we_train::world::{Ground, Map, grow};
 use we_world::life::animals::Species;
 use we_world::life::animals::brain::WEIGHTS;
 
 fn small() -> we_train::world::Frozen {
     grow(&Ground {
+        map: Map::RiftFloor,
         seed: 85,
         cells: 48,
         plant_years: 5,
-        month: None,
+        months: Vec::new(),
     })
+    .remove(0)
+}
+
+#[test]
+fn the_sandbox_is_held_in_winter_and_summer() {
+    let w = grow(&Ground {
+        map: Map::Sandbox,
+        seed: 5,
+        cells: 0,
+        plant_years: 5,
+        months: vec![0, 6],
+    });
+    assert_eq!(w.len(), 2);
+    assert_eq!((w[0].month, w[1].month), (0, 6));
+    let snow = |f: &we_train::world::Frozen| f.weather.snow.iter().map(|&s| s as u64).sum::<u64>();
+    assert!(snow(&w[0]) > 0, "snow lies in January");
+    assert_eq!(snow(&w[1]), 0, "none in July");
+    // Northern animals live a winter day in the arena.
+    let setup = Setup {
+        kinds: vec![(Species::Moose, 2), (Species::Wolf, 2)],
+        days: 0.5,
+        step_s: 30.0,
+        ..Setup::default()
+    };
+    let core = vec![0.01f32; WEIGHTS];
+    let d = [Driver::Brain(&core), Driver::Brain(&core)];
+    let out = arena::run(&w[0], &setup, &d, 1);
+    assert_eq!(out[0].count, 2);
+    assert_eq!(out[1].count, 2);
 }
 
 #[test]
