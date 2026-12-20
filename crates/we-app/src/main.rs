@@ -29,6 +29,8 @@
 //! (`we-iso`): soft sun shadows, sky and bounce light. `--plain`, and the window on Linux, use
 //! the flat debug look: flat colours and one sun.
 
+mod actor_lab;
+mod body;
 mod camera;
 mod figures;
 mod font;
@@ -383,6 +385,13 @@ fn run(args: Args) -> Result<(), String> {
         );
         eprintln!("stems per hectare: {}", per_ha.join(", "));
         let shot = shot(&args);
+        if let Some(dir) = std::env::var_os("ACTOR_LAB") {
+            let secs: f64 = std::env::var("ACTOR_SECONDS")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(2.0);
+            return actor_lab::run(&grown, &shot, std::path::Path::new(&dir), secs, 24.0);
+        }
         let path = args.shot.as_ref().expect("the window is handled above");
         let mut rgba = iso::still(&grown, &shot)?;
         if let Some(state) = panel_state(&args, grown.day.day)? {

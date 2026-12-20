@@ -342,6 +342,100 @@ pub struct tg_ground {
     pub tips: [c_char; 8],
 }
 
+pub type iso_model = u32;
+pub type iso_actor = u32;
+
+pub const ISO_MATERIAL_PLAIN: u32 = 0;
+pub const ISO_MATERIAL_SKIN: u32 = 1;
+pub const ISO_MATERIAL_CLOTH: u32 = 2;
+pub const ISO_MATERIAL_LEATHER: u32 = 3;
+pub const ISO_MATERIAL_WOOD: u32 = 4;
+
+#[repr(C)]
+pub struct iso_actor_part {
+    pub model: iso_model,
+    pub mesh: *const c_char,
+    pub tint: [f32; 3],
+    pub material: u32,
+    pub hair: u32,
+    pub drape_pin: f32,
+    pub drape_edge: f32,
+    pub drape_train: u32,
+    pub rigid: u32,
+}
+
+#[repr(C)]
+pub struct iso_layer {
+    pub clip: *const c_char,
+    pub phase: f32,
+    pub weight: f32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct iso_build {
+    pub legs: f32,
+    pub torso: f32,
+    pub arms: f32,
+    pub head: f32,
+    pub shoulders: f32,
+    pub girth: f32,
+    pub limbs: f32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct iso_stance {
+    pub size: u32,
+    pub hidden: u32,
+    pub grounded: u32,
+    pub ground_slope: [f32; 2],
+    pub afloat: f32,
+    pub bed_offset: f32,
+    pub bank_slope: [f32; 2],
+}
+
+unsafe extern "C" {
+    pub fn iso_model_load(
+        engine: *mut iso_engine,
+        glb: *const c_void,
+        bytes: usize,
+        skeleton_of: iso_model,
+        out: *mut iso_model,
+    ) -> i32;
+    pub fn iso_model_release(engine: *mut iso_engine, model: iso_model);
+    pub fn iso_actor_create(
+        engine: *mut iso_engine,
+        skeleton: iso_model,
+        out: *mut iso_actor,
+    ) -> i32;
+    pub fn iso_actor_destroy(engine: *mut iso_engine, actor: iso_actor);
+    pub fn iso_actor_dress(
+        engine: *mut iso_engine,
+        actor: iso_actor,
+        parts: *const iso_actor_part,
+        count: u32,
+    ) -> i32;
+    pub fn iso_actor_shape(
+        engine: *mut iso_engine,
+        actor: iso_actor,
+        build: *const iso_build,
+    ) -> i32;
+    pub fn iso_actor_move(
+        engine: *mut iso_engine,
+        actor: iso_actor,
+        position: *const f64,
+        heading: f32,
+        layers: *const iso_layer,
+        count: u32,
+    ) -> i32;
+    pub fn iso_actor_stance(
+        engine: *mut iso_engine,
+        actor: iso_actor,
+        stance: *const iso_stance,
+    ) -> i32;
+}
+
 unsafe extern "C" {
     pub fn tg_last_error() -> *const c_char;
     pub fn tg_set_threads_per_plant(count: u32);

@@ -2441,6 +2441,18 @@ pub struct OnLand {
 
 /// Everything on the land of `day` at `hour`, as the view draws it.
 pub fn on_land(scene: &Scene, day: &Day, hour: f64, ground: &look::Ground) -> OnLand {
+    on_land_with(scene, day, hour, ground, true)
+}
+
+/// As `on_land`, but with `people` false the people are left out of the figures (they are
+/// drawn another way); `folk` still lists them.
+pub fn on_land_with(
+    scene: &Scene,
+    day: &Day,
+    hour: f64,
+    ground: &look::Ground,
+    people: bool,
+) -> OnLand {
     let h = (hour.floor() as i64).clamp(0, 23) as u8;
     let animals = figures::onto(&figures::place(scene, day, h), ground);
     let mut out = figures::figures(&animals);
@@ -2450,9 +2462,13 @@ pub fn on_land(scene: &Scene, day: &Day, hour: f64, ground: &look::Ground) -> On
     forms.dedup();
     let first = forms.len().min(FIGURE_PARTS as usize) as u32;
     let folk = folk_at(scene, day, &scene.frame(day), hour, ground);
-    let parts = Parts::new(first, [&folk]);
+    let mut drawn = folk.clone();
+    if !people {
+        drawn.people.clear();
+    }
+    let parts = Parts::new(first, [&drawn]);
     parts.add_mesh(&mut out);
-    out.pieces.extend(parts.pieces(&folk));
+    out.pieces.extend(parts.pieces(&drawn));
     OnLand {
         figures: out,
         folk,

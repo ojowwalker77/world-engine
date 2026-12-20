@@ -785,3 +785,124 @@ mod figure_tests {
         assert!(has("crowdVertex.spv", 2.0 * margin) && has("footVertex.spv", 2.0 * margin));
     }
 }
+
+/// One part an actor wears: a mesh of a loaded model, its dye and what it is made of.
+pub struct Wear<'a> {
+    pub model: u32,
+    pub mesh: &'a str,
+    pub tint: [f32; 3],
+    pub material: u32,
+    /// Heights above the soles between which the part swings (pin above edge), or none.
+    pub drape: Option<(f32, f32)>,
+    /// Trails behind, like a cloak.
+    pub train: bool,
+}
+
+impl Engine {
+    /// Loads a skinned model from .glb bytes (built in code). With `skeleton_of`, its meshes are
+    /// bound to that model's joints.
+    pub fn load_model(&mut self, glb: &[u8], skeleton_of: u32) -> Result<u32, Error> {
+        let mut out = 0;
+        // SAFETY: the bytes outlive the call; the engine copies what it keeps.
+        iso(
+            unsafe {
+                ffi::iso_model_load(
+                    self.ptr,
+                    glb.as_ptr().cast(),
+                    glb.len(),
+                    skeleton_of,
+                    &mut out,
+                )
+            },
+            "load model",
+        )?;
+        Ok(out)
+    }
+
+    /// Someone with the skeleton of `model`, wearing `parts`, shaped by `build`.
+    pub fn new_actor(
+        &mut self,
+        model: u32,
+        parts: &[Wear],
+        build: ffi::iso_build,
+    ) -> Result<u32, Error> {
+        let mut actor = 0;
+        // SAFETY: plain calls on a live engine; the names live until the calls return.
+        iso(
+            unsafe { ffi::iso_actor_create(self.ptr, model, &mut actor) },
+            "actor",
+        )?;
+        let names: Vec<CString> = parts
+            .iter()
+            .map(|p| CString::new(p.mesh).unwrap())
+            .collect();
+        let raw: Vec<ffi::iso_actor_part> = parts
+            .iter()
+            .zip(&names)
+            .map(|(p, n)| ffi::iso_actor_part {
+                model: p.model,
+                mesh: n.as_ptr(),
+                tint: p.tint,
+                material: p.material,
+                hair: 0,
+                drape_pin: p.drape.map_or(0.0, |d| d.0),
+                drape_edge: p.drape.map_or(0.0, |d| d.1),
+                drape_train: p.train as u32,
+                rigid: 0,
+            })
+            .collect();
+        iso(
+            unsafe { ffi::iso_actor_dress(self.ptr, actor, raw.as_ptr(), raw.len() as u32) },
+            "dress",
+        )?;
+        iso(
+            unsafe { ffi::iso_actor_shape(self.ptr, actor, &build) },
+            "shape",
+        )?;
+        Ok(actor)
+    }
+
+    /// Puts an actor somewhere, facing `heading` (0 faces +z), posed by clips mixed in order.
+    pub fn move_actor(
+        &mut self,
+        actor: u32,
+        at: [f64; 3],
+        heading: f32,
+        layers: &[(&str, f32, f32)],
+    ) -> Result<(), Error> {
+        let names: Vec<CString> = layers.iter().map(|l| CString::new(l.0).unwrap()).collect();
+        let raw: Vec<ffi::iso_layer> = layers
+            .iter()
+            .zip(&names)
+            .map(|(l, n)| ffi::iso_layer {
+                clip: n.as_ptr(),
+                phase: l.1,
+                weight: l.2,
+            })
+            .collect();
+        // SAFETY: plain call on a live engine.
+        iso(
+            unsafe {
+                ffi::iso_actor_move(
+                    self.ptr,
+                    actor,
+                    at.as_ptr(),
+                    heading,
+                    raw.as_ptr(),
+                    raw.len() as u32,
+                )
+            },
+            "move actor",
+        )
+    }
+
+    /// How an actor touches the ground beyond standing on it.
+    pub fn actor_stance(&mut self, actor: u32, mut stance: ffi::iso_stance) -> Result<(), Error> {
+        stance.size = std::mem::size_of::<ffi::iso_stance>() as u32;
+        // SAFETY: plain call on a live engine.
+        iso(
+            unsafe { ffi::iso_actor_stance(self.ptr, actor, &stance) },
+            "stance",
+        )
+    }
+}
