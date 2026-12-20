@@ -24,6 +24,8 @@
 mod camera;
 mod figures;
 mod font;
+#[allow(dead_code)]
+mod game;
 // The gesture and the ground pick serve the window; Linux has no path-traced window yet.
 #[cfg(any(target_os = "macos", target_os = "windows", test))]
 mod gesture;
