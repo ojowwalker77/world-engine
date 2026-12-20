@@ -44,9 +44,16 @@ pub const OTHERS: usize = 2;
 /// Temperament, from the genes: boldness, curiosity, sociability, diligence, empathy, temper,
 /// patience (`we_genes::traits`), each -1..1.
 pub const TEMPERAMENT: usize = 7;
+/// Kinds of ask: bring wood, bring food, build a roof, sow.
+pub const ASK_KINDS: usize = 4;
 /// What the band has been asked to do, if anything: bring wood, bring food, build a roof or
-/// sow, each 0 or 1, and how far the asked spot is (1 = nothing asked, or no way there).
-pub const ASK: usize = 5;
+/// sow, each 0 or 1; how much of what was asked it carries (wood for wood or a roof, food for
+/// food); and how far the asked spot is (1 = nothing asked, or no way there).
+pub const ASK: usize = ASK_KINDS + 2;
+/// The ask's numbers that also reach the choice straight, past the hidden layer: what was
+/// asked and how much of it is in hand. An ask is heard as words, and words can turn a
+/// choice at once; all of these are nought when nothing is asked.
+pub const SKIP: usize = ASK_KINDS + 1;
 /// Everything the senses give, before memory.
 pub const INPUTS: usize =
     BODY + HERE + PLACES * PER_PLACE + TIME + WEATHER + OTHERS + TEMPERAMENT + ASK;
@@ -55,7 +62,7 @@ pub const MEMORY: usize = 8;
 /// Units in the hidden layer.
 pub const HIDDEN: usize = 32;
 /// Things it can do.
-pub const TASKS: usize = 12;
+pub const TASKS: usize = 13;
 /// Where it can head: staying here, each place, or the spot it was asked to work at.
 pub const GO_COUNT: usize = 1 + PLACES + 1;
 /// Outputs: a score per place to head for, a score per task, and whether to hurry.
@@ -64,10 +71,39 @@ pub const OUTPUTS: usize = GO_COUNT + TASKS + 1;
 const IN: usize = INPUTS + MEMORY;
 const W_IN: usize = IN * HIDDEN;
 const W_OUT: usize = HIDDEN * (OUTPUTS + MEMORY);
-/// Weights in one brain.
-pub const WEIGHTS: usize = W_IN + HIDDEN + W_OUT + OUTPUTS + MEMORY;
+/// The output for answering the ask.
+const ANSWER: usize = GO_COUNT + TASKS - 1;
+const _ANSWER_LAST: () = assert!(matches!(TASK_LIST[TASKS - 1], Task::Answer));
+/// Where the skip inputs start among the inputs.
+const SKIP_FROM: usize = INPUTS - ASK;
+const W_SKIP: usize = SKIP * OUTPUTS;
+/// Weights in one brain: inputs to hidden, hidden biases, hidden to outputs, output biases,
+/// then the ask's straight weights.
+pub const WEIGHTS: usize = W_IN + HIDDEN + W_OUT + OUTPUTS + MEMORY + W_SKIP;
 
 const _SMALL: () = assert!(WEIGHTS < 4_000, "a brain stays small");
+
+/// Which weights carry the ask: those from the ask's numbers that are nought when nothing is
+/// asked (what, and how much of it in hand) into the hidden layer, and their straight weights.
+/// Training only these teaches a brain to answer asks and leaves everything it does when
+/// nothing is asked exactly as it was (see `we-settlers --focus ask`).
+pub fn ask_part() -> Vec<bool> {
+    let mut part = vec![false; WEIGHTS];
+    for j in 0..HIDDEN {
+        for k in SKIP_FROM..SKIP_FROM + SKIP {
+            part[j * IN + k] = true;
+        }
+    }
+    for p in &mut part[WEIGHTS - W_SKIP..] {
+        *p = true;
+    }
+    let out = W_IN + HIDDEN;
+    for k in 0..HIDDEN {
+        part[out + ANSWER * HIDDEN + k] = true;
+    }
+    part[out + W_OUT + ANSWER] = true;
+    part
+}
 
 /// Where to head.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -137,6 +173,11 @@ pub enum Task {
     Take,
     /// Work the ground here: sow it in spring, reap it when ripe.
     Farm,
+    /// Do what the band was asked, the way it is done: fetch wood and lay it at the asked
+    /// spot, fish and bring the catch there, build there, sow there. Only open while something
+    /// is asked; the body knows the chore (as it knows the way to the shore), the brain only
+    /// chooses when to do it over eating, drinking, warming or sleeping.
+    Answer,
 }
 
 /// Tasks in output order.
@@ -153,6 +194,7 @@ pub const TASK_LIST: [Task; TASKS] = [
     Task::Drop,
     Task::Take,
     Task::Farm,
+    Task::Answer,
 ];
 
 impl Task {
@@ -170,6 +212,7 @@ impl Task {
             Task::Drop => "put down",
             Task::Take => "take from store",
             Task::Farm => "farm",
+            Task::Answer => "answer the ask",
         }
     }
 }
@@ -249,7 +292,8 @@ pub fn think(
     x[INPUTS..].copy_from_slice(memory);
     let (w_in, rest) = w.split_at(W_IN);
     let (b_h, rest) = rest.split_at(HIDDEN);
-    let (w_out, b_out) = rest.split_at(W_OUT);
+    let (w_out, rest) = rest.split_at(W_OUT);
+    let (b_out, w_skip) = rest.split_at(OUTPUTS + MEMORY);
     let mut h = [0.0f32; HIDDEN];
     for (j, hj) in h.iter_mut().enumerate() {
         let row = &w_in[j * IN..(j + 1) * IN];
@@ -268,8 +312,20 @@ pub fn think(
         }
         *yo = s;
     }
+    for (o, yo) in y.iter_mut().take(OUTPUTS).enumerate() {
+        for k in 0..SKIP {
+            *yo += w_skip[o * SKIP + k] * input[SKIP_FROM + k];
+        }
+    }
     for (yo, w) in y.iter_mut().zip(whim) {
         *yo += w;
+    }
+    // Nothing asked, nothing to answer.
+    if input[SKIP_FROM..SKIP_FROM + ASK_KINDS]
+        .iter()
+        .all(|&a| a == 0.0)
+    {
+        y[ANSWER] = f32::NEG_INFINITY;
     }
     let go = GOES[best(&y[..GO_COUNT])];
     let task = TASK_LIST[best(&y[GO_COUNT..GO_COUNT + TASKS])];
@@ -384,6 +440,7 @@ pub const INPUT_NAMES: [&str; INPUTS] = [
     "ask_food",
     "ask_build",
     "ask_sow",
+    "ask_in_hand",
     "ask_far",
 ];
 
@@ -412,6 +469,7 @@ pub const OUTPUT_NAMES: [&str; OUTPUTS + MEMORY] = [
     "drop",
     "take",
     "farm",
+    "answer",
     "hurry",
     "memory0",
     "memory1",
@@ -425,6 +483,11 @@ pub const OUTPUT_NAMES: [&str; OUTPUTS + MEMORY] = [
 
 const FILE_HEAD: &str = "settler brain 1";
 
+/// Names of the skip inputs, as in [`INPUT_NAMES`].
+fn skip_names() -> Vec<&'static str> {
+    INPUT_NAMES[SKIP_FROM..SKIP_FROM + SKIP].to_vec()
+}
+
 fn memory_name(k: usize) -> String {
     format!("memory{k}")
 }
@@ -435,9 +498,10 @@ pub fn to_file(w: &[f32]) -> Vec<u8> {
     let mut ins: Vec<String> = INPUT_NAMES.iter().map(|s| s.to_string()).collect();
     ins.extend((0..MEMORY).map(memory_name));
     let head = format!(
-        "{FILE_HEAD}\nhidden {HIDDEN}\ninputs {}\noutputs {}\nweights\n",
+        "{FILE_HEAD}\nhidden {HIDDEN}\ninputs {}\noutputs {}\nskip {}\nweights\n",
         ins.join(","),
-        OUTPUT_NAMES.join(",")
+        OUTPUT_NAMES.join(","),
+        skip_names().join(",")
     );
     let mut out = head.into_bytes();
     out.extend(to_bytes(w));
@@ -460,6 +524,7 @@ pub fn from_file(b: &[u8]) -> Option<Vec<f32>> {
     let mut hidden = 0usize;
     let mut ins: Vec<&str> = Vec::new();
     let mut outs: Vec<&str> = Vec::new();
+    let mut skips: Vec<&str> = Vec::new();
     for line in head.lines() {
         if let Some(v) = line.strip_prefix("hidden ") {
             hidden = v.trim().parse().ok()?;
@@ -467,18 +532,24 @@ pub fn from_file(b: &[u8]) -> Option<Vec<f32>> {
             ins = v.split(',').collect();
         } else if let Some(v) = line.strip_prefix("outputs ") {
             outs = v.split(',').collect();
+        } else if let Some(v) = line.strip_prefix("skip ") {
+            skips = v.split(',').collect();
         }
     }
     let (fi, fo) = (ins.len(), outs.len());
+    // Outputs in the file before its memory: the straight weights reach only those.
+    let fo_only = outs.iter().filter(|o| !o.starts_with("memory")).count();
     let n = fi * hidden + hidden + hidden * fo + fo;
-    if body.len() != n * 4 || hidden == 0 {
+    let n_skip = skips.len() * fo_only;
+    if body.len() != (n + n_skip) * 4 || hidden == 0 {
         return None;
     }
     let (chunks, _) = body.as_chunks::<4>();
     let old: Vec<f32> = chunks.iter().map(|c| f32::from_le_bytes(*c)).collect();
     let (o_in, rest) = old.split_at(fi * hidden);
     let (o_bh, rest) = rest.split_at(hidden);
-    let (o_out, o_bo) = rest.split_at(hidden * fo);
+    let (o_out, rest) = rest.split_at(hidden * fo);
+    let (o_bo, o_skip) = rest.split_at(fo);
     let mut now_ins: Vec<String> = INPUT_NAMES.iter().map(|s| s.to_string()).collect();
     now_ins.extend((0..MEMORY).map(memory_name));
     let in_of: Vec<Option<usize>> = now_ins
@@ -492,7 +563,8 @@ pub fn from_file(b: &[u8]) -> Option<Vec<f32>> {
     let mut w = vec![0.0f32; WEIGHTS];
     let (w_in, rest) = w.split_at_mut(W_IN);
     let (b_h, rest) = rest.split_at_mut(HIDDEN);
-    let (w_out, b_out) = rest.split_at_mut(W_OUT);
+    let (w_out, rest) = rest.split_at_mut(W_OUT);
+    let (b_out, w_skip) = rest.split_at_mut(OUTPUTS + MEMORY);
     for j in 0..HIDDEN.min(hidden) {
         for (k, from) in in_of.iter().enumerate() {
             if let Some(f) = from {
@@ -507,6 +579,21 @@ pub fn from_file(b: &[u8]) -> Option<Vec<f32>> {
                 w_out[o * HIDDEN + j] = o_out[f * hidden + j];
             }
             b_out[o] = o_bo[*f];
+        }
+    }
+    let skip_of: Vec<Option<usize>> = skip_names()
+        .iter()
+        .map(|nm| skips.iter().position(|o| o == nm))
+        .collect();
+    for (o, from) in out_of.iter().take(OUTPUTS).enumerate() {
+        let Some(f) = from else { continue };
+        if *f >= fo_only {
+            continue;
+        }
+        for (k, sf) in skip_of.iter().enumerate() {
+            if let Some(sf) = sf {
+                w_skip[o * SKIP + k] = o_skip[f * skips.len() + sf];
+            }
         }
     }
     Some(w)
@@ -639,6 +726,51 @@ mod tests {
             }
         }
         assert_eq!(&back[W_IN..], &w[W_IN..]);
+    }
+
+    #[test]
+    fn a_brain_saved_before_the_straight_ask_weights_loads_with_them_at_nought() {
+        let w = weights(7);
+        let file = String::from_utf8_lossy(&to_file(&w)).to_string();
+        let head_end = file.find("\nweights\n").unwrap();
+        let head: String = file[..head_end]
+            .lines()
+            .filter(|l| !l.starts_with("skip "))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let mut bytes = format!("{head}\nweights\n").into_bytes();
+        bytes.extend(to_bytes(&w[..WEIGHTS - W_SKIP]));
+        let back = from_file(&bytes).unwrap();
+        assert_eq!(&back[..WEIGHTS - W_SKIP], &w[..WEIGHTS - W_SKIP]);
+        assert!(back[WEIGHTS - W_SKIP..].iter().all(|&x| x == 0.0));
+    }
+
+    #[test]
+    fn the_ask_part_changes_nothing_when_nothing_is_asked() {
+        let w = weights(11);
+        let mut moved = w.clone();
+        for (x, on) in moved.iter_mut().zip(ask_part()) {
+            if on {
+                *x += 3.0;
+            }
+        }
+        let mut input = [0.0f32; INPUTS];
+        for (k, v) in input.iter_mut().enumerate() {
+            *v = (k as f32 * 0.61) % 1.0 - 0.5;
+        }
+        for v in &mut input[SKIP_FROM..SKIP_FROM + SKIP] {
+            *v = 0.0;
+        }
+        input[INPUTS - 1] = 1.0;
+        let (a, ma) = think(&w, &input, &[0.1; MEMORY], &[0.0; OUTPUTS]);
+        let (b, mb) = think(&moved, &input, &[0.1; MEMORY], &[0.0; OUTPUTS]);
+        assert_eq!((a, ma), (b, mb));
+        // Asked, the straight weights reach the choice.
+        input[SKIP_FROM] = 1.0;
+        let mut only = vec![0.0; WEIGHTS];
+        only[WEIGHTS - W_SKIP + (GO_COUNT + 6) * SKIP] = 50.0;
+        let (c, _) = think(&only, &input, &[0.0; MEMORY], &[0.0; OUTPUTS]);
+        assert_eq!(c.task, Task::Gather);
     }
 
     #[test]

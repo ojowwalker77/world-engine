@@ -142,7 +142,12 @@ pub const EASE_WEIGHT: f64 = 0.3;
 pub const PROVISIONS_KCAL: f32 = 6000.0;
 /// Weight in the score of answering an ask well all life long (a working day's worth of the
 /// asked work each day, see [`ASK_H_DAY`]): below a life's whole, so needs win when it counts.
-pub const ASK_WEIGHT: f64 = 0.4;
+pub const ASK_WEIGHT: f64 = 0.8;
+/// Share of its worth that asked work still in hand counts for while the ask stands: wood or
+/// food carried, half at the spot, a quarter from across the valley. Laying it down at the spot
+/// brings the rest; laying it down anywhere else, burning or eating it takes it back. So the
+/// pull of an ask reaches the first step of its work (fetching), not only the last.
+pub const CARRY_SHARE: f32 = 0.5;
 /// Hours of asked work a day that count as answering fully.
 pub const ASK_H_DAY: f64 = 6.0;
 /// What an hour of asked work brings: wood to the spot, kg; food to the spot, kcal.
@@ -210,6 +215,8 @@ pub struct Start {
     pub store_kcal: f32,
     /// Food each person carries, kcal.
     pub provisions_kcal: f32,
+    /// Dead wood each person carries, kg.
+    pub wood_kg: f32,
     /// People come in worn by whatever came before: each drawn somewhere between fresh and
     /// hungry, thirsty, thin and tired.
     pub worn: bool,
@@ -222,6 +229,7 @@ impl Default for Start {
             pile_kg: 0.0,
             store_kcal: 0.0,
             provisions_kcal: PROVISIONS_KCAL,
+            wood_kg: 0.0,
             worn: false,
         }
     }
@@ -237,7 +245,7 @@ pub enum Ask {
     Sow,
 }
 
-pub const ASK_LIST: [Ask; mind::ASK - 1] = [Ask::Wood, Ask::Food, Ask::Build, Ask::Sow];
+pub const ASK_LIST: [Ask; mind::ASK_KINDS] = [Ask::Wood, Ask::Food, Ask::Build, Ask::Sow];
 
 impl Ask {
     pub fn name(self) -> &'static str {
@@ -320,7 +328,12 @@ pub fn everyday(base: &Setup, v: &Valley, seed: u64) -> Setup {
         },
         provisions_kcal: PROVISIONS_KCAL * r.unit_f32(),
         worn: r.unit_f32() < 0.7,
+        wood_kg: 0.0,
     };
+    // Some lives begin with wood in hand, picked up on the way.
+    if r.unit_f32() < 0.4 {
+        s.start.wood_kg = 5.0 + 25.0 * r.unit_f32();
+    }
     s.asks = if r.unit_f32() < 0.5 {
         Asks::None
     } else {
@@ -633,6 +646,11 @@ pub struct Settler {
     pub ease: f64,
     /// Hours' worth of asked work it did.
     pub answered: f64,
+    /// The ask it last sensed and what its asked work in hand was worth then (see
+    /// [`CARRY_SHARE`]): only changes under one ask count.
+    pub in_hand: Option<((Ask, usize), f32)>,
+    /// Hours' worth of asked work in hand gained or lost while asks stood.
+    pub carried: f64,
     /// Food stored in its body when the run began, kcal.
     pub stored0: f32,
 }
@@ -683,6 +701,8 @@ pub struct Outcome {
     /// Person-hours' worth of asked work done, and person-days something was asked.
     pub answered_h: f64,
     pub asked_days: f64,
+    /// Person-hours spent answering the ask (walking to it not counted).
+    pub answering_h: f64,
 }
 
 impl Outcome {
@@ -737,11 +757,13 @@ fn band(setup: &Setup, valley: &Valley, d: Driver, seed: u64) -> Vec<Settler> {
                 mind: Mind::from_core(&weights),
                 cell: valley.landing,
                 food_kcal: setup.start.provisions_kcal,
-                wood_kg: 0.0,
+                wood_kg: setup.start.wood_kg,
                 born: 0,
                 died_day: None,
                 ease: 0.0,
                 answered: 0.0,
+                in_hand: None,
+                carried: 0.0,
                 stored0,
             }
         })
@@ -1021,6 +1043,7 @@ pub fn live_watched(
             let hour = s as f32 * setup.step_h;
             let h = hour as usize;
             let light = mind::light_at(hour + setup.step_h / 2.0, day_h);
+
             if camp_dirty {
                 src.fire
                     .find(n, walk, |i| camp.burning[i] || camp.pile_kg[i] > 0.0);
@@ -1089,6 +1112,14 @@ pub fn live_watched(
                     },
                     Driver::Routine => routine(&people[k], k, &input, light, day_of_year),
                 };
+                // Answering is done the way the asked work is done.
+                let answering = choice.task == Task::Answer;
+                let choice = if answering {
+                    let (go, task) = chore(ask, &people[k], &camp);
+                    Choice { go, task, ..choice }
+                } else {
+                    choice
+                };
                 // Walk.
                 let loaded = people[k].food_kcal / CARRIED_KCAL_KG + people[k].wood_kg > 15.0;
                 let snow = valley.snow_m[day_of_year as usize][here];
@@ -1117,6 +1148,38 @@ pub fn live_watched(
                 } else {
                     choice.go
                 };
+                // The ways to dead wood, berries and fish were found this morning: if one ends
+                // here and this spot has been used up since, head for the nearest good spot
+                // close by instead (or find the ways again, if none is close).
+                let wood_ok = |i: usize| stock.wood[i] * valley.cell_m2() > 10.0;
+                let berries_ok = |i: usize| berries_kg(valley, &stock, i, day_of_year) >= b_least;
+                let shore_ok = |i: usize| fish_reach_kg(valley, &stock, i, m) >= f_least;
+                let used_up: Option<&dyn Fn(usize) -> bool> = match go {
+                    Go::Wood if src.wood.steps[here] == 0 && !wood_ok(here) => Some(&wood_ok),
+                    Go::Berries if src.berries.steps[here] == 0 && !berries_ok(here) => {
+                        Some(&berries_ok)
+                    }
+                    Go::Shore if src.shore.steps[here] == 0 && !shore_ok(here) => Some(&shore_ok),
+                    _ => None,
+                };
+                let mut detour = None;
+                if let Some(ok) = used_up {
+                    detour = near(n, here, DETOUR_CELLS)
+                        .filter(|&j| j != here && walk[j] && ok(j))
+                        .min_by(|&a, &b| {
+                            cell_dist(n, here, a)
+                                .total_cmp(&cell_dist(n, here, b))
+                                .then(a.cmp(&b))
+                        });
+                    if detour.is_none() {
+                        let path = match go {
+                            Go::Wood => &mut src.wood,
+                            Go::Berries => &mut src.berries,
+                            _ => &mut src.shore,
+                        };
+                        path.find(n, walk, ok);
+                    }
+                }
                 let p = &mut people[k];
                 let paths = match go {
                     Go::Here => None,
@@ -1132,7 +1195,17 @@ pub fn live_watched(
                     Go::Asked => ask.map(|_| &asked_paths),
                 };
                 let mut cell = here;
-                if let Some(path) = paths {
+                if let Some(to) = detour {
+                    while moved < budget_cells && cell != to {
+                        match step_toward(n, walk, cell, to) {
+                            Some(c) => {
+                                cell = c;
+                                moved += 1;
+                            }
+                            None => break,
+                        }
+                    }
+                } else if let Some(path) = paths {
                     while moved < budget_cells && path.steps[cell] != FAR && path.steps[cell] > 0 {
                         cell = path.next[cell] as usize;
                         moved += 1;
@@ -1195,6 +1268,7 @@ pub fn live_watched(
                     day_of_year,
                     &mut out,
                 );
+
                 if let (Some((a, at)), Some(b)) = (ask, before) {
                     let near_enough = match a {
                         Ask::Sow => cell_dist(n, cell, at) <= PLOT_CELLS as f32,
@@ -1206,10 +1280,21 @@ pub fn live_watched(
                         out.answered_h += done;
                     }
                 }
+                let worth =
+                    ask.map(|(a, at)| ((a, at), in_hand_worth(p, a, asked_paths.steps[cell], n)));
+                if let (Some((now, w)), Some((then, w0))) = (worth, p.in_hand) {
+                    if now == then {
+                        p.carried += (w - w0) as f64;
+                    }
+                }
+                p.in_hand = worth;
                 let ex = exposure(valley, &camp, today, cell, hour, act.lying());
                 p.body
                     .live(&p.build, &dress(&ex, act, p.body.core_c), act, task_h);
                 out.task_h[choice.task as usize] += task_h as f64;
+                if answering {
+                    out.answering_h += task_h as f64;
+                }
                 if let Some(x) = did[k].as_mut() {
                     x.act = act;
                 }
@@ -1288,7 +1373,10 @@ pub fn live_watched(
         // each day, felt more by the diligent.
         if setup.asks != Asks::None {
             let pull = 0.75 + 0.25 * p.temperament[DILIGENCE] as f64;
-            let share = (p.answered / (setup.days as f64 * ASK_H_DAY)).clamp(0.0, 1.0);
+            // Below nought too: eating or burning what was asked for, or taking it back from
+            // the spot, is felt.
+            let share =
+                ((p.answered + p.carried) / (setup.days as f64 * ASK_H_DAY)).clamp(-1.0, 1.0);
             score += ASK_WEIGHT * pull * share;
         }
         if p.body.dead.is_none() {
@@ -1317,7 +1405,7 @@ fn task_place(
     day: u32,
 ) -> Go {
     let here = match task {
-        Task::Sleep | Task::Rest | Task::Build | Task::Drop => true,
+        Task::Sleep | Task::Rest | Task::Build | Task::Drop | Task::Answer => true,
         Task::Eat => p.food_kcal > 0.0 || camp.store[i] > 0.0,
         Task::Drink => v.drink[m][i],
         Task::Pick => berries_kg(v, stock, i, day) > 0.0,
@@ -1342,6 +1430,36 @@ fn task_place(
     }
 }
 
+/// Wood or food in hand that is worth carrying to the asked spot, kg and kcal.
+const CHORE_WOOD_KG: f32 = 20.0;
+const CHORE_FOOD_KCAL: f32 = 4000.0;
+
+/// How the asked work is done, for a person who chose to answer: where to head and what to do
+/// there. Bring wood: gather dead wood until the arms are full, carry it to the spot, lay it
+/// down. Build: the same, and once the spot has the wood, work on the roof there. Bring food:
+/// fish until carrying enough, then lay it in at the spot. Sow: work the ground at the spot.
+/// With nothing asked, rest.
+fn chore(ask: Option<(Ask, usize)>, p: &Settler, camp: &Camp) -> (Go, Task) {
+    let Some((a, at)) = ask else {
+        return (Go::Here, Task::Rest);
+    };
+    let room = (CARRY_KG - p.food_kcal / CARRIED_KCAL_KG - p.wood_kg).max(0.0);
+    let wood_full = p.wood_kg >= CHORE_WOOD_KG || (p.wood_kg > 0.0 && room < 2.0);
+    match a {
+        Ask::Wood if wood_full => (Go::Asked, Task::Drop),
+        Ask::Build if camp.roof_wood[at] >= ROOF_WOOD_KG || wood_full => (Go::Asked, Task::Build),
+        Ask::Wood | Ask::Build => (Go::Here, Task::Gather),
+        Ask::Food if p.food_kcal >= CHORE_FOOD_KCAL || (p.food_kcal > 0.0 && room < 2.0) => {
+            (Go::Asked, Task::Drop)
+        }
+        Ask::Food => (Go::Here, Task::Fish),
+        Ask::Sow => (Go::Asked, Task::Farm),
+    }
+}
+
+/// How far around a used-up spot a person looks for the next one, cells.
+const DETOUR_CELLS: i32 = 6;
+
 /// Where diligence sits in the temperament.
 const DILIGENCE: usize = 3;
 
@@ -1355,6 +1473,23 @@ fn asked_work(v: &Valley, camp: &Camp, out: &Outcome, a: Ask, at: usize) -> f32 
         Ask::Build => camp.roof_wood[at] / ASK_WOOD_KG_H + camp.roof_work[at],
         Ask::Sow => out.sown_m2 as f32 / v.cell_m2() * SOW_H_CELL,
     }
+}
+
+/// What the asked work a person carries is worth while ask `a` stands, in hours' worth: wood for
+/// wood or a roof, food for food, a share of it by how near the spot is (`steps` away on the
+/// ask's paths, `n` cells across the valley). See [`CARRY_SHARE`].
+fn in_hand_worth(p: &Settler, a: Ask, steps: u16, n: usize) -> f32 {
+    let held = match a {
+        Ask::Wood | Ask::Build => p.wood_kg / ASK_WOOD_KG_H,
+        Ask::Food => p.food_kcal / ASK_FOOD_KCAL_H,
+        Ask::Sow => 0.0,
+    };
+    let far = if steps == FAR {
+        1.0
+    } else {
+        (steps as f32 / n as f32).min(1.0)
+    };
+    held * CARRY_SHARE * (1.0 - 0.5 * far)
 }
 
 fn cell_dist(n: usize, a: usize, b: usize) -> f32 {
@@ -1455,7 +1590,7 @@ fn do_task(
     let room = (CARRY_KG - p.food_kcal / CARRIED_KCAL_KG - p.wood_kg).max(0.0);
     match task {
         Task::Sleep => Act::Sleep,
-        Task::Rest => Act::Lie,
+        Task::Rest | Task::Answer => Act::Lie,
         Task::Eat => {
             let want = MEAL_KCAL * h / 0.25;
             let from_hand = want.min(p.food_kcal);
@@ -1753,6 +1888,11 @@ fn senses(
             0.0
         });
     }
+    put(match ask {
+        Some((Ask::Wood | Ask::Build, _)) => p.wood_kg / CARRY_KG,
+        Some((Ask::Food, _)) => p.food_kcal / 5000.0,
+        _ => 0.0,
+    });
     put(match ask {
         Some((_, path)) if path.steps[i] != FAR => (path.steps[i] as f32 / n as f32).min(1.0),
         _ => 1.0,

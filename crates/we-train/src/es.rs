@@ -23,6 +23,8 @@ pub struct Es {
     /// Pairs of tries per generation.
     pub pairs: usize,
     pub decay: f32,
+    /// The weights tried and moved, if not all: the rest stay as they are.
+    pub mask: Option<Vec<bool>>,
     m: Vec<f32>,
     v: Vec<f32>,
     t: i32,
@@ -45,15 +47,24 @@ impl Es {
             lr,
             pairs,
             decay: 0.005,
+            mask: None,
             m: vec![0.0; d],
             v: vec![0.0; d],
             t: 0,
         }
     }
 
-    fn noise(seed: u64, d: usize) -> Vec<f32> {
+    fn noise(&self, seed: u64, d: usize) -> Vec<f32> {
         let mut r = Rng::new(seed);
-        (0..d).map(|_| r.normal()).collect()
+        let mut eps: Vec<f32> = (0..d).map(|_| r.normal()).collect();
+        if let Some(mask) = &self.mask {
+            for (e, &on) in eps.iter_mut().zip(mask) {
+                if !on {
+                    *e = 0.0;
+                }
+            }
+        }
+        eps
     }
 
     /// One generation. `score(weights, gen)` lives a set of lives with those weights and
@@ -64,7 +75,7 @@ impl Es {
         let tries: Vec<(f64, f64)> = seeds
             .par_iter()
             .map(|&s| {
-                let eps = Self::noise(s, d);
+                let eps = self.noise(s, d);
                 let mut w = self.theta.clone();
                 for (wj, e) in w.iter_mut().zip(&eps) {
                     *wj += self.sigma * e;
@@ -95,7 +106,7 @@ impl Es {
             if w == 0.0 {
                 continue;
             }
-            let eps = Self::noise(s, d);
+            let eps = self.noise(s, d);
             for (g, e) in grad.iter_mut().zip(&eps) {
                 *g += w * e;
             }
@@ -106,6 +117,9 @@ impl Es {
         let c1 = 1.0 - b1.powi(self.t);
         let c2 = 1.0 - b2.powi(self.t);
         for (j, gj) in grad.iter().enumerate() {
+            if self.mask.as_ref().is_some_and(|m| !m[j]) {
+                continue;
+            }
             let g = gj * scale - self.decay * self.theta[j];
             self.m[j] = b1 * self.m[j] + (1.0 - b1) * g;
             self.v[j] = b2 * self.v[j] + (1.0 - b2) * g * g;
