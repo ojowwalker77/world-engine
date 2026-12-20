@@ -13,8 +13,9 @@
 //!
 //! Each kind has its own brain (`DIR/<kind>.bin`, from `DIR/herd_prey.bin` when it has none),
 //! and all three train together: every try changes all three, and each kind's change is judged
-//! by its own animals' score. An animal scores the days it lived on the land, each day it had
-//! left counted at `--leave` if it walked off, and up to a day for the food and water it
+//! by its own animals' score. An animal scores each day it lived on the land, half for being
+//! alive and half for how fed and watered it was; each day it had left counts at `--leave`
+//! times how full it was if it walked off; and up to a day more for the food and water it
 //! carries at the end. Nothing scores where it went or what it did.
 
 use std::collections::HashMap;
@@ -29,7 +30,7 @@ use we_train::{Rng, mix};
 use we_world::land::{LandConfig, LandPlugin};
 use we_world::life::animals::brain::{self, WEIGHTS};
 use we_world::life::animals::minds::Minds;
-use we_world::life::animals::{AnimalBias, AnimalEvent, Animals, AnimalsPlugin, Species};
+use we_world::life::animals::{Animal, AnimalBias, AnimalEvent, Animals, AnimalsPlugin, Species};
 use we_world::life::plants::{PlantsConfig, PlantsPlugin};
 use we_world::weather::WeatherPlugin;
 
@@ -153,7 +154,8 @@ fn life(a: &Args, seed: u64, brains: &[Vec<f32>]) -> [Tally; 3] {
     let hours = a.days as u64 * 24;
     let mut t = [Tally::default(); 3];
     let slot = |s: Species| KINDS.iter().position(|&k| k == s);
-    let mut last: HashMap<u32, (usize, f32, f32)> = HashMap::new();
+    // Per animal on the land last hour: its kind, where it stood and how full it was.
+    let mut last: HashMap<u32, (usize, f32, f32, f64)> = HashMap::new();
     let mut seen_events = 0usize;
     for h in 0..hours {
         sim.run(1);
@@ -183,29 +185,37 @@ fn life(a: &Args, seed: u64, brains: &[Vec<f32>]) -> [Tally; 3] {
             }
         }
         seen_events = an.events.len();
-        let mut now: HashMap<u32, (usize, f32, f32)> = HashMap::with_capacity(last.len());
+        let mut now: HashMap<u32, (usize, f32, f32, f64)> = HashMap::with_capacity(last.len());
         for x in &an.list {
             let Some(k) = slot(x.species) else { continue };
-            if let Some(&(_, px, py)) = last.get(&x.id) {
+            let full = fullness(x);
+            if let Some(&(_, px, py, _)) = last.get(&x.id) {
                 t[k].metres += (((x.x - px).powi(2) + (x.y - py).powi(2)) as f64).sqrt();
             } else {
                 t[k].animals += 1;
             }
             t[k].hours += 1.0;
-            t[k].score += 1.0 / 24.0;
-            now.insert(x.id, (k, x.x, x.y));
+            // A day lived counts half for being alive and half for being fed and watered.
+            t[k].score += (0.5 + 0.5 * full) / 24.0;
+            now.insert(x.id, (k, x.x, x.y, full));
         }
         // Those gone this hour went off the land or died; the counts say how many of each.
         let rest = (hours - h - 1) as f64 / 24.0;
+        // Each day left to one that walked off counts at `leave`, times how full it went.
         for k in 0..3 {
-            let gone = last
+            let mut gone: Vec<f64> = last
                 .iter()
                 .filter(|(id, v)| v.0 == k && !now.contains_key(id))
-                .count() as u32;
-            let off = left[k].min(gone);
+                .map(|(_, v)| v.3)
+                .collect();
+            let off = left[k].min(gone.len() as u32);
+            // Which of the gone walked off is not told apart from who died: count the fullest.
+            gone.sort_by(|x, y| y.total_cmp(x));
             t[k].left += off;
             t[k].died += died[k];
-            t[k].score += a.leave * rest * off as f64;
+            for f in gone.iter().take(off as usize) {
+                t[k].score += a.leave * rest * f;
+            }
         }
         last = now;
     }
@@ -213,12 +223,16 @@ fn life(a: &Args, seed: u64, brains: &[Vec<f32>]) -> [Tally; 3] {
     let an = sim.world().resource::<Animals>();
     for x in &an.list {
         if let Some(k) = slot(x.species) {
-            let tr = x.traits();
-            let stores = x.condition() + (x.water / tr.dies_dry_days as f32).clamp(0.0, 1.0);
-            t[k].score += 0.5 * stores as f64;
+            t[k].score += fullness(x);
         }
     }
     t
+}
+
+/// How full an animal is, 0 to 1: half its body condition, half its water.
+fn fullness(x: &Animal) -> f64 {
+    let tr = x.traits();
+    (0.5 * x.condition() + 0.5 * (x.water / tr.dies_dry_days as f32).clamp(0.0, 1.0)) as f64
 }
 
 fn main() -> ExitCode {
