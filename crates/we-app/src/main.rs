@@ -7,7 +7,10 @@
 //! world --hour 9 --heading 3 --shot out.png  morning light, seen from another side
 //! world --plain --shot out.png       the flat debug look (wgpu) instead
 //! world --no-animals --shot out.png  the land and plants alone, with nothing grazing them
-//! world --zoom 8 --follow --shot out.png  close in on the busiest group of animals
+//! world --zoom 8 --follow --shot out.png  close in on the people, or the busiest group of animals
+//! world --people-fixture --follow --zoom 8 --shot out.png  a made-up band of settlers, only to
+//!                                    review how people are drawn (works with --clip too)
+//! world --people-lineup --follow --zoom 20 --shot out.png  every pose of every body, in rows
 //! world --panel state.txt --shot out.png    lay the player's panel over the still
 //! world --sandbox --days 140 --hour 6 --size 640x360 --frames 12 --clip shots --every 3 --hours 24
 //!                                    a still every 3 game hours for a day, as the window runs
@@ -39,6 +42,8 @@ mod mesh;
 #[cfg(target_os = "macos")]
 mod overlay_mac;
 mod panel;
+mod people_figures;
+mod people_fixture;
 #[cfg(any(target_os = "macos", target_os = "windows", test))]
 mod pick;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -69,6 +74,8 @@ struct Args {
     speed: u32,
     /// Lay the panel over the still, showing the state written in this file.
     panel: Option<PathBuf>,
+    people_fixture: bool,
+    people_lineup: bool,
 }
 
 fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
@@ -88,6 +95,8 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
         hours: 24.0,
         speed: 1,
         panel: None,
+        people_fixture: false,
+        people_lineup: false,
     };
     while let Some(arg) = it.next() {
         let mut value = |name: &str| it.next().ok_or(format!("{name} needs a value"));
@@ -145,6 +154,8 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
             "--clip" => a.clip = Some(PathBuf::from(value("--clip")?)),
             "--plain" => a.plain = true,
             "--follow" => a.follow = true,
+            "--people-fixture" => a.people_fixture = true,
+            "--people-lineup" => a.people_lineup = true,
             "--panel" => a.panel = Some(PathBuf::from(value("--panel")?)),
             "--shot" => a.shot = Some(PathBuf::from(value("--shot")?)),
             "--sandbox" => a.world.sandbox = true,
@@ -157,7 +168,7 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
             }
             "-h" | "--help" => {
                 return Err(
-                    "world [--seed N] [--land CELLS] [--sandbox] [--no-animals] [--days N] [--size WxH] [--zoom X] [--hour H] [--heading 0-7] [--frames N] [--plain] [--follow] [--panel state.txt] [--shot out.png] [--clip DIR [--every HOURS] [--hours HOURS] [--speed 1|4|16]]"
+                    "world [--seed N] [--land CELLS] [--sandbox] [--no-animals] [--days N] [--size WxH] [--zoom X] [--hour H] [--heading 0-7] [--frames N] [--plain] [--follow] [--people-fixture] [--people-lineup] [--panel state.txt] [--shot out.png] [--clip DIR [--every HOURS] [--hours HOURS] [--speed 1|4|16]]"
                         .into(),
                 );
             }
@@ -211,6 +222,17 @@ fn shot(args: &Args) -> iso::Shot {
     }
 }
 
+/// The made-up people asked for, if any: they fill each day the sim's own people do not.
+fn fill(args: &Args) -> Option<live::Fill> {
+    if args.people_lineup {
+        Some(people_fixture::lineup)
+    } else if args.people_fixture {
+        Some(people_fixture::band)
+    } else {
+        None
+    }
+}
+
 fn run(args: Args) -> Result<(), String> {
     if let Some(dir) = &args.clip {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -219,6 +241,7 @@ fn run(args: Args) -> Result<(), String> {
         let state = panel_state(&args, 0)?;
         return live::clip(
             args.world,
+            fill(&args),
             &shot,
             args.every,
             args.hours,
@@ -247,11 +270,15 @@ fn run(args: Args) -> Result<(), String> {
     // The window runs the world as it goes.
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     if !args.plain && args.shot.is_none() {
-        let live = live::Live::start(args.world, args.hour, None)?;
+        let live = live::Live::start(args.world, args.hour, None, fill(&args))?;
         return iso_window::run(live, shot(&args));
     }
     let t = std::time::Instant::now();
-    let grown = world::grow(args.world);
+    let mut grown = world::grow(args.world);
+    if let Some(fill) = fill(&args) {
+        let made_up = fill(&grown.scene, &grown.day);
+        grown.day.people = Some(std::sync::Arc::new(made_up));
+    }
     let use_iso = !args.plain
         && (args.shot.is_some() || cfg!(any(target_os = "macos", target_os = "windows")));
     // What the sim grew, in stems per hectare: the drawing places exactly these.

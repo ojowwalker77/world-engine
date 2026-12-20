@@ -8,6 +8,7 @@ use we_world::life::plants::Layer;
 
 use crate::figures;
 use crate::look::{self, SoilPaint, TURF_DRYNESS};
+use crate::people_figures;
 use crate::world::Grown;
 
 /// How to look at the land.
@@ -233,24 +234,32 @@ pub fn numbers(view: &look::View, id: impl Fn(Model) -> Option<u32>) -> (Vec<u32
     )
 }
 
-/// The middle of the busiest group of animals: the animal with the most others near it, and
+/// The middle of the busiest group on the land: the one with the most others near it, and
 /// those others.
-pub fn busiest(animals: &[figures::Placed]) -> Option<[f64; 3]> {
-    animals
+pub fn busiest(spots: &[[f32; 3]]) -> Option<[f64; 3]> {
+    spots
         .iter()
         .map(|a| {
-            let near: Vec<_> = animals
+            let near: Vec<_> = spots
                 .iter()
-                .filter(|b| (a.x - b.x).hypot(a.z - b.z) < 15.0)
+                .filter(|b| (a[0] - b[0]).hypot(a[2] - b[2]) < 15.0)
                 .collect();
             let k = near.len() as f64;
-            let mean = |f: &dyn Fn(&figures::Placed) -> f32| {
-                near.iter().map(|b| f(b) as f64).sum::<f64>() / k
-            };
-            (near.len(), [mean(&|b| b.x), mean(&|b| b.y), mean(&|b| b.z)])
+            let mean = |i: usize| near.iter().map(|b| b[i] as f64).sum::<f64>() / k;
+            (near.len(), [mean(0), mean(1), mean(2)])
         })
         .max_by_key(|(n, _)| *n)
         .map(|(_, c)| c)
+}
+
+/// Where to look for the busiest group: the people if there are any on the land, else the
+/// animals.
+pub fn spots(people: &[people_figures::Person], animals: &[figures::Placed]) -> Vec<[f32; 3]> {
+    if people.is_empty() {
+        animals.iter().map(|a| [a.x, a.y, a.z]).collect()
+    } else {
+        people.iter().map(|p| [p.x, p.y, p.z]).collect()
+    }
 }
 
 /// Where the camera looks from at first: the whole land at zoom 1, or the busiest animals.
@@ -360,16 +369,20 @@ pub unsafe fn open(
         (),
     );
 
-    // The animals on the land at this hour.
-    let hour = (shot.hour.floor() as i64).clamp(0, 23) as u8;
-    let animals = figures::onto(
-        &figures::place(&grown.scene, &grown.day, hour),
-        &view.ground,
+    // The people, their camp and the animals on the land at this hour, and the camp's fires.
+    let land = people_figures::on_land(&grown.scene, &grown.day, shot.hour, &view.ground);
+    engine.set_figures(Some(land.figures)).map_err(err)?;
+    engine.set_lights(land.folk.fires, land.folk.lamps);
+    timed(
+        &format!(
+            "{} people, {} camp things, {} animals set down",
+            land.folk.people.len(),
+            land.folk.camp.len(),
+            land.animals.len()
+        ),
+        start,
+        (),
     );
-    engine
-        .set_figures(Some(figures::figures(&animals)))
-        .map_err(err)?;
-    timed(&format!("{} animals set down", animals.len()), start, ());
 
     let (sun_elevation, sun_azimuth) =
         look::sun(grown.scene.latitude as f64, grown.day.day, shot.hour);
@@ -380,7 +393,7 @@ pub unsafe fn open(
         sun_elevation.to_degrees(),
         sun_azimuth.to_degrees()
     );
-    let busiest = busiest(&animals);
+    let busiest = busiest(&spots(&land.folk.people, &land.animals));
     let camera = camera_at(view.centre, view.span, shot, busiest);
     let camera = engine.snap(&camera);
     Ok(Scene {
@@ -391,7 +404,7 @@ pub unsafe fn open(
             time: 0.0,
             sun_elevation,
             sun_azimuth,
-            // Following animals, the crowns over them open up so they can be seen.
+            // Following someone, the crowns over them open up so they can be seen.
             opening: busiest.filter(|_| shot.follow).map(|c| Opening {
                 feet: [c[0] as f32, c[1] as f32, c[2] as f32],
                 radius: 9.0,
@@ -428,5 +441,16 @@ pub fn still(grown: &Grown, shot: &Shot) -> Result<Vec<u8>, String> {
         gpu[gpu.len() / 2],
         gpu[gpu.len() - 1]
     );
+    // The figure pass and the step that draws figures into the picture, last frame.
+    let steps: Vec<String> = s
+        .engine
+        .timings()
+        .into_iter()
+        .filter(|(name, _)| name == "crowd" || name == "present")
+        .map(|(name, ms)| format!("{name} {ms:.2} ms"))
+        .collect();
+    if !steps.is_empty() {
+        eprintln!("last frame: {}", steps.join(", "));
+    }
     Ok(rgba)
 }

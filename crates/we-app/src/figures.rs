@@ -45,7 +45,7 @@ pub struct Form {
 }
 
 /// sRGB 0..255 to the linear albedo the renderer wants.
-fn lin(r: u8, g: u8, b: u8) -> [f32; 3] {
+pub(crate) fn lin(r: u8, g: u8, b: u8) -> [f32; 3] {
     [r, g, b].map(|c| {
         let c = c as f32 / 255.0;
         if c <= 0.04045 {
@@ -199,13 +199,13 @@ fn winter_coat(month: u32) -> bool {
     month <= 3 || month >= 10
 }
 
-type M3 = [[f32; 3]; 3];
+pub(crate) type M3 = [[f32; 3]; 3];
 
-fn mul(a: &M3, v: [f32; 3]) -> [f32; 3] {
+pub(crate) fn mul(a: &M3, v: [f32; 3]) -> [f32; 3] {
     [0, 1, 2].map(|r| a[r][0] * v[0] + a[r][1] * v[1] + a[r][2] * v[2])
 }
 
-fn mm(a: &M3, b: &M3) -> M3 {
+pub(crate) fn mm(a: &M3, b: &M3) -> M3 {
     let mut o = [[0.0; 3]; 3];
     for r in 0..3 {
         for c in 0..3 {
@@ -216,44 +216,44 @@ fn mm(a: &M3, b: &M3) -> M3 {
 }
 
 /// Turn in the x-y plane: +x towards +y (nose up).
-fn pitch(a: f32) -> M3 {
+pub(crate) fn pitch(a: f32) -> M3 {
     let (s, c) = a.sin_cos();
     [[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]]
 }
 
 /// Turn about the up axis: +x towards +z.
-fn yaw(a: f32) -> M3 {
+pub(crate) fn yaw(a: f32) -> M3 {
     let (s, c) = a.sin_cos();
     [[c, 0.0, -s], [0.0, 1.0, 0.0], [s, 0.0, c]]
 }
 
 /// Turn about the long axis: +y towards +z.
-fn roll(a: f32) -> M3 {
+pub(crate) fn roll(a: f32) -> M3 {
     let (s, c) = a.sin_cos();
     [[1.0, 0.0, 0.0], [0.0, c, -s], [0.0, s, c]]
 }
 
-fn add(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+pub(crate) fn add(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
     [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
 }
 
-fn scale(a: [f32; 3], k: f32) -> [f32; 3] {
+pub(crate) fn scale(a: [f32; 3], k: f32) -> [f32; 3] {
     a.map(|v| v * k)
 }
 
-fn norm(a: [f32; 3]) -> [f32; 3] {
+pub(crate) fn norm(a: [f32; 3]) -> [f32; 3] {
     let l = (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt().max(1e-9);
     scale(a, 1.0 / l)
 }
 
 /// Builds one part's triangles.
-struct Kit<'a> {
-    out: &'a mut Figures,
-    part: u32,
+pub(crate) struct Kit<'a> {
+    pub out: &'a mut Figures,
+    pub part: u32,
 }
 
 impl Kit<'_> {
-    fn vertex(&mut self, p: [f32; 3], n: [f32; 3], colour: [f32; 3], dyed: bool) -> u32 {
+    pub(crate) fn vertex(&mut self, p: [f32; 3], n: [f32; 3], colour: [f32; 3], dyed: bool) -> u32 {
         self.out.vertices.push(FigureVertex {
             position: p,
             normal: norm(n),
@@ -268,7 +268,14 @@ impl Kit<'_> {
     }
 
     /// A rounded lump: an ellipsoid with half-widths `r` along its own axes, turned by `rot`.
-    fn blob(&mut self, at: [f32; 3], r: [f32; 3], rot: M3, colour: [f32; 3], dyed: bool) {
+    pub(crate) fn blob(
+        &mut self,
+        at: [f32; 3],
+        r: [f32; 3],
+        rot: M3,
+        colour: [f32; 3],
+        dyed: bool,
+    ) {
         const SEG: usize = 10;
         const RINGS: usize = 6;
         let first = self.out.vertices.len() as u32;
@@ -294,7 +301,15 @@ impl Kit<'_> {
     }
 
     /// A limb from `a` to `b`, `ra` thick at `a` and `rb` at `b`, rounded at both ends.
-    fn limb(&mut self, a: [f32; 3], b: [f32; 3], ra: f32, rb: f32, colour: [f32; 3], dyed: bool) {
+    pub(crate) fn limb(
+        &mut self,
+        a: [f32; 3],
+        b: [f32; 3],
+        ra: f32,
+        rb: f32,
+        colour: [f32; 3],
+        dyed: bool,
+    ) {
         const SIDES: usize = 7;
         let d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
         let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt().max(1e-6);
@@ -624,7 +639,7 @@ pub struct Placed {
     pub height: f32,
 }
 
-fn hash(mut h: u64) -> u64 {
+pub(crate) fn hash(mut h: u64) -> u64 {
     h ^= h >> 33;
     h = h.wrapping_mul(0xff51afd7ed558ccd);
     h ^= h >> 33;
