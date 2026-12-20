@@ -258,6 +258,33 @@ fn ground_at(scene: &Scene, x: f32, z: f32) -> f32 {
     top + (bot - top) * tz
 }
 
+/// Each cell's ground colour on the day, sRGB 0..255 before lighting: soil, the ground layer's
+/// plants, heather and bilberry, and snow. `snow` is the day's snow per cell.
+pub fn day_colours(scene: &Scene, day: &Day, frame: &[u8], snow: &[u8]) -> Vec<[f32; 3]> {
+    let heath = low_shrub_cover(scene, day);
+    let tints = ground_tints(scene, day, frame);
+    (0..scene.size * scene.size)
+        .map(|i| {
+            let tint = tints.as_ref().map(|t| t[i]);
+            let c = ground_colour(scene, frame, snow.get(i).copied().unwrap_or(0), i, tint);
+            mix(c, [138.0, 86.0, 112.0], heath[i] as f32 / 255.0 * 0.55)
+        })
+        .collect()
+}
+
+/// How much of each cell the tree canopy covers, 0..1.
+pub fn canopy_cover(scene: &Scene, day: &Day) -> Vec<f32> {
+    let cells = scene.size * scene.size;
+    let mut out = vec![0f32; cells];
+    let Some(p) = &day.plants else { return out };
+    for kind in Layer::Canopy.kinds() {
+        for (o, v) in out.iter_mut().zip(p.cover[*kind as usize].iter()) {
+            *o = (*o + v as f32 / 255.0).min(1.0);
+        }
+    }
+    out
+}
+
 /// Build the triangles for one day.
 pub fn build(scene: &Scene, day: &Day) -> Mesh {
     let n = scene.size;
