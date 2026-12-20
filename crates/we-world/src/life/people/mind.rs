@@ -4,8 +4,8 @@
 //! Nothing in here knows what is good for a person. The net reads a fixed list of numbers
 //! ([`INPUTS`]: how its body feels and what it carries, what is on the ground where it stands,
 //! how far it is to the nearest water, berries, fishing shore, dead wood, fire, shelter, store,
-//! field and other person, the light, the season, the weather, the people around it, and its own
-//! temperament) and gives back a choice ([`Choice`]): one place to head for ([`Go`]) and one
+//! field and other person, the light, the season, the weather, the people around it, its own
+//! temperament, and what the band has been asked to do and where) and gives back a choice ([`Choice`]): one place to head for ([`Go`]) and one
 //! thing to do once there ([`Task`]). What those choices are worth is found only by living with
 //! them: the weights come from training runs where the people who stay alive pass theirs on.
 //!
@@ -13,8 +13,12 @@
 //! valley. Choosing a place, not a heading, keeps the steps that long; how to get there is the
 //! body's (it takes the shortest way over walkable ground).
 //!
+//! An ask is only something a person senses, like the weather: what was asked (bring wood,
+//! bring food, build a roof, sow) and how far away the asked spot is, which they can head for.
+//! Whether they answer it, or go and eat, or warm themselves first, is the brain's choice.
+//!
 //! Shape: inputs and the carried memory feed one layer of [`HIDDEN`] units; the hidden layer
-//! feeds the outputs and the next step's memory ([`MEMORY`] numbers). About 3,100 weights.
+//! feeds the outputs and the next step's memory ([`MEMORY`] numbers). About 3,300 weights.
 //! One brain per people: every person starts with their own copy of it, and their temperament
 //! (from their genes) is part of what it reads, so two people with one brain still choose
 //! differently.
@@ -40,16 +44,22 @@ pub const OTHERS: usize = 2;
 /// Temperament, from the genes: boldness, curiosity, sociability, diligence, empathy, temper,
 /// patience (`we_genes::traits`), each -1..1.
 pub const TEMPERAMENT: usize = 7;
+/// What the band has been asked to do, if anything: bring wood, bring food, build a roof or
+/// sow, each 0 or 1, and how far the asked spot is (1 = nothing asked, or no way there).
+pub const ASK: usize = 5;
 /// Everything the senses give, before memory.
-pub const INPUTS: usize = BODY + HERE + PLACES * PER_PLACE + TIME + WEATHER + OTHERS + TEMPERAMENT;
+pub const INPUTS: usize =
+    BODY + HERE + PLACES * PER_PLACE + TIME + WEATHER + OTHERS + TEMPERAMENT + ASK;
 /// Numbers a brain carries from one step to the next.
 pub const MEMORY: usize = 8;
 /// Units in the hidden layer.
 pub const HIDDEN: usize = 32;
 /// Things it can do.
 pub const TASKS: usize = 12;
-/// Outputs: a score per place (and staying), a score per task, and whether to hurry.
-pub const OUTPUTS: usize = 1 + PLACES + TASKS + 1;
+/// Where it can head: staying here, each place, or the spot it was asked to work at.
+pub const GO_COUNT: usize = 1 + PLACES + 1;
+/// Outputs: a score per place to head for, a score per task, and whether to hurry.
+pub const OUTPUTS: usize = GO_COUNT + TASKS + 1;
 
 const IN: usize = INPUTS + MEMORY;
 const W_IN: usize = IN * HIDDEN;
@@ -81,10 +91,12 @@ pub enum Go {
     Field,
     /// The nearest other person.
     Person,
+    /// The spot the band was asked to work at (stays here if nothing is asked).
+    Asked,
 }
 
 /// Places in output order.
-pub const GOES: [Go; 1 + PLACES] = [
+pub const GOES: [Go; GO_COUNT] = [
     Go::Here,
     Go::Water,
     Go::Berries,
@@ -95,6 +107,7 @@ pub const GOES: [Go; 1 + PLACES] = [
     Go::Store,
     Go::Field,
     Go::Person,
+    Go::Asked,
 ];
 
 /// What to do once there.
@@ -258,8 +271,8 @@ pub fn think(
     for (yo, w) in y.iter_mut().zip(whim) {
         *yo += w;
     }
-    let go = GOES[best(&y[..1 + PLACES])];
-    let task = TASK_LIST[best(&y[1 + PLACES..1 + PLACES + TASKS])];
+    let go = GOES[best(&y[..GO_COUNT])];
+    let task = TASK_LIST[best(&y[GO_COUNT..GO_COUNT + TASKS])];
     let c = Choice {
         go,
         task,
@@ -277,8 +290,14 @@ pub const WHIM: f32 = 0.5;
 
 /// A whim for each output from `unit`, a source of numbers in 0..1: even, between -[`WHIM`]
 /// and [`WHIM`].
-pub fn whim(mut unit: impl FnMut() -> f32) -> [f32; OUTPUTS] {
-    std::array::from_fn(|_| WHIM * (2.0 * unit() - 1.0))
+pub fn whim(unit: impl FnMut() -> f32) -> [f32; OUTPUTS] {
+    whim_of(WHIM, unit)
+}
+
+/// A whim up to `strength` either way: training uses stronger whims than life, so a brain
+/// tries what it would seldom choose and finds out what it is worth.
+pub fn whim_of(strength: f32, mut unit: impl FnMut() -> f32) -> [f32; OUTPUTS] {
+    std::array::from_fn(|_| strength * (2.0 * unit() - 1.0))
 }
 
 /// The name of each input, in the order the senses give them. A saved brain carries these, so
@@ -339,6 +358,11 @@ pub const INPUT_NAMES: [&str; INPUTS] = [
     "empathy",
     "temper",
     "patience",
+    "ask_wood",
+    "ask_food",
+    "ask_build",
+    "ask_sow",
+    "ask_far",
 ];
 
 /// The name of each output, then of each number of memory carried on.
@@ -353,6 +377,7 @@ pub const OUTPUT_NAMES: [&str; OUTPUTS + MEMORY] = [
     "go_store",
     "go_field",
     "go_person",
+    "go_asked",
     "sleep",
     "rest",
     "eat",

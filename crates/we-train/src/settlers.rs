@@ -18,8 +18,16 @@
 //! The numbers are game numbers: sensible, chosen so a valley this size can feed a band that
 //! works it well, not measured from a real lake or field.
 //!
-//! The score is only how well the band lived: days alive, condition at the end for those still
-//! alive, and children born. Nothing scores what they did or where they went.
+//! The score is how well the band lived: days alive, condition at the end for those still
+//! alive, and children born; and, for the band that was asked to do something, the work done
+//! toward the ask ([`Ask`]). That pull to answer is the one social drive: stronger in diligent
+//! people, weaker than staying alive, so hunger or cold can win over it.
+//!
+//! Brains train on short lives ([`everyday`]): a few days from any day of the year, with the
+//! camp in any state (a roof or not, wood laid or not, food stored or not), asked something or
+//! not. That teaches everyday competence: drinking, eating, fishing, picking berries, keeping
+//! warm, resting, and answering an ask. Nothing in training looks ahead to a winter; seeing a
+//! band through one is the asker's part (see [`Asks::Player`]).
 
 #![allow(clippy::needless_range_loop, clippy::collapsible_if)]
 
@@ -132,6 +140,26 @@ pub const BOAT_ROOF: f32 = 0.5;
 pub const EASE_WEIGHT: f64 = 0.3;
 /// Food each person carries off the boat: what is left from the crossing, a few days' worth.
 pub const PROVISIONS_KCAL: f32 = 6000.0;
+/// Weight in the score of answering an ask well all life long (a working day's worth of the
+/// asked work each day, see [`ASK_H_DAY`]): below a life's whole, so needs win when it counts.
+pub const ASK_WEIGHT: f64 = 0.4;
+/// Hours of asked work a day that count as answering fully.
+pub const ASK_H_DAY: f64 = 6.0;
+/// What an hour of asked work brings: wood to the spot, kg; food to the spot, kcal.
+pub const ASK_WOOD_KG_H: f32 = 10.0;
+pub const ASK_FOOD_KCAL_H: f32 = 1500.0;
+/// Whims in training lives: strong enough that a brain now and then does what it scores well
+/// below its pick, such as lighting the fire it never lights.
+pub const TRAIN_WHIM: f32 = 2.5;
+/// Share of training lives that land in the cold half of the year (days 280 to 90).
+pub const COLD_LIVES: f32 = 0.5;
+/// Days a training life lasts.
+pub const LIFE_DAYS: u32 = 10;
+/// Weight of the body's food balance in the score: food stored in the body at the end against
+/// the start, per day of a day's need ([`DAY_NEED_KCAL`]); only a loss counts. Living off the
+/// body's own stores is felt long before it kills, as hunger is.
+pub const BALANCE_WEIGHT: f64 = 1.0;
+pub const DAY_NEED_KCAL: f32 = 2000.0;
 /// Walking and running speed on bare ground, m/s, and loaded (over 15 kg).
 pub const WALK_MS: f32 = 1.25;
 pub const RUN_MS: f32 = 2.5;
@@ -152,6 +180,13 @@ pub struct Setup {
     pub days: u32,
     /// Hours a choice lasts.
     pub step_h: f32,
+    /// What the camp at the landing spot holds when the run begins.
+    pub start: Start,
+    /// What the band is asked to do.
+    pub asks: Asks,
+    /// How strong people's whims are (see [`mind::whim_of`]); training lives use
+    /// [`TRAIN_WHIM`].
+    pub whim: f32,
 }
 
 impl Default for Setup {
@@ -161,8 +196,152 @@ impl Default for Setup {
             landing_day: 140,
             days: YEAR_DAYS,
             step_h: 0.25,
+            start: Start::default(),
+            asks: Asks::None,
+            whim: mind::WHIM,
         }
     }
+}
+
+/// The camp at the landing spot when a run begins, and the food each person carries.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Start {
+    /// A whole roof stands there (the boat's sail gives half a roof anyway).
+    pub roof: bool,
+    /// Wood laid for a fire, kg.
+    pub pile_kg: f32,
+    /// Food stored, kcal.
+    pub store_kcal: f32,
+    /// Food each person carries, kcal.
+    pub provisions_kcal: f32,
+    /// People come in worn by whatever came before: each drawn somewhere between fresh and
+    /// hungry, thirsty, thin and tired.
+    pub worn: bool,
+}
+
+impl Default for Start {
+    fn default() -> Self {
+        Start {
+            roof: false,
+            pile_kg: 0.0,
+            store_kcal: 0.0,
+            provisions_kcal: PROVISIONS_KCAL,
+            worn: false,
+        }
+    }
+}
+
+/// What a band can be asked: bring wood to a spot, bring food to it, build a roof on it, or
+/// sow the ground around it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ask {
+    Wood,
+    Food,
+    Build,
+    Sow,
+}
+
+pub const ASK_LIST: [Ask; mind::ASK - 1] = [Ask::Wood, Ask::Food, Ask::Build, Ask::Sow];
+
+impl Ask {
+    pub fn name(self) -> &'static str {
+        match self {
+            Ask::Wood => "bring wood",
+            Ask::Food => "bring food",
+            Ask::Build => "build a roof",
+            Ask::Sow => "sow",
+        }
+    }
+}
+
+/// Who asks what.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Asks {
+    /// Nobody asks anything: the band is left to itself.
+    None,
+    /// One ask all run long, at `cell` (the landing spot if `None`).
+    Steady(Ask, Option<usize>),
+    /// A sensible asker who looks ahead to winter, each morning, at the landing spot: sow in
+    /// spring, then a roof, then wood and food laid in for the cold (see [`player_ask`]).
+    Player,
+}
+
+/// Wood and food the asker wants laid in at the camp before it stops asking, per person.
+pub const PLAYER_WOOD_KG: f32 = 3000.0;
+pub const PLAYER_FOOD_KCAL: f32 = 150_000.0;
+
+/// The asker's pick for today at the camp `at`: what a player looking ahead to winter would
+/// ask. Only the yardstick for what asks can do; nothing trains on it.
+/// `camp_sown`: cells' worth sown around the camp.
+pub fn player_ask(
+    camp_sown: f32,
+    roof: f32,
+    pile_kg: f32,
+    store_kcal: f32,
+    people: usize,
+    day: u32,
+) -> Option<Ask> {
+    let sowing = (SOW_DAYS[0]..SOW_DAYS[1]).contains(&day);
+    if sowing && camp_sown < 6.0 {
+        Some(Ask::Sow)
+    } else if roof < 1.0 {
+        Some(Ask::Build)
+    } else if pile_kg < PLAYER_WOOD_KG
+        && (day.is_multiple_of(2) || store_kcal >= PLAYER_FOOD_KCAL * people as f32)
+    {
+        Some(Ask::Wood)
+    } else if store_kcal < PLAYER_FOOD_KCAL * people as f32 {
+        Some(Ask::Food)
+    } else {
+        None
+    }
+}
+
+/// A training life: `base` (its `days` long, [`LIFE_DAYS`] usually) with a landing day
+/// anywhere in the year, the camp in a drawn state and maybe an ask, all drawn from `seed`.
+pub fn everyday(base: &Setup, v: &Valley, seed: u64) -> Setup {
+    let mut r = WorldRng::from_seed(seed ^ 0xE7E2_4DA7);
+    let mut s = base.clone();
+    s.whim = TRAIN_WHIM;
+    s.landing_day = if r.unit_f32() < COLD_LIVES {
+        (280 + (r.unit_f32() * 170.0) as u32) % YEAR_DAYS
+    } else {
+        ((r.unit_f32() * YEAR_DAYS as f32) as u32).min(YEAR_DAYS - 1)
+    };
+    let people = s.people as f32;
+    s.start = Start {
+        roof: r.unit_f32() < 0.5,
+        pile_kg: if r.unit_f32() < 0.5 {
+            10.0 + 70.0 * r.unit_f32()
+        } else {
+            0.0
+        },
+        store_kcal: if r.unit_f32() < 0.4 {
+            people * 10_000.0 * r.unit_f32()
+        } else {
+            0.0
+        },
+        provisions_kcal: PROVISIONS_KCAL * r.unit_f32(),
+        worn: r.unit_f32() < 0.7,
+    };
+    s.asks = if r.unit_f32() < 0.5 {
+        Asks::None
+    } else {
+        let mut ask = ASK_LIST[((r.unit_f32() * 4.0) as usize).min(3)];
+        let sowing = (SOW_DAYS[0]..SOW_DAYS[1]).contains(&s.landing_day);
+        if ask == Ask::Sow && !sowing {
+            ask = Ask::Wood;
+        }
+        let cell = if r.unit_f32() < 0.6 {
+            None
+        } else {
+            let m = v.days[s.landing_day as usize].month;
+            let spots: Vec<usize> = near(v.n, v.landing, 12).filter(|&j| v.walk[m][j]).collect();
+            Some(spots[((r.unit_f32() * spots.len() as f32) as usize).min(spots.len() - 1)])
+        };
+        Asks::Steady(ask, cell)
+    };
+    s
 }
 
 /// One recorded day.
@@ -453,6 +632,15 @@ pub struct Settler {
     pub died_day: Option<u32>,
     /// Sum over its steps alive of how well its body was kept: fed, watered, warm, rested.
     pub ease: f64,
+    /// Hours' worth of asked work it did.
+    pub answered: f64,
+    /// Food stored in its body when the run began, kcal.
+    pub stored0: f32,
+}
+
+/// Food a body holds, kcal: fat, the part of lean tissue it can burn, sugar, food in the gut.
+fn stored_kcal(b: &Body) -> f32 {
+    b.fat_kg * 7700.0 + b.lean_kg * 1100.0 + b.glycogen + b.gut_kcal
 }
 
 /// What came of a run.
@@ -493,6 +681,9 @@ pub struct Outcome {
     pub nn_n: u32,
     /// Mean condition at the end of those alive.
     pub condition: f64,
+    /// Person-hours' worth of asked work done, and person-days something was asked.
+    pub answered_h: f64,
+    pub asked_days: f64,
 }
 
 impl Outcome {
@@ -525,23 +716,34 @@ fn band(setup: &Setup, valley: &Valley, d: Driver, seed: u64) -> Vec<Settler> {
         .map(|p| {
             let build = build_of(&p.traits);
             let sex = if p.female { Sex::Female } else { Sex::Male };
-            let body = Body::adult(sex, p.age as f32, &build);
+            let mut body = Body::adult(sex, p.age as f32, &build);
+            if setup.start.worn {
+                let mut r = WorldRng::from_seed(seed ^ 0x3047_2E11 ^ p.id as u64);
+                let kg = body.lean_kg + body.fat_kg;
+                body.glycogen *= 0.1 + 0.9 * r.unit_f32();
+                body.fat_kg *= 0.6 + 0.4 * r.unit_f32();
+                body.dry_l = 0.03 * kg * r.unit_f32();
+                body.sleep = 0.8 * r.unit_f32();
+            }
             let temperament: [f32; MIND] = std::array::from_fn(|k| p.traits.temperament[k]);
             let weights = match d {
                 Driver::Brain(w) => w.to_vec(),
                 Driver::Still | Driver::Routine => vec![0.0; mind::WEIGHTS],
             };
+            let stored0 = stored_kcal(&body);
             Settler {
                 body,
                 build,
                 temperament,
                 mind: Mind::from_core(&weights),
                 cell: valley.landing,
-                food_kcal: PROVISIONS_KCAL,
+                food_kcal: setup.start.provisions_kcal,
                 wood_kg: 0.0,
                 born: 0,
                 died_day: None,
                 ease: 0.0,
+                answered: 0.0,
+                stored0,
             }
         })
         .collect()
@@ -635,7 +837,15 @@ pub fn live(valley: &Valley, setup: &Setup, driver: Driver, seed: u64) -> Outcom
         sown: vec![0.0; cells],
         reaped: vec![0.0; cells],
     };
-    camp.boat[valley.landing] = BOAT_ROOF;
+    let camp_at = valley.landing;
+    camp.boat[camp_at] = BOAT_ROOF;
+    if setup.start.roof {
+        camp.roof_wood[camp_at] = ROOF_WOOD_KG;
+        camp.roof_work[camp_at] = ROOF_WORK_H;
+    }
+    camp.pile_kg[camp_at] = setup.start.pile_kg;
+    camp.store[camp_at] = setup.start.store_kcal;
+    let mut asked_paths = Paths::new(cells);
     let mut stock = Stock {
         picked: vec![0.0; cells],
         fished: vec![0.0; cells],
@@ -689,6 +899,28 @@ pub fn live(valley: &Valley, setup: &Setup, driver: Driver, seed: u64) -> Outcom
         src.shore.find(n, walk, |i| fish[i] >= f_least);
         src.wood
             .find(n, walk, |i| stock.wood[i] * valley.cell_m2() > 10.0);
+        // Today's ask, and the way to its spot.
+        let ask: Option<(Ask, usize)> = match setup.asks {
+            Asks::None => None,
+            Asks::Steady(a, at) => Some((a, at.unwrap_or(camp_at))),
+            Asks::Player => {
+                let sown: f32 = near(n, camp_at, PLOT_CELLS).map(|j| camp.sown[j]).sum();
+                let alive = people.iter().filter(|p| p.body.dead.is_none()).count();
+                player_ask(
+                    sown,
+                    camp.roof(camp_at),
+                    camp.pile_kg[camp_at],
+                    camp.store[camp_at],
+                    alive,
+                    day_of_year,
+                )
+                .map(|a| (a, camp_at))
+            }
+        };
+        if let Some((_, at)) = ask {
+            asked_paths.find(n, walk, |i| i == at);
+            out.asked_days += people.iter().filter(|p| p.body.dead.is_none()).count() as f64;
+        }
         // A day of a life: illness, pregnancy, growing older; couples lie together.
         for p in people.iter_mut() {
             if p.body.dead.is_some() {
@@ -767,10 +999,11 @@ pub fn live(valley: &Valley, setup: &Setup, driver: Driver, seed: u64) -> Outcom
                     hour,
                     light,
                     day_h,
+                    ask.map(|(a, _)| (a, &asked_paths)),
                 );
                 let choice = match driver {
                     Driver::Brain(_) => {
-                        let whim = mind::whim(|| rng.unit_f32());
+                        let whim = mind::whim_of(setup.whim, || rng.unit_f32());
                         people[k].mind.step_with(&input, &whim)
                     }
                     Driver::Still => Choice {
@@ -781,8 +1014,7 @@ pub fn live(valley: &Valley, setup: &Setup, driver: Driver, seed: u64) -> Outcom
                     Driver::Routine => routine(&people[k], k, &input, light, day_of_year),
                 };
                 // Walk.
-                let p = &mut people[k];
-                let loaded = p.food_kcal / CARRIED_KCAL_KG + p.wood_kg > 15.0;
+                let loaded = people[k].food_kcal / CARRIED_KCAL_KG + people[k].wood_kg > 15.0;
                 let snow = valley.snow_m[day_of_year as usize][here];
                 let speed = if choice.hurry && !loaded {
                     RUN_MS
@@ -793,7 +1025,24 @@ pub fn live(valley: &Valley, setup: &Setup, driver: Driver, seed: u64) -> Outcom
                 } / (1.0 + 2.0 * snow);
                 let budget_cells = (speed * setup.step_h * 3600.0 / valley.cell_m) as u32;
                 let mut moved = 0u32;
-                let paths = match choice.go {
+                // Staying put means doing the task where it is done: a person who sets out to
+                // fish walks to the nearest fishing shore unless they can fish where they stand.
+                let go = if choice.go == Go::Here {
+                    task_place(
+                        valley,
+                        &stock,
+                        &camp,
+                        &people[k],
+                        choice.task,
+                        here,
+                        m,
+                        day_of_year,
+                    )
+                } else {
+                    choice.go
+                };
+                let p = &mut people[k];
+                let paths = match go {
                     Go::Here => None,
                     Go::Water => Some(&src.water),
                     Go::Berries => Some(&src.berries),
@@ -804,6 +1053,7 @@ pub fn live(valley: &Valley, setup: &Setup, driver: Driver, seed: u64) -> Outcom
                     Go::Store => Some(&src.store),
                     Go::Field => Some(&src.field),
                     Go::Person => None,
+                    Go::Asked => ask.map(|_| &asked_paths),
                 };
                 let mut cell = here;
                 if let Some(path) = paths {
@@ -811,7 +1061,7 @@ pub fn live(valley: &Valley, setup: &Setup, driver: Driver, seed: u64) -> Outcom
                         cell = path.next[cell] as usize;
                         moved += 1;
                     }
-                } else if choice.go == Go::Person {
+                } else if go == Go::Person {
                     if let Some(&(other, _)) = alive
                         .iter()
                         .filter(|(c, _)| *c != here)
@@ -847,7 +1097,8 @@ pub fn live(valley: &Valley, setup: &Setup, driver: Driver, seed: u64) -> Outcom
                 if task_h <= 0.0 || p.body.dead.is_some() {
                     continue;
                 }
-                // Do.
+                // Do, and what it did for the ask.
+                let before = ask.map(|(a, at)| asked_work(valley, &camp, &out, a, at));
                 let act = do_task(
                     valley,
                     &mut stock,
@@ -861,6 +1112,17 @@ pub fn live(valley: &Valley, setup: &Setup, driver: Driver, seed: u64) -> Outcom
                     day_of_year,
                     &mut out,
                 );
+                if let (Some((a, at)), Some(b)) = (ask, before) {
+                    let near_enough = match a {
+                        Ask::Sow => cell_dist(n, cell, at) <= PLOT_CELLS as f32,
+                        _ => cell == at,
+                    };
+                    if near_enough {
+                        let done = (asked_work(valley, &camp, &out, a, at) - b) as f64;
+                        p.answered += done;
+                        out.answered_h += done;
+                    }
+                }
                 let ex = exposure(valley, &camp, today, cell, hour, act.lying());
                 p.body
                     .live(&p.build, &dress(&ex, act, p.body.core_c), act, task_h);
@@ -923,6 +1185,16 @@ pub fn live(valley: &Valley, setup: &Setup, driver: Driver, seed: u64) -> Outcom
         // A fading nudge toward a body kept well (hunger, thirst, cold and sleep relieved):
         // the homeostatic drives the body already feels, not any way of living.
         score += EASE_WEIGHT * p.ease / (setup.days as f64 * steps_per_day as f64);
+        // The body's food balance over the run: a loss counts against.
+        let lost = (stored_kcal(&p.body) - p.stored0) / (setup.days as f32 * DAY_NEED_KCAL);
+        score += BALANCE_WEIGHT * lost.clamp(-1.0, 0.0) as f64;
+        // The pull to answer an ask: work done toward it, as a share of a working day's worth
+        // each day, felt more by the diligent.
+        if setup.asks != Asks::None {
+            let pull = 0.75 + 0.25 * p.temperament[DILIGENCE] as f64;
+            let share = (p.answered / (setup.days as f64 * ASK_H_DAY)).clamp(0.0, 1.0);
+            score += ASK_WEIGHT * pull * share;
+        }
         if p.body.dead.is_none() {
             let c = p.body.condition() as f64;
             score += 0.5 * c;
@@ -933,6 +1205,60 @@ pub fn live(valley: &Valley, setup: &Setup, driver: Driver, seed: u64) -> Outcom
     out.score = score / people.len().max(1) as f64;
     out.condition = cond / out.alive_end.max(1) as f64;
     out
+}
+
+/// Where a task is done, for a person who chose to stay put: here if it can be done here,
+/// otherwise the nearest place for it.
+#[allow(clippy::too_many_arguments)]
+fn task_place(
+    v: &Valley,
+    stock: &Stock,
+    camp: &Camp,
+    p: &Settler,
+    task: Task,
+    i: usize,
+    m: usize,
+    day: u32,
+) -> Go {
+    let here = match task {
+        Task::Sleep | Task::Rest | Task::Build | Task::Drop => true,
+        Task::Eat => p.food_kcal > 0.0 || camp.store[i] > 0.0,
+        Task::Drink => v.drink[m][i],
+        Task::Pick => berries_kg(v, stock, i, day) > 0.0,
+        Task::Fish => fish_reach_kg(v, stock, i, m) > 0.0,
+        Task::Gather => stock.wood[i] * v.cell_m2() > 10.0,
+        Task::Fire => camp.burning[i] || camp.pile_kg[i] > 0.0 || p.wood_kg > 0.0,
+        Task::Take => camp.store[i] > 0.0,
+        Task::Farm => (SOW_DAYS[0]..SOW_DAYS[1]).contains(&day) || crop_kcal(v, camp, i, day) > 0.0,
+    };
+    if here {
+        return Go::Here;
+    }
+    match task {
+        Task::Eat | Task::Take => Go::Store,
+        Task::Drink => Go::Water,
+        Task::Pick => Go::Berries,
+        Task::Fish => Go::Shore,
+        Task::Gather => Go::Wood,
+        Task::Fire => Go::Fire,
+        Task::Farm => Go::Field,
+        _ => Go::Here,
+    }
+}
+
+/// Where diligence sits in the temperament.
+const DILIGENCE: usize = 3;
+
+/// Asked work standing at the spot `at`, in hours' worth: wood laid there, food stored there,
+/// the roof's wood and work, ground sown (counted from the band's whole sowing). Taking wood or
+/// food back from the spot counts against it.
+fn asked_work(v: &Valley, camp: &Camp, out: &Outcome, a: Ask, at: usize) -> f32 {
+    match a {
+        Ask::Wood => camp.pile_kg[at] / ASK_WOOD_KG_H,
+        Ask::Food => camp.store[at] / ASK_FOOD_KCAL_H,
+        Ask::Build => camp.roof_wood[at] / ASK_WOOD_KG_H + camp.roof_work[at],
+        Ask::Sow => out.sown_m2 as f32 / v.cell_m2() * SOW_H_CELL,
+    }
 }
 
 fn cell_dist(n: usize, a: usize, b: usize) -> f32 {
@@ -1199,6 +1525,7 @@ fn senses(
     hour: f32,
     light: f32,
     day_h: f32,
+    ask: Option<(Ask, &Paths)>,
 ) -> [f32; INPUTS] {
     let mut x = [0.0f32; INPUTS];
     let i = p.cell;
@@ -1322,6 +1649,18 @@ fn senses(
     for t in p.temperament {
         put(t);
     }
+    // The ask: what, and how far its spot is.
+    for a in ASK_LIST {
+        put(if ask.is_some_and(|(x, _)| x == a) {
+            1.0
+        } else {
+            0.0
+        });
+    }
+    put(match ask {
+        Some((_, path)) if path.steps[i] != FAR => (path.steps[i] as f32 / n as f32).min(1.0),
+        _ => 1.0,
+    });
     debug_assert_eq!(k, INPUTS);
     let _ = PLACES;
     x
@@ -1394,6 +1733,17 @@ pub fn task_names() -> [&'static str; TASKS] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_asker_sows_then_roofs_then_lays_in() {
+        assert_eq!(player_ask(0.0, 0.5, 0.0, 0.0, 11, 120), Some(Ask::Sow));
+        assert_eq!(player_ask(0.0, 0.5, 0.0, 0.0, 11, 200), Some(Ask::Build));
+        assert_eq!(player_ask(6.0, 1.0, 0.0, 0.0, 11, 200), Some(Ask::Wood));
+        assert_eq!(player_ask(6.0, 1.0, 0.0, 0.0, 11, 201), Some(Ask::Food));
+        let food = PLAYER_FOOD_KCAL * 11.0;
+        assert_eq!(player_ask(6.0, 1.0, 0.0, food, 11, 201), Some(Ask::Wood));
+        assert_eq!(player_ask(6.0, 1.0, PLAYER_WOOD_KG, food, 11, 201), None);
+    }
 
     #[test]
     fn berries_ripen_and_go() {
