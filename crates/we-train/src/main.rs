@@ -4,14 +4,15 @@
 //!            [--months 0,3,6,9]
 //!            [--kinds zebra:20,lion:4] [--from DIR]
 //!            [--days 3] [--step 20] [--fine 2] [--gens 200] [--pairs 24] [--lives 1]
-//!            [--keep 0.5] [--leave 0.5] [--sigma 0.1] [--lr 0.02] [--out DIR]
+//!            [--keep 0.5] [--leave 0.5] [--per-kind] [--sigma 0.1] [--lr 0.02] [--out DIR]
 //!
 //! Grows the world of `--seed` (`--map`, `--cells` across, plants grown for `--plants` years)
 //! and holds it in the middle of each of `--months` (default: the driest). Lives take the
 //! months in turn, so a generation with as many lives as months meets every season once.
 //! Plants keep growing, and being eaten, through the life. `--kinds` says which animals live in
 //! the arena and how many of each. Kinds that share a brain group (all herd prey, all hunters,
-//! ...) share one brain, and every animal carries its own copy of it.
+//! ...) share one brain, and every animal carries its own copy of it; with `--per-kind` each
+//! kind has a brain of its own (`DIR/<kind>.bin`), starting from its group's where it has none.
 //!
 //! Each generation trains every group in turn against the others' current brains: `--pairs`
 //! pairs of small changes, each tried on the same `--lives` arena lives of `--days` days,
@@ -46,6 +47,8 @@ struct Args {
     keep: f32,
     /// Worth of each day left to an animal that walked off the arena's edge.
     leave: f32,
+    /// Each kind trains a brain of its own instead of sharing its group's.
+    per_kind: bool,
     gens: u64,
     pairs: usize,
     lives: u64,
@@ -81,6 +84,7 @@ fn parse() -> Result<Args, String> {
         fine_s: 2.0,
         keep: 0.5,
         leave: 0.5,
+        per_kind: false,
         gens: 200,
         pairs: 24,
         lives: 1,
@@ -116,6 +120,7 @@ fn parse() -> Result<Args, String> {
             "--fine" => a.fine_s = num(v()?)? as f32,
             "--keep" => a.keep = num(v()?)? as f32,
             "--leave" => a.leave = num(v()?)? as f32,
+            "--per-kind" => a.per_kind = true,
             "--gens" => a.gens = num(v()?)? as u64,
             "--pairs" => a.pairs = num(v()?)? as usize,
             "--lives" => a.lives = num(v()?)? as u64,
@@ -128,19 +133,42 @@ fn parse() -> Result<Args, String> {
     Ok(a)
 }
 
-fn group_file(g: Brain) -> String {
-    g.name().replace(' ', "_")
+/// Who a brain belongs to: a whole brain group, or one kind of its own.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Who {
+    Group(Brain),
+    Kind(Species),
 }
 
-/// The group's brain from `dir`, or an untrained one when the file is not there.
-fn load(dir: &Option<PathBuf>, g: Brain, seed: u64) -> Result<Vec<f32>, String> {
+impl Who {
+    fn name(self) -> &'static str {
+        match self {
+            Who::Group(g) => g.name(),
+            Who::Kind(s) => s.traits().name,
+        }
+    }
+
+    fn file(self) -> String {
+        self.name().replace(' ', "_")
+    }
+}
+
+/// The brain from `dir`: its own file, or for a kind with none yet, its group's (so a kind
+/// splitting off starts from what its group learned); an untrained one when neither is there.
+fn load(dir: &Option<PathBuf>, who: Who, seed: u64) -> Result<Vec<f32>, String> {
     if let Some(d) = dir {
-        let p = d.join(format!("{}.bin", group_file(g)));
-        if p.exists() {
-            return std::fs::read(&p)
-                .ok()
-                .and_then(|b| brain::read(&b))
-                .ok_or(format!("{}: not a brain of {WEIGHTS} weights", p.display()));
+        let mut files = vec![who.file()];
+        if let Who::Kind(s) = who {
+            files.push(Who::Group(s.traits().brain).file());
+        }
+        for f in files {
+            let p = d.join(format!("{f}.bin"));
+            if p.exists() {
+                return std::fs::read(&p)
+                    .ok()
+                    .and_then(|b| brain::read(&b))
+                    .ok_or(format!("{}: not a brain of {WEIGHTS} weights", p.display()));
+            }
         }
     }
     let mut r = Rng::new(seed);
@@ -233,11 +261,8 @@ fn hunter_row(kind: &str, name: &str, o: &Outcome) -> String {
     )
 }
 
-fn save(dir: &Path, g: Brain, w: &[f32]) {
-    let _ = std::fs::write(
-        dir.join(format!("{}.bin", group_file(g))),
-        brain::to_bytes(w),
-    );
+fn save(dir: &Path, g: Who, w: &[f32]) {
+    let _ = std::fs::write(dir.join(format!("{}.bin", g.file())), brain::to_bytes(w));
 }
 
 /// Field yardsticks for the kinds that have them (from the behaviour research).
@@ -327,12 +352,16 @@ fn main() -> ExitCode {
         ..Setup::default()
     };
     // The brain groups in the arena, in the order they first appear, and each kind's group.
-    let mut groups: Vec<Brain> = Vec::new();
+    let mut groups: Vec<Who> = Vec::new();
     let of_kind: Vec<usize> = a
         .kinds
         .iter()
         .map(|(s, _)| {
-            let g = s.traits().brain;
+            let g = if a.per_kind {
+                Who::Kind(*s)
+            } else {
+                Who::Group(s.traits().brain)
+            };
             groups.iter().position(|&x| x == g).unwrap_or_else(|| {
                 groups.push(g);
                 groups.len() - 1
@@ -357,7 +386,7 @@ fn main() -> ExitCode {
 
     let mut curve = String::from("generation");
     for g in &groups {
-        let n = group_file(*g);
+        let n = g.file();
         let _ = write!(curve, ",{n}_mean,{n}_best");
     }
     curve.push_str(",seconds\n");

@@ -328,7 +328,15 @@ fn build_rolled(seed: u64, dice: u64, a: &Args) -> Sim<NoGame> {
                         .and_then(|b| animals::brain::read(&b))
                         .unwrap_or_else(|| panic!("{}: not a brain", path.display()))
                 };
-                Minds::north(read("herd_prey.bin"), read("hunter.bin"))
+                // A kind with a brain of its own (DIR/<kind>.bin) lives by it.
+                let mut m = Minds::north(read("herd_prey.bin"), read("hunter.bin"));
+                for s in animals::minds::NORTH {
+                    let f = format!("{}.bin", s.traits().name.replace(' ', "_"));
+                    if dir.join(&f).exists() {
+                        m = m.own(s, read(&f));
+                    }
+                }
+                m
             }
         };
     }

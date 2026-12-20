@@ -63,6 +63,8 @@ struct Held {
 pub struct Minds {
     /// Each brain group's trained weights.
     cores: Vec<(Brain, Vec<f32>)>,
+    /// Kinds with a brain of their own, used instead of their group's.
+    own: Vec<(Species, Vec<f32>)>,
     /// Kinds that live by their group's brain.
     driven: [bool; SPECIES],
     /// In order of id.
@@ -120,7 +122,18 @@ impl Minds {
             .map(|k| self.held[k].doing)
     }
 
+    /// Kind `s` lives by a brain of its own, `w`, instead of its group's.
+    pub fn own(mut self, s: Species, w: Vec<f32>) -> Minds {
+        self.driven[s as usize] = true;
+        self.own.retain(|(k, _)| *k != s);
+        self.own.push((s, w));
+        self
+    }
+
     fn core(&self, s: Species) -> &[f32] {
+        if let Some((_, w)) = self.own.iter().find(|(k, _)| *k == s) {
+            return w;
+        }
         let g = s.traits().brain;
         &self.cores.iter().find(|(b, _)| *b == g).unwrap().1
     }
