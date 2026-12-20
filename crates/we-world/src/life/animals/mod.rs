@@ -1200,7 +1200,11 @@ fn arrive(a: &mut Animals, h: &Hour, s: Species, x: f32, y: f32, count: u16, rng
         let mid = h.land.size() as f32 * h.cell_m / 2.0;
         let (dx, dy) = (mid - x, mid - y);
         let d = (dx * dx + dy * dy).sqrt();
-        if d > 1e-3 { (dx / d, dy / d) } else { (1.0, 0.0) }
+        if d > 1e-3 {
+            (dx / d, dy / d)
+        } else {
+            (1.0, 0.0)
+        }
     };
     a.groups.push(Group {
         id: gid,
