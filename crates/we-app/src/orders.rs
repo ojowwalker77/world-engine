@@ -253,32 +253,57 @@ const GROUND_PX: f32 = 56.0;
 /// How far in front of the person the words lie, metres.
 const GROUND_R_M: f64 = 1.7;
 
-/// Where the `i`th of `n` words lies on the ground: the map from the word's own pixels (`w` by
-/// `h`, drawn at [`GROUND_PX`]) to the picture.
-fn word_map(view: &View, feet: [f64; 3], i: usize, n: usize, w: f64, h: f64) -> Transform {
-    let (s, c) = towards_eye(view);
-    let spread = if n > 2 { 38.0 } else { 26.0 };
-    let a = ((i as f64 - (n as f64 - 1.0) / 2.0) * spread).to_radians();
-    // Out from the feet, turned by a, then laid along that circle.
-    let (sa, ca) = a.sin_cos();
-    let out = (s * ca + c * sa, c * ca - s * sa);
+/// The ground directions of the words: out from the person towards the eye, and across,
+/// whichever way runs right in the picture.
+fn ground_axes(view: &View, at: [f64; 3]) -> ((f64, f64), (f64, f64)) {
+    let out = towards_eye(view);
+    let (_, jx, jz) = ground_map(view, at);
+    let mut right = (out.1, -out.0);
+    if jx.0 * right.0 + jz.0 * right.1 < 0.0 {
+        right = (-right.0, -right.1);
+    }
+    (out, right)
+}
+
+/// Where each word's middle lies across the row in front of the person, metres from the row's
+/// middle.
+fn row(face: &Face, words: &[&str]) -> Vec<f64> {
+    let m = GROUND_EM_M / GROUND_PX as f64;
+    let style = Style::new(GROUND_PX, INK);
+    let widths: Vec<f64> = words
+        .iter()
+        .map(|w| words::width(face, w, &style) as f64 * m)
+        .collect();
+    let gap = GROUND_EM_M * 1.1;
+    let total = widths.iter().sum::<f64>() + gap * (widths.len().max(1) - 1) as f64;
+    let mut x = -total / 2.0;
+    widths
+        .iter()
+        .map(|w| {
+            let mid = x + w / 2.0;
+            x += w + gap;
+            mid
+        })
+        .collect()
+}
+
+/// Where a word lies on the ground, `along` metres across from the middle of the row in front
+/// of the person: the map from the word's own pixels (`w` by `h`, drawn at [`GROUND_PX`]) to
+/// the picture. The word lies flat, its top towards the person, so it reads upright at the
+/// camera's slant.
+fn word_map(view: &View, feet: [f64; 3], along: f64, w: f64, h: f64) -> Transform {
+    let (out, right) = ground_axes(view, feet);
     let centre = [
-        feet[0] + out.0 * GROUND_R_M,
+        feet[0] + out.0 * GROUND_R_M + right.0 * along,
         feet[1],
-        feet[2] + out.1 * GROUND_R_M,
+        feet[2] + out.1 * GROUND_R_M + right.1 * along,
     ];
     let (o, jx, jz) = ground_map(view, centre);
     let on_screen = |v: (f64, f64)| (jx.0 * v.0 + jz.0 * v.1, jx.1 * v.0 + jz.1 * v.1);
-    // The word's up points back at the person (away from the eye, so it reads upright); its
-    // right is across, whichever way runs right in the picture.
-    let up = (-out.0, -out.1);
-    let mut right = (-up.1, up.0);
-    if on_screen(right).0 < 0.0 {
-        right = (-right.0, -right.1);
-    }
     let m = GROUND_EM_M / GROUND_PX as f64;
+    // Down the word's pixels is out towards the eye.
     let ci = on_screen((right.0 * m, right.1 * m));
-    let cj = on_screen((-up.0 * m, -up.1 * m));
+    let cj = on_screen((out.0 * m, out.1 * m));
     let tx = o.0 - ci.0 * w / 2.0 - cj.0 * h / 2.0;
     let ty = o.1 - ci.1 * w / 2.0 - cj.1 * h / 2.0;
     Transform::from_row(
@@ -293,18 +318,18 @@ fn word_map(view: &View, feet: [f64; 3], i: usize, n: usize, w: f64, h: f64) -> 
 
 /// The word under a point of the picture, if any.
 pub fn word_at(view: &View, hover: &Hover, face: &Face, x: f64, y: f64) -> Option<usize> {
-    let n = hover.words.len();
-    (0..n).find(|&i| {
+    let along = row(face, &hover.words);
+    (0..hover.words.len()).find(|&i| {
         let style = Style::new(GROUND_PX, INK);
         let w = words::width(face, hover.words[i], &style) as f64 + GROUND_PX as f64 * 0.9;
         let h = GROUND_PX as f64 * 1.9;
-        let Some(inv) = word_map(view, hover.feet, i, n, w, h).invert() else {
+        let Some(inv) = word_map(view, hover.feet, along[i], w, h).invert() else {
             return false;
         };
         let mut p = [Point::from_xy(x as f32, y as f32)];
         inv.map_points(&mut p);
         let (u, v) = (p[0].x as f64, p[0].y as f64);
-        (0.0..w).contains(&u) && (h * 0.15..h * 0.85).contains(&v)
+        (0.0..w).contains(&u) && (h * 0.1..h * 0.9).contains(&v)
     })
 }
 
@@ -388,7 +413,7 @@ pub fn words_at(
 /// The words laid on the ground in front of a person, and a ring at their feet.
 pub fn draw_hover(pix: &mut Pixmap, view: &View, hover: &Hover, face: &Face, unit: f32) {
     ground_ring(pix, view, hover.feet, 0.45, INK, unit);
-    let n = hover.words.len();
+    let along = row(face, &hover.words);
     for (i, word) in hover.words.iter().enumerate() {
         let on = hover.sel == Some(i);
         let style = Style {
@@ -399,7 +424,7 @@ pub fn draw_hover(pix: &mut Pixmap, view: &View, hover: &Hover, face: &Face, uni
             continue;
         };
         let (w, h) = (r.pixmap.width() as f64, r.pixmap.height() as f64);
-        let map = word_map(view, hover.feet, i, n, w, h);
+        let map = word_map(view, hover.feet, along[i], w, h);
         pix.draw_pixmap(
             0,
             0,
@@ -417,7 +442,7 @@ pub fn draw_hover(pix: &mut Pixmap, view: &View, hover: &Hover, face: &Face, uni
 /// What a person says when listened to, over their head.
 pub fn draw_said(pix: &mut Pixmap, view: &View, said: &Said, face: &Face, unit: f32) {
     let (x, y) = view.project(said.at);
-    let style = Style::new(26.0 * unit, INK).italic();
+    let style = Style::new(30.0 * unit, INK).italic();
     words_at(pix, face, &said.text, &style, x as f32, y as f32, 0.5);
 }
 
