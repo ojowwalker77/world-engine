@@ -107,8 +107,9 @@ pub const PLOT_CELLS: i32 = 4;
 pub const SOW_H_CELL: f32 = 3.0;
 pub const REAP_H_CELL: f32 = 2.0;
 /// Grain a sown cell gives in a summer of usual warmth, kcal (barley, a game number: about
-/// 1.5 t/ha).
-pub const GRAIN_KCAL_CELL: f32 = 8000.0;
+/// 7 t/ha, rich so that a band asked to sow and reap well can lay in a good part of its
+/// winter's food; the lake alone cannot feed it through the ice).
+pub const GRAIN_KCAL_CELL: f32 = 40_000.0;
 /// Warmth above 5 °C a crop wants over the summer, degree-days: a warmer summer gives more, a
 /// cold one less (from half up to one and a half times the usual).
 pub const CROP_DEGREE_DAYS: f32 = 900.0;
@@ -155,6 +156,12 @@ pub const ASK_WOOD_KG_H: f32 = 10.0;
 pub const ASK_FOOD_KCAL_H: f32 = 1500.0;
 /// Share of training lives that land in the cold half of the year (days 280 to 90).
 pub const COLD_LIVES: f32 = 0.5;
+/// Share of training lives in the cold half of the year whose camp was laid in for it (roof,
+/// a big pile of wood, often a fire going).
+pub const WINTER_CAMPS: f32 = 0.6;
+/// Share of training lives that begin with people spread out from the camp, and how far, cells.
+pub const SPREAD_LIVES: f32 = 0.5;
+pub const SPREAD_CELLS: i32 = 15;
 /// Days a training life lasts.
 pub const LIFE_DAYS: u32 = 10;
 /// Weight of the body's food balance in the score: food stored in the body at the end against
@@ -211,6 +218,11 @@ pub struct Start {
     pub roof: bool,
     /// Wood laid for a fire, kg.
     pub pile_kg: f32,
+    /// That wood is burning.
+    pub fire: bool,
+    /// People begin spread out up to this many cells from the camp, out at their day's work
+    /// (0: all at the camp).
+    pub spread: i32,
     /// Food stored, kcal.
     pub store_kcal: f32,
     /// Food each person carries, kcal.
@@ -227,6 +239,8 @@ impl Default for Start {
         Start {
             roof: false,
             pile_kg: 0.0,
+            fire: false,
+            spread: 0,
             store_kcal: 0.0,
             provisions_kcal: PROVISIONS_KCAL,
             wood_kg: 0.0,
@@ -276,11 +290,17 @@ pub enum Asks {
 pub const PLAYER_WOOD_KG: f32 = 3000.0;
 pub const PLAYER_FOOD_KCAL: f32 = 150_000.0;
 
+/// Cells' worth the asker wants sown around the camp.
+pub const PLAYER_SOW_CELLS: f32 = 40.0;
+
 /// The asker's pick for today at the camp `at`: what a player looking ahead to winter would
-/// ask. Only the yardstick for what asks can do; nothing trains on it.
-/// `camp_sown`: cells' worth sown around the camp.
+/// ask: sow in spring, reap what is ripe, a roof, then wood and food laid in. Only the
+/// yardstick for what asks can do; nothing trains on it.
+/// `camp_sown`: cells' worth sown around the camp; `ripe_kcal`: ripe grain standing there.
+#[allow(clippy::too_many_arguments)]
 pub fn player_ask(
     camp_sown: f32,
+    ripe_kcal: f32,
     roof: f32,
     pile_kg: f32,
     store_kcal: f32,
@@ -288,7 +308,7 @@ pub fn player_ask(
     day: u32,
 ) -> Option<Ask> {
     let sowing = (SOW_DAYS[0]..SOW_DAYS[1]).contains(&day);
-    if sowing && camp_sown < 6.0 {
+    if (sowing && camp_sown < PLAYER_SOW_CELLS) || ripe_kcal > 1000.0 {
         Some(Ask::Sow)
     } else if roof < 1.0 {
         Some(Ask::Build)
@@ -329,7 +349,24 @@ pub fn everyday(base: &Setup, v: &Valley, seed: u64) -> Setup {
         provisions_kcal: PROVISIONS_KCAL * r.unit_f32(),
         worn: r.unit_f32() < 0.7,
         wood_kg: 0.0,
+        fire: false,
+        spread: if r.unit_f32() < SPREAD_LIVES {
+            SPREAD_CELLS
+        } else {
+            0
+        },
     };
+    // A camp laid in for the cold, as a band that was asked well has it: a roof, a big pile
+    // of wood, often a fire going, often food stored.
+    let cold = !(90..280).contains(&s.landing_day);
+    if cold && r.unit_f32() < WINTER_CAMPS {
+        s.start.roof = true;
+        s.start.pile_kg = 200.0 + 1300.0 * r.unit_f32();
+        s.start.fire = r.unit_f32() < 0.5;
+        if r.unit_f32() < 0.5 {
+            s.start.store_kcal = people * (5_000.0 + 35_000.0 * r.unit_f32());
+        }
+    }
     // Some lives begin with wood in hand, picked up on the way.
     if r.unit_f32() < 0.4 {
         s.start.wood_kg = 5.0 + 25.0 * r.unit_f32();
@@ -655,8 +692,10 @@ pub struct Settler {
     pub died_day: Option<u32>,
     /// Sum over its steps alive of how well its body was kept: fed, watered, warm, rested.
     pub ease: f64,
-    /// Hours' worth of asked work it did.
+    /// Hours' worth of asked work it did, each day's counted up to [`ASK_H_DAY`].
     pub answered: f64,
+    /// Hours' worth of asked work it did today.
+    pub answered_today: f64,
     /// The ask it last sensed and what its asked work in hand was worth then (see
     /// [`CARRY_SHARE`]): only changes under one ask count.
     pub in_hand: Option<((Ask, usize), f32)>,
@@ -773,6 +812,7 @@ fn band(setup: &Setup, valley: &Valley, d: Driver, seed: u64) -> Vec<Settler> {
                 died_day: None,
                 ease: 0.0,
                 answered: 0.0,
+                answered_today: 0.0,
                 in_hand: None,
                 carried: 0.0,
                 stored0,
@@ -918,6 +958,16 @@ pub fn live_watched(
     let n = valley.n;
     let mut people = band(setup, valley, driver, seed);
     let mut rng = WorldRng::from_seed(seed ^ 0x5E77_1E25);
+    if setup.start.spread > 0 {
+        let m = valley.days[setup.landing_day as usize % YEAR_DAYS as usize].month;
+        let spots: Vec<usize> = near(valley.n, valley.landing, setup.start.spread)
+            .filter(|&j| valley.walk[m][j])
+            .collect();
+        for p in people.iter_mut() {
+            let k = (rng.unit_f32() * spots.len() as f32) as usize;
+            p.cell = spots[k.min(spots.len() - 1)];
+        }
+    }
     let mut camp = Camp {
         pile_kg: vec![0.0; cells],
         burning: vec![false; cells],
@@ -935,6 +985,7 @@ pub fn live_watched(
         camp.roof_work[camp_at] = ROOF_WORK_H;
     }
     camp.pile_kg[camp_at] = setup.start.pile_kg;
+    camp.burning[camp_at] = setup.start.fire && setup.start.pile_kg >= FIRE_START_KG;
     camp.store[camp_at] = setup.start.store_kcal;
     let mut asked_paths = Paths::new(cells);
     let mut stock = Stock {
@@ -998,8 +1049,12 @@ pub fn live_watched(
             Asks::Player => {
                 let sown: f32 = near(n, camp_at, PLOT_CELLS).map(|j| camp.sown[j]).sum();
                 let alive = people.iter().filter(|p| p.body.dead.is_none()).count();
+                let ripe: f32 = near(n, camp_at, PLOT_CELLS)
+                    .map(|j| crop_kcal(valley, &camp, j, day_of_year))
+                    .sum();
                 player_ask(
                     sown,
+                    ripe,
                     camp.roof(camp_at),
                     camp.pile_kg[camp_at],
                     camp.store[camp_at],
@@ -1126,7 +1181,7 @@ pub fn live_watched(
                 // Answering is done the way the asked work is done.
                 let answering = choice.task == Task::Answer;
                 let choice = if answering {
-                    let (go, task) = chore(ask, &people[k], &camp);
+                    let (go, task) = chore(ask, &people[k], &camp, day_of_year);
                     Choice { go, task, ..choice }
                 } else {
                     choice
@@ -1287,7 +1342,7 @@ pub fn live_watched(
                     };
                     if near_enough {
                         let done = (asked_work(valley, &camp, &out, a, at) - b) as f64;
-                        p.answered += done;
+                        p.answered_today += done;
                         out.answered_h += done;
                     }
                 }
@@ -1353,6 +1408,12 @@ pub fn live_watched(
                     }
                 }
             }
+        }
+        // A day's asked work counts up to a working day's worth: answering past it is felt
+        // only as lost sleep and food.
+        for p in people.iter_mut() {
+            p.answered += p.answered_today.min(ASK_H_DAY);
+            p.answered_today = 0.0;
         }
         if day_of_year == 350 {
             out.alive_midwinter =
@@ -1448,9 +1509,10 @@ const CHORE_FOOD_KCAL: f32 = 4000.0;
 /// How the asked work is done, for a person who chose to answer: where to head and what to do
 /// there. Bring wood: gather dead wood until the arms are full, carry it to the spot, lay it
 /// down. Build: the same, and once the spot has the wood, work on the roof there. Bring food:
-/// fish until carrying enough, then lay it in at the spot. Sow: work the ground at the spot.
+/// fish until carrying enough, then lay it in at the spot. Sow: work the ground at the spot in
+/// spring; later in the year, reap the nearest ripe field and lay the grain in at the spot.
 /// With nothing asked, rest.
-fn chore(ask: Option<(Ask, usize)>, p: &Settler, camp: &Camp) -> (Go, Task) {
+fn chore(ask: Option<(Ask, usize)>, p: &Settler, camp: &Camp, day: u32) -> (Go, Task) {
     let Some((a, at)) = ask else {
         return (Go::Here, Task::Rest);
     };
@@ -1464,6 +1526,15 @@ fn chore(ask: Option<(Ask, usize)>, p: &Settler, camp: &Camp) -> (Go, Task) {
             (Go::Asked, Task::Drop)
         }
         Ask::Food => (Go::Here, Task::Fish),
+        // Out of the sowing season, working the ground is reaping: fill the arms at the
+        // ripe field, lay the grain in at the spot.
+        Ask::Sow if !(SOW_DAYS[0]..SOW_DAYS[1]).contains(&day) => {
+            if p.food_kcal >= CHORE_FOOD_KCAL || (p.food_kcal > 0.0 && room < 2.0) {
+                (Go::Asked, Task::Drop)
+            } else {
+                (Go::Field, Task::Farm)
+            }
+        }
         Ask::Sow => (Go::Asked, Task::Farm),
     }
 }
@@ -1482,7 +1553,10 @@ fn asked_work(v: &Valley, camp: &Camp, out: &Outcome, a: Ask, at: usize) -> f32 
         Ask::Wood => camp.pile_kg[at] / ASK_WOOD_KG_H,
         Ask::Food => camp.store[at] / ASK_FOOD_KCAL_H,
         Ask::Build => camp.roof_wood[at] / ASK_WOOD_KG_H + camp.roof_work[at],
-        Ask::Sow => out.sown_m2 as f32 / v.cell_m2() * SOW_H_CELL,
+        Ask::Sow => {
+            out.sown_m2 as f32 / v.cell_m2() * SOW_H_CELL
+                + out.grain_kcal as f32 / GRAIN_KCAL_CELL * REAP_H_CELL
+        }
     }
 }
 
@@ -1983,13 +2057,33 @@ mod tests {
 
     #[test]
     fn the_asker_sows_then_roofs_then_lays_in() {
-        assert_eq!(player_ask(0.0, 0.5, 0.0, 0.0, 11, 120), Some(Ask::Sow));
-        assert_eq!(player_ask(0.0, 0.5, 0.0, 0.0, 11, 200), Some(Ask::Build));
-        assert_eq!(player_ask(6.0, 1.0, 0.0, 0.0, 11, 200), Some(Ask::Wood));
-        assert_eq!(player_ask(6.0, 1.0, 0.0, 0.0, 11, 201), Some(Ask::Food));
+        let sown = PLAYER_SOW_CELLS;
+        assert_eq!(player_ask(0.0, 0.0, 0.5, 0.0, 0.0, 11, 120), Some(Ask::Sow));
+        assert_eq!(
+            player_ask(0.0, 0.0, 0.5, 0.0, 0.0, 11, 200),
+            Some(Ask::Build)
+        );
+        assert_eq!(
+            player_ask(sown, 0.0, 1.0, 0.0, 0.0, 11, 200),
+            Some(Ask::Wood)
+        );
+        assert_eq!(
+            player_ask(sown, 0.0, 1.0, 0.0, 0.0, 11, 201),
+            Some(Ask::Food)
+        );
+        assert_eq!(
+            player_ask(sown, 5e5, 1.0, 0.0, 0.0, 11, 250),
+            Some(Ask::Sow)
+        );
         let food = PLAYER_FOOD_KCAL * 11.0;
-        assert_eq!(player_ask(6.0, 1.0, 0.0, food, 11, 201), Some(Ask::Wood));
-        assert_eq!(player_ask(6.0, 1.0, PLAYER_WOOD_KG, food, 11, 201), None);
+        assert_eq!(
+            player_ask(sown, 0.0, 1.0, 0.0, food, 11, 201),
+            Some(Ask::Wood)
+        );
+        assert_eq!(
+            player_ask(sown, 0.0, 1.0, PLAYER_WOOD_KG, food, 11, 201),
+            None
+        );
     }
 
     #[test]

@@ -74,6 +74,7 @@ const W_OUT: usize = HIDDEN * (OUTPUTS + MEMORY);
 /// The output for answering the ask.
 const ANSWER: usize = GO_COUNT + TASKS - 1;
 const _ANSWER_LAST: () = assert!(matches!(TASK_LIST[TASKS - 1], Task::Answer));
+const _FIRE: () = assert!(matches!(TASK_LIST[7], Task::Fire));
 /// Where the skip inputs start among the inputs.
 const SKIP_FROM: usize = INPUTS - ASK;
 const W_SKIP: usize = SKIP * OUTPUTS;
@@ -102,6 +103,32 @@ pub fn ask_part() -> Vec<bool> {
         part[out + ANSWER * HIDDEN + k] = true;
     }
     part[out + W_OUT + ANSWER] = true;
+    part
+}
+
+/// The whole output side of the brain: every weight from the hidden layer to the choices and
+/// the memory, their biases and the ask's straight weights (see `we-settlers --focus out`).
+/// What a person senses and how it is folded into the hidden layer stays as it was.
+pub fn out_part() -> Vec<bool> {
+    let mut part = vec![false; WEIGHTS];
+    for p in &mut part[W_IN + HIDDEN..] {
+        *p = true;
+    }
+    part
+}
+
+/// Which weights choose where to head and whether to tend a fire: the hidden layer into each
+/// place's score and the fire task's, and their biases (see `we-settlers --focus go`).
+pub fn go_part() -> Vec<bool> {
+    let mut part = vec![false; WEIGHTS];
+    let out = W_IN + HIDDEN;
+    let fire = GO_COUNT + 7;
+    for o in (0..GO_COUNT).chain([fire]) {
+        for k in 0..HIDDEN {
+            part[out + o * HIDDEN + k] = true;
+        }
+        part[out + W_OUT + o] = true;
+    }
     part
 }
 

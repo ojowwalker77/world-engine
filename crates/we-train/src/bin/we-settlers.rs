@@ -2,7 +2,7 @@
 //!
 //!   we-settlers [--seed 5] [--plants 60] [--people 11] [--life-days 6] [--landing 140]
 //!               [--days 360] [--from FILE] [--first-gen 0] [--gens 100] [--pairs 24]
-//!               [--lives 6] [--sigma 0.1] [--lr 0.005] [--judge 6] [--focus ask] [--out DIR]
+//!               [--lives 6] [--sigma 0.1] [--lr 0.005] [--judge 6] [--focus ask|go|out|ask,go] [--out DIR]
 //!
 //! Grows the sandbox (`--seed`, plants grown `--plants` years) and records a year of it. A band
 //! of `--people` founders (drawn by the genes engine), each person with their own copy of one
@@ -15,7 +15,9 @@
 //! asker looking ahead to winter.
 //!
 //! `--focus ask` trains only the part of the brain an ask reaches (`mind::ask_part`): what
-//! people do when nothing is asked stays exactly as it was.
+//! people do when nothing is asked stays exactly as it was. `--focus go` trains only where people
+//! head and whether they tend a fire (`mind::go_part`); `--focus out` trains the whole output side (`mind::out_part`); a list such as `--focus
+//! ask,go` trains each part named.
 //!
 //! `--from FILE` starts from a saved brain (an untrained one otherwise), even one saved before
 //! inputs or outputs were added (they start at nought). To go on from an earlier run, pass its
@@ -89,10 +91,15 @@ fn parse() -> Result<Args, String> {
             "--lr" => a.lr = num(v()?)? as f32,
             "--judge" => a.judge = num(v()?)? as u64,
             "--out" => a.out = PathBuf::from(v()?),
-            "--focus" => match v()?.as_str() {
-                "ask" => a.focus = Some("ask".into()),
-                f => return Err(format!("--focus {f}: only ask")),
-            },
+            "--focus" => {
+                let f = v()?;
+                if f.split(',').any(|x| !["ask", "go", "out"].contains(&x)) {
+                    return Err(format!(
+                        "--focus {f}: ask, go, out, or a list such as ask,go"
+                    ));
+                }
+                a.focus = Some(f);
+            }
             _ => return Err(format!("unknown argument {k}")),
         }
     }
@@ -250,8 +257,18 @@ fn main() -> ExitCode {
         }
     };
     let mut es = Es::new(start.clone(), a.pairs, a.sigma, a.lr);
-    if a.focus.is_some() {
-        es.mask = Some(mind::ask_part());
+    if let Some(f) = &a.focus {
+        let parts: Vec<Vec<bool>> = f
+            .split(',')
+            .map(|x| {
+                if x == "ask" {
+                    mind::ask_part()
+                } else {
+                    mind::go_part()
+                }
+            })
+            .collect();
+        es.mask = Some((0..WEIGHTS).map(|j| parts.iter().any(|p| p[j])).collect());
     }
     let life = Setup {
         days: a.life_days,
